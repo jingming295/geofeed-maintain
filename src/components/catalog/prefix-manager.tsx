@@ -1,0 +1,1632 @@
+"use client";
+
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { useRouter } from "next/navigation";
+import { RefreshCw } from "lucide-react";
+import {
+  floatLine,
+  ledgerCard,
+  liveLine,
+  loadingLine,
+  noteText,
+} from "@/components/app/page-header";
+import { retiredHint } from "@/components/app/record-hints";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import {
+  cidrMaxLength,
+  prefixLimitDefault,
+} from "@/modules/catalog/domain/prefix";
+import {
+  accountLimited,
+  candidateExpiredMessage,
+  candidateGoneMessage,
+  candidateStaleMessage,
+  errorCode,
+  genericMessage,
+  listReloadFailedMessage,
+  locationInvalidCopy,
+  publishRequiredMessage,
+  retiredMoveFailureMessage,
+  retiredMoveLostMessage,
+  retiredMoveResultMessage,
+  retiredMoveSubdivisionsFailedMessage,
+  statusMessage,
+  syncInProgressMessage,
+  syncInvalidMessage,
+  syncRateLimitedMessage,
+  syncRegistryUnavailableMessage,
+  syncUnavailableMessage,
+  syncUnreadableMessage,
+} from "@/modules/catalog/messages";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SelectField } from "@/components/ui/select-field";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  LocationFields,
+  call,
+  describeLocation,
+  emptyLocation,
+  listed,
+  useSubdivisions,
+  type ApiCall,
+  type ApiResult,
+  type CityView,
+  type CountryView,
+  type LocationSelection,
+  type ZipcodeView,
+} from "@/components/catalog/location-fields";
+import {
+  retiredSubdivisionsInUse,
+  retiredWord,
+  subdivisionOptions,
+  type RetiredSubdivisionInUse,
+} from "@/components/catalog/location-view";
+
+export type PrefixView = {
+  id: string;
+  cidr: string;
+  countryCode: string | null;
+  subdivisionCode: string | null;
+  /** The stored subdivision is one ISO 3166 no longer lists (epic 10, story 3). */
+  subdivisionRetired: boolean;
+  cityId: string | null;
+  zipcodeId: string | null;
+  /** False once a refresh found the network gone from the registry. */
+  routeActive: boolean;
+  /** The registry's last sighting, as the API renders the timestamp. */
+  lastSeenAt: string | null;
+};
+
+type Page = { prefixes: PrefixView[]; nextAfter: string | null };
+
+// How one replacement of the list ended. `superseded` is not a failure: a newer
+// request owns the list now and reports for itself.
+type FirstPage =
+  | { outcome: "applied" | "superseded" }
+  | { outcome: "failed"; status: number; result: ApiResult | null };
+
+// How long the search waits for typing to pause before asking the server.
+const searchDebounceMs = 150;
+
+const invalidMessage = "The request could not be read.";
+
+// Status copy comes from the shared catalog module so the ASN and prefix
+// surfaces cannot drift apart.
+function failureMessage(status: number, result: ApiResult | null): string {
+  return statusMessage(status, errorCode(result?.code), "list", invalidMessage);
+}
+
+// A rejected location write is never a CIDR problem, so its 400 copy is the
+// shared hierarchy message instead, or the retired refusal's own sentence when
+// a code ISO 3166 no longer lists was newly chosen (epic 10, story 3).
+function locationFailureMessage(status: number, result: ApiResult | null) {
+  return statusMessage(
+    status,
+    errorCode(result?.code),
+    "add",
+    locationInvalidCopy(result),
+  );
+}
+
+// What one refresh reports: how many networks the record gained, how many rows
+// moved their route state or last-seen time, how many active rows stopped being
+// announced, and how many were already current.
+type Refreshed = {
+  added: number;
+  refreshed: number;
+  deactivated: number;
+  unchanged: number;
+};
+
+function refreshed(value: unknown): Refreshed | null {
+  if (!value || typeof value !== "object") return null;
+  const counts = value as Record<string, unknown>;
+  const number = (key: keyof Refreshed) =>
+    typeof counts[key] === "number" ? (counts[key] as number) : null;
+  const added = number("added");
+  const updated = number("refreshed");
+  const deactivated = number("deactivated");
+  const unchanged = number("unchanged");
+  if (
+    added === null ||
+    updated === null ||
+    deactivated === null ||
+    unchanged === null
+  )
+    return null;
+  return { added, refreshed: updated, deactivated, unchanged };
+}
+
+// A zero-active answer changes nothing until its owner confirms: the count of rows
+// it would deactivate, the record version and answer digest the confirmation has
+// to still match, and the instant after which it must be refreshed again.
+type CandidateView = {
+  id: string;
+  affected: number;
+  recordRevision: number;
+  inputDigest: string;
+  expiresAt: string;
+};
+
+function candidateView(value: unknown): CandidateView | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (
+    typeof raw.id !== "string" ||
+    typeof raw.affected !== "number" ||
+    typeof raw.recordRevision !== "number" ||
+    typeof raw.inputDigest !== "string" ||
+    typeof raw.expiresAt !== "string"
+  )
+    return null;
+  return {
+    id: raw.id,
+    affected: raw.affected,
+    recordRevision: raw.recordRevision,
+    inputDigest: raw.inputDigest,
+    expiresAt: raw.expiresAt,
+  };
+}
+
+// One sync answers with either the 4.2 counts or a candidate; anything else is an
+// unreadable answer and must not be described as either.
+type SyncOutcome = { counts: Refreshed } | { candidate: CandidateView };
+
+function syncOutcome(value: unknown): SyncOutcome | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = candidateView((value as { candidate?: unknown }).candidate);
+  if (candidate) return { candidate };
+  const counts = refreshed(value);
+  return counts ? { counts } : null;
+}
+
+/** Remaining time in the banner, as `m:ss`; zero once the deadline has passed. */
+function remainingText(expiresAt: string, now: number): string {
+  const at = new Date(expiresAt).getTime();
+  if (Number.isNaN(at)) return "unknown";
+  const left = Math.max(0, at - now);
+  const minutes = Math.floor(left / 60_000);
+  const seconds = Math.floor((left % 60_000) / 1000);
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+// The registry's last sighting, in UTC so the text does not depend on the
+// reader's time zone. A row that was never announced has no instant at all.
+function lastSeenText(value: string | null): string {
+  if (!value) return "Never";
+  const at = new Date(value);
+  return Number.isNaN(at.getTime())
+    ? "Unknown"
+    : `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+// The refresh has its own refusals: a concurrent change to this record, a
+// registry that could not be reached, a record that is gone and a session that
+// has to be renewed. A 503 is only the registry when the API says so — anything
+// else is an infrastructure fault whose detail the API deliberately does not
+// describe, so the copy says the refresh did not run rather than naming a cause
+// it cannot know.
+export function syncFailureMessage(
+  status: number,
+  result: ApiResult | null,
+  retryAfter?: string | null,
+): string {
+  if (status === 409) return syncInProgressMessage;
+  // The wait comes from `Retry-After` and the words from the code; a proxy's
+  // 429 reads as busy, in 15 minutes.
+  if (status === 429)
+    return syncRateLimitedMessage(retryAfter, accountLimited(result?.code));
+  if (status === 503)
+    return errorCode(result?.code) === "upstream_unavailable"
+      ? syncRegistryUnavailableMessage
+      : syncUnavailableMessage;
+  if (status === 400) return syncInvalidMessage;
+  return statusMessage(status, errorCode(result?.code), "list", invalidMessage);
+}
+
+// A move's answer (Replace…, A13): how many prefixes left the code and how
+// many kept it. Anything else is an answer the page cannot read.
+function retiredMoved(value: unknown): { moved: number; kept: number } | null {
+  if (!value || typeof value !== "object") return null;
+  const { moved, kept } = value as Record<string, unknown>;
+  const count = (n: unknown): n is number =>
+    typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  return count(moved) && count(kept) ? { moved, kept } : null;
+}
+
+/*
+ * One retired subdivision in Replace… (review finding A13): where it is, as the
+ * list writes it ("Hong Kong · NKT retired"), a picker of the current
+ * subdivisions of the same country or region plus "No subdivision", and the
+ * Save that moves every prefix of the record on it. The picker opens on the
+ * retired code itself, marked, as the prefix editor does, so nothing is chosen
+ * until the owner chooses, and Save waits for another value.
+ */
+function RetiredSubdivisionForm({
+  entry,
+  countries,
+  busy,
+  disabled,
+  onSave,
+  children,
+}: {
+  entry: RetiredSubdivisionInUse;
+  countries: CountryView[] | null;
+  /** This form's save is running. */
+  busy: boolean;
+  /** A write on the page is running, this one's included. */
+  disabled: boolean;
+  /** `to` is the new code, `null` for none; `target` names it for the result. */
+  onSave: (to: string | null, target: string | null) => void;
+  /** Beside Save: the panel's Cancel, when this is its only form. */
+  children?: ReactNode;
+}) {
+  // A stored code may hold any character but the edge spaces, so the field's
+  // id never comes from it.
+  const id = `retired-${useId()}`;
+  const { subdivisions, loading, failed } = useSubdivisions(entry.countryCode);
+  const [value, setValue] = useState(entry.code);
+  // Until the list arrives, the field still names the retired code.
+  const options =
+    loading || failed
+      ? [{ value: entry.code, label: entry.code, mark: retiredWord }]
+      : subdivisionOptions(subdivisions, value);
+  const ready = !loading && !failed;
+  const unchanged = value === entry.code;
+  return (
+    <form
+      className="space-y-1.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (disabled || !ready || unchanged) return;
+        const to = value || null;
+        onSave(
+          to,
+          to === null
+            ? null
+            : (options.find((option) => option.value === to)?.label ?? to),
+        );
+      }}
+    >
+      <Label htmlFor={id}>
+        {/* One inline run: the label lays its children out as flex items. */}
+        <span>
+          {describeLocation(
+            {
+              countryCode: entry.countryCode,
+              subdivisionCode: entry.code,
+              subdivisionRetired: true,
+              cityId: null,
+              zipcodeId: null,
+            },
+            { countries, cities: null, zipcodes: null },
+          )}
+        </span>
+      </Label>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="w-full min-w-0 sm:w-[320px]">
+          <SelectField
+            id={id}
+            value={value}
+            onChange={setValue}
+            options={options}
+            placeholder="No subdivision"
+            disabled={disabled || !ready}
+          />
+        </div>
+        <Button type="submit" disabled={disabled || !ready || unchanged}>
+          {busy ? <Spinner /> : null}
+          {busy ? "Saving…" : "Save"}
+        </Button>
+        {children}
+      </div>
+      {failed ? (
+        <p className={noteText}>{retiredMoveSubdivisionsFailedMessage}</p>
+      ) : null}
+    </form>
+  );
+}
+
+export function PrefixManager({
+  asnId,
+  retired,
+}: {
+  asnId: string;
+  /**
+   * The record's prefixes on a code ISO 3166 no longer lists (epic 10, story
+   * 3), as the server counted them for the page. A save's `router.refresh()`
+   * brings the new count with the sentence.
+   */
+  retired: number;
+}) {
+  const router = useRouter();
+  const retiredLine = retiredHint(retired);
+  const savingLocation = useRef(false);
+  const refreshing = useRef(false);
+  const [prefixes, setPrefixes] = useState<PrefixView[] | null>(null);
+  const [nextAfter, setNextAfter] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [search, setSearch] = useState("");
+  const term = search.trim();
+  // The text the list should end up answering, and the text the rows on screen
+  // did answer: until a search lands they differ, and a "Load more" still has to
+  // continue the list its cursor came from.
+  const wantedTerm = useRef("");
+  const shownTerm = useRef("");
+  // Every replacement of the list takes a number and only the newest may commit,
+  // so a slow answer can never overwrite a later one. Committing takes a number
+  // too: a page still in flight was extending the rows that just went away.
+  const listRequest = useRef(0);
+  const listPending = useRef(false);
+  const listArea = useRef<HTMLDivElement | null>(null);
+  const [message, setMessage] = useState("Loading prefixes…");
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState("");
+  // A failed refresh and a completed one must not read the same: the flag marks
+  // the message as a failure and keeps an explicit retry beside it, so the page
+  // never looks like it finished while the record is untouched.
+  const [syncFailed, setSyncFailed] = useState(false);
+  const api = `/api/manage/asns/${asnId}/prefixes`;
+  const syncApi = `/api/manage/asns/${asnId}/prefix-sync`;
+  const candidateApi = `${syncApi}/candidates`;
+
+  // The location editor needs the same dictionaries the location page offers.
+  // A failed load leaves the prefix list fully usable and only disables editing.
+  const [countries, setCountries] = useState<CountryView[] | null>(null);
+  const [cities, setCities] = useState<CityView[] | null>(null);
+  const [zipcodes, setZipcodes] = useState<ZipcodeView[] | null>(null);
+  // The table waits for these: its location column reads them, and a table drawn
+  // first would re-flow every column when the names arrive.
+  const [dictionariesRead, setDictionariesRead] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<LocationSelection>(emptyLocation);
+  const [locationBusyId, setLocationBusyId] = useState<string | null>(null);
+  const [locationMessage, setLocationMessage] = useState("");
+
+  // Replace… (review finding A13): the panel under the retired line, the code
+  // whose move is running (`HK-NKT`), and the line that reports the last move.
+  // The line sits outside the panel and the retired line, so it stays when a
+  // move takes the count to zero and both go.
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [replaceBusy, setReplaceBusy] = useState<string | null>(null);
+  const [replaceMessage, setReplaceMessage] = useState("");
+  const replaceToggle = useRef<HTMLButtonElement | null>(null);
+  const replaceStatus = useRef<HTMLParagraphElement | null>(null);
+  // Set by a successful move; the next render without it running places focus.
+  const refocusAfterMove = useRef(false);
+  const replacePanelId = useId();
+  // A move closes the panel that held Save: focus goes back to Replace… while
+  // the rows still use a retired subdivision, else to the result line.
+  useEffect(() => {
+    if (replaceBusy !== null || !refocusAfterMove.current) return;
+    refocusAfterMove.current = false;
+    (replaceToggle.current ?? replaceStatus.current)?.focus();
+  }, [replaceBusy]);
+
+  // The zero-active candidate: loaded on mount, replaced by every sync, and gone
+  // once confirmed, cancelled or refused as stale. `now` ticks so the deadline is
+  // visible, and so an expired banner stops offering a confirmation the API would
+  // refuse anyway.
+  const [candidate, setCandidate] = useState<CandidateView | null>(null);
+  const [candidateBusy, setCandidateBusy] = useState(false);
+  const [candidateMessage, setCandidateMessage] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+
+  // Story 8.5: `?prefix=<cidr>` is the inspector card's Edit location target.
+  // The parameter is consumed on mount (read once, then stripped from the
+  // address), and the matching row — once the list reaches it — is scrolled
+  // into view and marked with a temporary ring.
+  const [locate, setLocate] = useState<string | null>(null);
+  const locatedRow = useRef<HTMLTableRowElement | null>(null);
+
+  const fetchPage = useCallback(
+    async (searchTerm: string, after?: string) => {
+      const { status, result } = await call(
+        `${api}?limit=${prefixLimitDefault}${searchTerm ? `&q=${encodeURIComponent(searchTerm)}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`,
+      );
+      const data =
+        status === 200 && result?.code === 0
+          ? (result.data as Partial<Page> | undefined)
+          : undefined;
+      return { status, result, data };
+    },
+    [api],
+  );
+
+  const applyPage = useCallback((page: Page, searchTerm: string) => {
+    shownTerm.current = searchTerm;
+    // Fewer rows can shorten a scrolled page, and the browser would then pull the
+    // scroll position, and the toolbar with it, back up. While searching, the list
+    // area reaches at least to the bottom of the viewport so nothing moves.
+    const area = listArea.current;
+    if (area)
+      area.style.minHeight =
+        searchTerm && window.scrollY > 0
+          ? `${Math.max(0, window.innerHeight - area.getBoundingClientRect().top)}px`
+          : "";
+    setPrefixes(page.prefixes);
+    setNextAfter(page.nextAfter);
+    setMessage(
+      page.prefixes.length > 0
+        ? ""
+        : searchTerm
+          ? `No prefixes match “${searchTerm}”.`
+          : "No prefixes yet. Use Refresh from registry to read this record’s networks.",
+    );
+  }, []);
+
+  const readFirstPage = useCallback(
+    async (searchTerm: string): Promise<FirstPage> => {
+      listRequest.current += 1;
+      const request = listRequest.current;
+      listPending.current = true;
+      let answer: Awaited<ReturnType<typeof fetchPage>>;
+      try {
+        answer = await fetchPage(searchTerm);
+      } catch {
+        if (request !== listRequest.current) return { outcome: "superseded" };
+        listPending.current = false;
+        return { outcome: "failed", status: 0, result: null };
+      }
+      if (request !== listRequest.current) return { outcome: "superseded" };
+      listPending.current = false;
+      const { status, result, data } = answer;
+      // `nextAfter` is `string | null`; `null` is the valid end-of-pages state,
+      // so anything else means the response is not a usable page.
+      if (
+        !data ||
+        !Array.isArray(data.prefixes) ||
+        !(data.nextAfter === null || typeof data.nextAfter === "string")
+      )
+        return { outcome: "failed", status, result };
+      listRequest.current += 1;
+      applyPage(
+        { prefixes: data.prefixes as PrefixView[], nextAfter: data.nextAfter },
+        searchTerm,
+      );
+      return { outcome: "applied" };
+    },
+    [fetchPage, applyPage],
+  );
+
+  // A failed read keeps whatever rows are on screen; only a list that never
+  // loaded falls back to empty, so the page does not wait forever.
+  const reportFirstPage = useCallback((first: FirstPage) => {
+    if (first.outcome !== "failed") return;
+    setPrefixes((current) => current ?? []);
+    setMessage(
+      first.status === 200
+        ? genericMessage
+        : failureMessage(first.status, first.result),
+    );
+  }, []);
+
+  useEffect(() => {
+    /* eslint-disable-next-line react-hooks/set-state-in-effect -- every state
+       write in the read happens after its first await, never in this tick. */
+    void readFirstPage("").then(reportFirstPage);
+    return () => {
+      listRequest.current += 1;
+    };
+  }, [readFirstPage, reportFirstPage]);
+
+  // The moment the text changes, whatever is in flight is already out of date,
+  // so it is dropped now rather than when the new request starts. The rows stay
+  // on screen until the answer replaces them. Only trimmed changes count: padding
+  // the text with spaces searches for the same thing.
+  useEffect(() => {
+    if (term === wantedTerm.current) return;
+    wantedTerm.current = term;
+    listRequest.current += 1;
+    const timer = setTimeout(
+      () => void readFirstPage(term).then(reportFirstPage),
+      searchDebounceMs,
+    );
+    return () => clearTimeout(timer);
+  }, [term, readFirstPage, reportFirstPage]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      call("/api/locations/countries"),
+      call("/api/manage/cities"),
+      call("/api/manage/zipcodes"),
+    ])
+      .then(([countryCall, cityCall, zipcodeCall]) => {
+        if (!active) return;
+        const countryRows = listed<CountryView>(countryCall, "countries");
+        const cityRows = listed<CityView>(cityCall, "cities");
+        const zipcodeRows = listed<ZipcodeView>(zipcodeCall, "zipcodes");
+        setCountries(countryRows);
+        setCities(cityRows);
+        setZipcodes(zipcodeRows);
+        if (countryRows === null || cityRows === null || zipcodeRows === null)
+          setLocationMessage(
+            "Your location choices could not be loaded. Reload the page before annotating a prefix.",
+          );
+      })
+      .catch(() => {
+        if (active)
+          setLocationMessage(
+            "Your location choices could not be loaded. Reload the page before annotating a prefix.",
+          );
+      })
+      .finally(() => {
+        if (active) setDictionariesRead(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // A candidate outlives the tab that created it: an owner who reloads the page
+  // still has to see what is waiting for a decision. A failed load leaves the page
+  // usable and only means no banner is shown; a sync reports its own candidate.
+  useEffect(() => {
+    let active = true;
+    void call(candidateApi)
+      .then(({ status, result }) => {
+        if (!active || status !== 200 || result?.code !== 0) return;
+        const found = candidateView(
+          (result.data as { candidate?: unknown } | undefined)?.candidate,
+        );
+        setCandidate(found);
+        if (found) setNow(Date.now());
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [candidateApi]);
+
+  useEffect(() => {
+    if (!candidate) return;
+    // Only the interval touches state: a synchronous set here would be a cascading
+    // render, and the current instant is already set wherever a candidate arrives.
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [candidate]);
+
+  // One-shot read of the Edit location parameter; `replaceState` keeps the
+  // address clean so a reload or a shared link does not re-trigger the jump.
+  // Reading, setting state and stripping happen in the same tick: a deferred
+  // setLocate would be cancelled by Strict Mode's double mount (the first
+  // mount already stripped the address, the second would read nothing).
+  useEffect(() => {
+    const cidr = new URLSearchParams(window.location.search).get("prefix");
+    if (!cidr) return;
+    /* eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot
+       external-input consumption; deferring it breaks under Strict Mode. */
+    setLocate(cidr);
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
+
+  /*
+   * A record can hold far more prefixes than the first page lists, and the
+   * keyset order is the database's network order, so the target may sit pages
+   * deep. Until it appears (or the record ends), the remaining pages are
+   * fetched quietly — no status copy changes, the rows simply grow the way
+   * "Load more" would grow them. The page cap is a runaway guard, not a
+   * limit the interface promises.
+   *
+   * The chase runs under a ref, not an effect lifetime: every page commits
+   * its rows and its cursor (so any restart or a concurrent "Load more"
+   * continues from real state, never a stale one), and those commits re-run
+   * this trigger effect — which must see the chase busy and leave it alone
+   * instead of killing and restarting it from the same cursor forever.
+   */
+  const chasing = useRef(false);
+  // The page cap lives in a ref, not the loop: every effect restart resumes
+  // from a committed cursor, so only a count that survives restarts bounds
+  // the whole chase — a restart can no longer reset its own budget.
+  const chasePages = useRef(0);
+  // The chase runs under a ref, outside any effect lifetime, so it needs its
+  // own aliveness flag: set on mount, cleared on unmount, checked before
+  // every page request and every state commit — leaving the page stops the
+  // chase instead of fetching on into a component nobody sees.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (locate === null || prefixes === null) return;
+    if (chasing.current) return;
+    // Found rows go to the highlight effect below.
+    if (prefixes.some((row) => row.cidr === locate)) return;
+    // An exhausted record never held the target: the deep link pointed at a
+    // row this record no longer has, and that is worth saying — the marker
+    // is dropped so nothing chases or highlights it again.
+    if (nextAfter === null) {
+      /* eslint-disable-next-line react-hooks/set-state-in-effect -- the
+         record is fully read and the target is absent; deferring it would
+         re-run this trigger against the same committed state. */
+      setMessage(`The prefix ${locate} is no longer in this record.`);
+      setLocate(null);
+      return;
+    }
+    chasing.current = true;
+    const target = locate;
+    let after: string | null = nextAfter;
+    const request = listRequest.current;
+    void (async () => {
+      try {
+        while (after !== null) {
+          if (chasePages.current >= 200) {
+            // The runaway guard: the marker is dropped permanently (the
+            // parameter was consumed on mount), not retried on restart.
+            setLocate(null);
+            return;
+          }
+          chasePages.current += 1;
+          if (!alive.current) return; // Page left: stop chasing quietly.
+          const { data } = await fetchPage("", after);
+          if (!alive.current) return;
+          // A search or a reload replaced the list under the chase. The trigger
+          // effect already ran and returned while this chase held it, so nothing
+          // would restart the jump: the marker is dropped.
+          if (request !== listRequest.current) {
+            setLocate(null);
+            return;
+          }
+          if (
+            !data ||
+            !Array.isArray(data.prefixes) ||
+            !(data.nextAfter === null || typeof data.nextAfter === "string")
+          )
+            return; // Unreadable page: stop quietly, cursor stays committed.
+          const rows = data.prefixes as PrefixView[];
+          // Keyset pages are disjoint by construction; the filter keeps a
+          // repeated cursor from ever rendering a row twice.
+          setPrefixes((current) => {
+            const have = new Set((current ?? []).map((row) => row.id));
+            return [
+              ...(current ?? []),
+              ...rows.filter((row) => !have.has(row.id)),
+            ];
+          });
+          // The cursor advances in state with every page.
+          setNextAfter(data.nextAfter);
+          if (rows.some((row) => row.cidr === target)) return;
+          after = data.nextAfter;
+          if (after === null) {
+            // The record ended without the target: the row is gone, not
+            // merely unfetched — say so instead of ending silent.
+            setMessage(`The prefix ${target} is no longer in this record.`);
+            setLocate(null);
+            return;
+          }
+        }
+      } finally {
+        chasing.current = false;
+      }
+    })();
+  }, [locate, prefixes, nextAfter, fetchPage]);
+
+  /*
+   * Once the target row is rendered it is scrolled into view and focused; the
+   * ring below carries the mark for ~2.4s, so the highlight survives the
+   * scroll and then leaves the table as it was.
+   */
+  useEffect(() => {
+    if (locate === null || prefixes === null) return;
+    if (!prefixes.some((row) => row.cidr === locate)) return;
+    locatedRow.current?.scrollIntoView({ block: "center" });
+    locatedRow.current?.focus({ preventScroll: true });
+    const timer = setTimeout(() => setLocate(null), 2400);
+    return () => clearTimeout(timer);
+  }, [locate, prefixes]);
+
+  async function loadMore() {
+    if (
+      loadingMore ||
+      syncing ||
+      candidateBusy ||
+      savingLocation.current ||
+      !nextAfter
+    )
+      return;
+    const request = listRequest.current;
+    setLoadingMore(true);
+    setMessage("Loading more prefixes…");
+    try {
+      const { status, result, data } = await fetchPage(
+        shownTerm.current,
+        nextAfter,
+      );
+      // A search replaced the rows this page was extending.
+      if (request !== listRequest.current) return;
+      if (
+        !data ||
+        !Array.isArray(data.prefixes) ||
+        !(data.nextAfter === null || typeof data.nextAfter === "string")
+      ) {
+        // A failed page leaves the cursor untouched; the only way forward is
+        // reloading from the first page, so the message says so.
+        setMessage(
+          status === 200
+            ? "That page could not be read. Reload the page to continue."
+            : failureMessage(status, result),
+        );
+        return;
+      }
+      // Keyset pages are disjoint by construction; a repeat would indicate a
+      // broken cursor, so it is filtered instead of rendered twice.
+      const seen = new Set(prefixes?.map((row) => row.id) ?? []);
+      setPrefixes((current) => [
+        ...(current ?? []),
+        ...data.prefixes!.filter((row) => !seen.has(row.id)),
+      ]);
+      setNextAfter(data.nextAfter);
+      setMessage("");
+      router.refresh();
+    } catch {
+      if (request === listRequest.current) setMessage(genericMessage);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  // One explicit refresh of this record's route state from the routing registry.
+  // It never publishes, never removes a network and never touches an annotation:
+  // a network the registry no longer announces is marked inactive and keeps
+  // everything else, so the page reports what changed and points at the publish
+  // step. A zero-active answer changes nothing at all and leaves a candidate for
+  // the owner to confirm below.
+  async function refresh() {
+    if (
+      refreshing.current ||
+      syncing ||
+      loadingMore ||
+      candidateBusy ||
+      savingLocation.current
+    )
+      return;
+    refreshing.current = true;
+    setSyncing(true);
+    setSyncFailed(false);
+    setSyncMessage("Reading the routing registry…");
+    try {
+      // The write's outcome and the reload that follows it are two separate
+      // facts. A committed refresh must never be reported as a failed one just
+      // because the list could not be re-read afterwards.
+      let answer: ApiCall;
+      try {
+        answer = await call(syncApi, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+      } catch {
+        // No answer at all: the request never reached a write.
+        setSyncFailed(true);
+        setSyncMessage(genericMessage);
+        return;
+      }
+      const { status, result, retryAfter } = answer;
+      const accepted = status === 200 && result?.code === 0;
+      const outcome = accepted
+        ? syncOutcome((result?.data as { sync?: unknown } | undefined)?.sync)
+        : null;
+      if (!outcome && accepted) {
+        // A 200 this page cannot read. The refresh ran, so "nothing changed" would
+        // be a guess; the reload is what the owner has to do.
+        setSyncMessage(syncUnreadableMessage);
+        return;
+      }
+      if (status === 429) {
+        // Over the account's sync limit, or a proxy's: a plain status line,
+        // never red, and no Try again — the limit holds until its window ends,
+        // which the sentence names.
+        setSyncMessage(syncFailureMessage(status, result, retryAfter));
+        return;
+      }
+      if (!outcome) {
+        // Nothing was written, so the message names the category and the retry is
+        // the same action that just failed.
+        setSyncFailed(true);
+        setSyncMessage(syncFailureMessage(status, result));
+        return;
+      }
+      if ("candidate" in outcome) {
+        // Nothing is announced. Every row is exactly as it was, so the list is not
+        // reloaded; the banner is what the owner acts on.
+        setCandidate(outcome.candidate);
+        setNow(Date.now());
+        setCandidateMessage("");
+        setSyncMessage(
+          `The registry announces nothing for this ASN, so no prefix was changed. Confirm below if these ${outcome.candidate.affected} prefixes should be marked inactive — their annotations stay either way.`,
+        );
+        return;
+      }
+      // A non-empty answer supersedes any candidate the record was holding.
+      setCandidate(null);
+      setCandidateMessage("");
+      const counts = outcome.counts;
+      const summary = `Registry refresh: ${counts.added} added, ${counts.refreshed} refreshed, ${counts.deactivated} deactivated, ${counts.unchanged} unchanged. ${publishRequiredMessage}`;
+      setSyncMessage(summary);
+      router.refresh();
+      // Added networks belong wherever the database's network order puts them, so
+      // the list is reloaded from the first page instead of being patched locally.
+      // A reload that fails is its own problem: the refresh above already
+      // committed, so the summary stays and only the reload is reported.
+      const first = await readFirstPage(wantedTerm.current);
+      reportFirstPage(first);
+      if (first.outcome !== "failed") return;
+      setSyncMessage(
+        `${summary} The list could not be reloaded; reload the page to see it.`,
+      );
+    } catch {
+      // The answer was already understood by this point, so nothing here can
+      // honestly claim the record was untouched.
+      setSyncMessage(syncUnreadableMessage);
+    } finally {
+      refreshing.current = false;
+      setSyncing(false);
+    }
+  }
+
+  // Confirming a zero-active candidate deactivates exactly the rows it
+  // snapshotted at sync time. The API refuses an expired or stale one instead of
+  // applying it, so the banner says which and asks for a fresh refresh.
+  async function confirmCandidate() {
+    // A "Load more" in flight would append pre-confirm rows after the page is
+    // reset to page one, so the two flows never overlap.
+    if (!candidate || candidateBusy || syncing || loadingMore) return;
+    setCandidateBusy(true);
+    setCandidateMessage("Deactivating the listed prefixes…");
+    try {
+      const { status, result } = await call(
+        `${candidateApi}/${candidate.id}/confirm`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recordRevision: candidate.recordRevision,
+            inputDigest: candidate.inputDigest,
+          }),
+        },
+      );
+      const confirmed = (
+        result?.data as { confirmed?: { deactivated?: unknown } } | undefined
+      )?.confirmed;
+      if (
+        status === 200 &&
+        result?.code === 0 &&
+        confirmed &&
+        typeof confirmed.deactivated === "number"
+      ) {
+        setCandidate(null);
+        // The rows moved, so a stale "nothing changed" line must not survive.
+        setSyncFailed(false);
+        const done = `${confirmed.deactivated} prefix(es) marked inactive with their annotations kept. ${publishRequiredMessage}`;
+        setCandidateMessage(done);
+        router.refresh();
+        // The rows changed state, so the list is reloaded from page one rather
+        // than patched; an in-flight "Load more" was excluded above, so this
+        // replacement cannot be interleaved with older rows.
+        const first = await readFirstPage(wantedTerm.current);
+        reportFirstPage(first);
+        if (first.outcome === "failed")
+          setCandidateMessage(
+            `${done} The list could not be reloaded; reload the page to see it.`,
+          );
+        return;
+      }
+      if (status === 409) {
+        // Only an expired or stale candidate is a dead end: its snapshot no
+        // longer describes the record, so it is dropped and the owner refreshes
+        // again. Any other 409 is a transient conflict (another change to this
+        // record) — the candidate is still valid, so the banner stays and the
+        // shared copy asks for a retry.
+        const code = errorCode(result?.code);
+        if (code === "candidate_expired" || code === "stale_candidate") {
+          setCandidate(null);
+          setCandidateMessage(
+            code === "candidate_expired"
+              ? candidateExpiredMessage
+              : candidateStaleMessage,
+          );
+          return;
+        }
+        setCandidateMessage(
+          statusMessage(status, code, "list", invalidMessage),
+        );
+        return;
+      }
+      if (status === 404) {
+        // Another tab confirmed or cancelled it, or a newer sync replaced it:
+        // the banner is dead, and the confirm would answer 404 forever.
+        setCandidate(null);
+        setCandidateMessage(candidateGoneMessage);
+        return;
+      }
+      setCandidateMessage(
+        statusMessage(status, errorCode(result?.code), "list", invalidMessage),
+      );
+    } catch {
+      setCandidateMessage(genericMessage);
+    } finally {
+      setCandidateBusy(false);
+    }
+  }
+
+  async function cancelCandidate() {
+    if (!candidate || candidateBusy || syncing || loadingMore) return;
+    setCandidateBusy(true);
+    setCandidateMessage("Cancelling the confirmation…");
+    try {
+      const { status, result } = await call(
+        `${candidateApi}/${candidate.id}/cancel`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      );
+      if (status === 200 && result?.code === 0) {
+        setCandidate(null);
+        setSyncFailed(false);
+        setCandidateMessage(
+          "Confirmation cancelled. Every prefix keeps its route state and its annotation.",
+        );
+        return;
+      }
+      if (status === 404) {
+        // Already decided elsewhere (or replaced): nothing to cancel, so the
+        // banner must not keep offering a button that can only 404.
+        setCandidate(null);
+        setCandidateMessage(candidateGoneMessage);
+        return;
+      }
+      setCandidateMessage(
+        statusMessage(status, errorCode(result?.code), "list", invalidMessage),
+      );
+    } catch {
+      setCandidateMessage(genericMessage);
+    } finally {
+      setCandidateBusy(false);
+    }
+  }
+
+  function edit(prefix: PrefixView) {
+    if (savingLocation.current || loadingMore || syncing) return;
+    // One location form at a time: Replace… folds away.
+    setReplaceOpen(false);
+    setEditingId(prefix.id);
+    setDraft({
+      countryCode: prefix.countryCode ?? "",
+      subdivisionCode: prefix.subdivisionCode ?? "",
+      cityId: prefix.cityId ?? "",
+      zipcodeId: prefix.zipcodeId ?? "",
+    });
+    setLocationMessage("");
+  }
+
+  // One whole-location PUT for both save and clear: the body is the complete
+  // desired location, so `{}` is the clear operation.
+  async function writeLocation(
+    prefix: PrefixView,
+    body: Record<string, string>,
+  ) {
+    if (savingLocation.current) return;
+    savingLocation.current = true;
+    setLocationBusyId(prefix.id);
+    setLocationMessage("Saving the location…");
+    try {
+      const { status, result } = await call(`${api}/${prefix.id}/location`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const saved = (result?.data as { prefix?: PrefixView } | undefined)
+        ?.prefix;
+      if (
+        status === 200 &&
+        result?.code === 0 &&
+        saved &&
+        typeof saved.id === "string"
+      ) {
+        // Only the four location fields can change, so the row is replaced in
+        // place and the current page position is kept.
+        setSyncFailed(false);
+        setPrefixes((current) =>
+          current
+            ? current.map((row) =>
+                row.id === saved.id ? { ...row, ...saved } : row,
+              )
+            : current,
+        );
+        setEditingId(null);
+        setLocationMessage(
+          `${saved.cidr} location saved. ${publishRequiredMessage}`,
+        );
+        // The sentence and the sidebar's draft mark read the server.
+        router.refresh();
+        // A list request sent before this write would bring the old location
+        // back when it lands, so it is replaced by one that reads the new one.
+        if (listPending.current)
+          void readFirstPage(wantedTerm.current).then(reportFirstPage);
+        return;
+      }
+      setLocationMessage(locationFailureMessage(status, result));
+    } catch {
+      setLocationMessage(genericMessage);
+    } finally {
+      savingLocation.current = false;
+      setLocationBusyId(null);
+    }
+  }
+
+  async function saveLocation(
+    event: FormEvent<HTMLFormElement>,
+    prefix: PrefixView,
+  ) {
+    event.preventDefault();
+    // Absent fields are omitted; the API treats an omitted field as no value and
+    // rejects any field that arrives without a country.
+    const body: Record<string, string> = {};
+    if (draft.countryCode) body.countryCode = draft.countryCode;
+    if (draft.subdivisionCode) body.subdivisionCode = draft.subdivisionCode;
+    if (draft.cityId) body.cityId = draft.cityId;
+    if (draft.zipcodeId) body.zipcodeId = draft.zipcodeId;
+    await writeLocation(prefix, body);
+  }
+
+  // Replace… opens under the retired line in place of any open prefix editor,
+  // over a clear status line, and closes back onto its toggle.
+  function toggleReplace() {
+    if (replaceBusy !== null) return;
+    if (replaceOpen) {
+      setReplaceOpen(false);
+      return;
+    }
+    setEditingId(null);
+    setReplaceMessage("");
+    setReplaceOpen(true);
+  }
+
+  function cancelReplace() {
+    setReplaceOpen(false);
+    replaceToggle.current?.focus();
+  }
+
+  /*
+   * One save of Replace… (A13): every prefix of this record on the retired
+   * subdivision moves to `to` (none when `null`), routed or not, except those
+   * whose city or zipcode is in it. Only the server's answer counts: on
+   * success the panel closes, the result line says what moved, and the
+   * sentence, the count and the list are read again; a refusal keeps the panel
+   * open and says why, and an answer that is lost or unreadable cannot promise
+   * either.
+   */
+  async function replaceRetired(
+    entry: RetiredSubdivisionInUse,
+    to: string | null,
+    target: string | null,
+  ) {
+    if (
+      savingLocation.current ||
+      refreshing.current ||
+      loadingMore ||
+      candidateBusy
+    )
+      return;
+    savingLocation.current = true;
+    setReplaceBusy(`${entry.countryCode}-${entry.code}`);
+    setReplaceMessage("");
+    try {
+      let answer: ApiCall;
+      try {
+        answer = await call(`${api}/retired-subdivision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            countryCode: entry.countryCode,
+            from: entry.code,
+            to,
+          }),
+        });
+      } catch {
+        setReplaceMessage(retiredMoveLostMessage);
+        return;
+      }
+      const { status, result } = answer;
+      if (status !== 200) {
+        setReplaceMessage(retiredMoveFailureMessage(status, result));
+        return;
+      }
+      const counts = result?.code === 0 ? retiredMoved(result.data) : null;
+      if (!counts) {
+        setReplaceMessage(retiredMoveLostMessage);
+        return;
+      }
+      const done = retiredMoveResultMessage(counts, target);
+      setReplaceOpen(false);
+      setReplaceMessage(done);
+      setSyncFailed(false);
+      // The sentence, the retired count and the sidebar's draft mark read the
+      // server; the rows' codes and marks come back with the first page.
+      router.refresh();
+      const first = await readFirstPage(wantedTerm.current);
+      reportFirstPage(first);
+      if (first.outcome === "failed")
+        setReplaceMessage(`${done} ${listReloadFailedMessage}`);
+      refocusAfterMove.current = true;
+    } catch {
+      // The answer was already understood by this point, so nothing here can
+      // honestly claim the record was untouched.
+      setReplaceMessage(retiredMoveLostMessage);
+    } finally {
+      savingLocation.current = false;
+      setReplaceBusy(null);
+    }
+  }
+
+  // An empty country list is "not ready": the editor could only clear a
+  // location, never set one. An actor with no cities/zipcodes can still set a
+  // country, so that case gets a pointer instead of a disabled button.
+  const dictionariesReady =
+    countries !== null &&
+    countries.length > 0 &&
+    cities !== null &&
+    zipcodes !== null;
+  const candidateExpired =
+    candidate !== null && new Date(candidate.expiresAt).getTime() <= now;
+  // The table is on screen: the dictionaries are read and the list has rows.
+  const rowsShown =
+    dictionariesRead && prefixes !== null && prefixes.length > 0;
+  // The retired subdivisions Replace… offers: those the rows on screen use.
+  const retiredGroups = retiredSubdivisionsInUse(prefixes ?? [], countries);
+  // With no retired subdivision on screen (a search, or a Clear on the last
+  // marked row), the panel closes rather than waiting to reopen by itself.
+  if (replaceOpen && retiredGroups.length === 0) setReplaceOpen(false);
+  const replaceShown = replaceOpen && retiredGroups.length > 0;
+  // Any write or read that rewrites the list stands Replace… down.
+  const replaceBlocked =
+    syncing ||
+    loadingMore ||
+    candidateBusy ||
+    locationBusyId !== null ||
+    replaceBusy !== null;
+  const cancelReplaceButton = (
+    <Button
+      type="button"
+      variant="outline"
+      disabled={replaceBusy !== null}
+      onClick={cancelReplace}
+    >
+      Cancel
+    </Button>
+  );
+  const dictionaryGap =
+    countries !== null && countries.length === 0
+      ? "The public dictionaries are empty. Ask the operator to run `npm run locations:seed`."
+      : cities !== null &&
+          zipcodes !== null &&
+          cities.length === 0 &&
+          zipcodes.length === 0
+        ? "Add cities or zipcodes on the locations page to use them here."
+        : null;
+
+  return (
+    <div className="mt-5 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={
+              syncing ||
+              loadingMore ||
+              candidateBusy ||
+              locationBusyId !== null ||
+              replaceBusy !== null
+            }
+            onClick={() => void refresh()}
+            title="Updates route state only: nothing is removed and annotations stay. A network the registry no longer announces turns inactive and leaves the next published feed. If the registry announces nothing, you are asked to confirm first."
+          >
+            {syncing ? <Spinner /> : <RefreshCw aria-hidden="true" />}
+            {syncing ? "Refreshing…" : "Refresh from registry"}
+          </Button>
+        </div>
+        <div className="flex items-center gap-2">
+          <Label htmlFor="prefix-search" className="sr-only">
+            Search networks
+          </Label>
+          <Input
+            id="prefix-search"
+            name="prefix-search"
+            type="search"
+            autoComplete="off"
+            placeholder="Search networks…"
+            className="w-[240px] font-mono text-[12.5px]"
+            value={search}
+            maxLength={cidrMaxLength}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              // Starting a search ends a deep link's jump: the row it was
+              // looking for may no longer be in the list.
+              if (event.target.value.trim()) setLocate(null);
+            }}
+          />
+        </div>
+      </div>
+
+      {dictionaryGap ? <p className={noteText}>{dictionaryGap}</p> : null}
+
+      <p
+        role="status"
+        aria-live="polite"
+        className={cn(liveLine, syncFailed && "text-destructive")}
+      >
+        {syncMessage}
+      </p>
+      {syncFailed ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={
+              syncing ||
+              loadingMore ||
+              candidateBusy ||
+              locationBusyId !== null ||
+              replaceBusy !== null
+            }
+            onClick={() => void refresh()}
+          >
+            {syncing ? <Spinner /> : null}
+            Try again
+          </Button>
+          <p className={noteText}>Nothing on this record changed.</p>
+        </div>
+      ) : null}
+
+      {candidate ? (
+        <div className="space-y-3 rounded-[12px] bg-plus-wash p-4 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--draft)_35%,transparent)]">
+          <p className="text-[13px] leading-[1.5]">
+            <span className="font-medium">
+              The registry announces nothing for this ASN.
+            </span>{" "}
+            Nothing has been changed. Confirming marks{" "}
+            <span className="font-medium">
+              {candidate.affected}{" "}
+              {candidate.affected === 1 ? "prefix" : "prefixes"}
+            </span>{" "}
+            inactive and keeps every annotation; networks that are announced
+            again later come back on the same row.
+          </p>
+          <p className={noteText}>
+            {candidateExpired
+              ? "This confirmation has expired. Refresh from the registry to start again."
+              : `This confirmation expires in ${remainingText(candidate.expiresAt, now)}.`}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Button
+              type="button"
+              disabled={
+                candidateBusy || syncing || loadingMore || candidateExpired
+              }
+              onClick={() => void confirmCandidate()}
+            >
+              {candidateBusy ? <Spinner /> : null}
+              {candidateBusy ? "Working…" : "Confirm deactivation"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={candidateBusy || syncing || loadingMore}
+              onClick={() => void cancelCandidate()}
+            >
+              Cancel
+            </Button>
+          </div>
+          <p role="status" aria-live="polite" className={liveLine}>
+            {candidateMessage}
+          </p>
+        </div>
+      ) : candidateMessage ? (
+        <p role="status" aria-live="polite" className={liveLine}>
+          {candidateMessage}
+        </p>
+      ) : null}
+
+      <p
+        role="status"
+        aria-live="polite"
+        className={cn(floatLine, "-translate-y-[calc(100%+2px)]")}
+      >
+        {message}
+      </p>
+
+      <div ref={listArea}>
+        {/* The record's count of the rows marked "retired" below, heading the
+            list rather than the sentence (owner's decision, 2026-11-19):
+            ink-secondary 12px like the Overview's hint, gone at zero, and
+            drawn with the table it heads. Replace… (A13) rides on it while
+            the rows on screen use a retired subdivision, and opens its panel
+            under it: a white card, as the prefix editor's, without motion. */}
+        {(retiredLine || retiredGroups.length > 0) && rowsShown ? (
+          <div className="ledger-settle mb-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {/* The count is the server's (routed prefixes); Replace…
+                  follows the marked rows on screen, inactive ones too, so it
+                  stays when the count is 0 or could not be read. */}
+              {retiredLine ? (
+                <p className="text-[12px] text-muted-foreground">
+                  {retiredLine}
+                </p>
+              ) : null}
+              {retiredGroups.length > 0 ? (
+                <Button
+                  ref={replaceToggle}
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={replaceShown}
+                  aria-controls={replacePanelId}
+                  disabled={replaceBlocked || !dictionariesReady}
+                  className={cn(
+                    "text-muted-foreground hover:text-foreground",
+                    replaceShown && "bg-hover-wash text-foreground",
+                  )}
+                  onClick={toggleReplace}
+                >
+                  Replace…
+                </Button>
+              ) : null}
+            </div>
+            <div id={replacePanelId}>
+              {replaceShown ? (
+                <div className={cn(ledgerCard, "mt-2 space-y-4 p-4")}>
+                  <p className={noteText}>
+                    Every prefix on the retired subdivision moves, routed or
+                    not. A prefix whose city or zipcode is in it keeps it; edit
+                    those one at a time.
+                  </p>
+                  {retiredGroups.map((entry) => {
+                    const key = `${entry.countryCode}-${entry.code}`;
+                    return (
+                      <RetiredSubdivisionForm
+                        key={key}
+                        entry={entry}
+                        countries={countries}
+                        busy={replaceBusy === key}
+                        disabled={replaceBlocked}
+                        onSave={(to, target) =>
+                          void replaceRetired(entry, to, target)
+                        }
+                      >
+                        {retiredGroups.length === 1
+                          ? cancelReplaceButton
+                          : null}
+                      </RetiredSubdivisionForm>
+                    );
+                  })}
+                  {retiredGroups.length > 1 ? (
+                    <div>{cancelReplaceButton}</div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+        {/* The last move's result, kept when the count and its line go, and
+            where focus lands after a move that took the toggle with it. */}
+        <p
+          ref={replaceStatus}
+          role="status"
+          aria-live="polite"
+          tabIndex={-1}
+          className={cn(liveLine, "mb-2 outline-none")}
+        >
+          {replaceMessage}
+        </p>
+        {prefixes === null || !dictionariesRead ? (
+          <p className={loadingLine}>
+            <Spinner /> Loading…
+          </p>
+        ) : prefixes.length === 0 ? null : (
+          <Table className="ledger-settle">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Network</TableHead>
+                <TableHead className="hidden md:table-cell">State</TableHead>
+                <TableHead className="hidden md:table-cell">
+                  Last seen
+                </TableHead>
+                <TableHead>Location</TableHead>
+                <TableHead className="text-right">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {prefixes.map((prefix) => (
+                <Fragment key={prefix.id}>
+                  <TableRow
+                    ref={
+                      locate === prefix.cidr
+                        ? (el) => {
+                            locatedRow.current = el;
+                          }
+                        : undefined
+                    }
+                    tabIndex={locate === prefix.cidr ? -1 : undefined}
+                    className={
+                      locate === prefix.cidr
+                        ? "bg-accent-soft ring-2 ring-ring ring-inset"
+                        : undefined
+                    }
+                  >
+                    <TableCell className="font-mono text-xs">
+                      {prefix.cidr}
+                    </TableCell>
+                    <TableCell className="hidden md:table-cell">
+                      {prefix.routeActive ? (
+                        "Active"
+                      ) : (
+                        <span className="text-muted-foreground">Inactive</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="hidden md:table-cell text-xs text-muted-foreground">
+                      {lastSeenText(prefix.lastSeenAt)}
+                    </TableCell>
+                    <TableCell className="whitespace-normal md:whitespace-nowrap">
+                      {prefix.routeActive ? null : (
+                        <span className="block text-xs text-muted-foreground md:hidden">
+                          Inactive
+                        </span>
+                      )}
+                      {describeLocation(prefix, {
+                        countries,
+                        cities,
+                        zipcodes,
+                      }) ?? (
+                        <span className="text-muted-foreground">
+                          No location
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex justify-end gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-muted-foreground hover:text-foreground"
+                          type="button"
+                          aria-label={`Edit location of ${prefix.cidr}`}
+                          disabled={
+                            loadingMore ||
+                            syncing ||
+                            locationBusyId !== null ||
+                            replaceBusy !== null ||
+                            !dictionariesReady
+                          }
+                          onClick={() => edit(prefix)}
+                        >
+                          Edit
+                        </Button>
+                        {prefix.countryCode ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-muted-foreground hover:text-foreground"
+                            type="button"
+                            aria-label={`Clear location of ${prefix.cidr}`}
+                            disabled={
+                              loadingMore ||
+                              syncing ||
+                              locationBusyId !== null ||
+                              replaceBusy !== null
+                            }
+                            onClick={() => void writeLocation(prefix, {})}
+                          >
+                            Clear
+                          </Button>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                  {editingId === prefix.id ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="whitespace-normal">
+                        <form
+                          className={cn(ledgerCard, "my-1.5 space-y-3 p-4")}
+                          onSubmit={(event) => void saveLocation(event, prefix)}
+                        >
+                          <p className={noteText}>
+                            Pick every level you need; changing a level clears
+                            the ones below it. Choose “No country or region” to
+                            clear the whole location.
+                          </p>
+                          <LocationFields
+                            id={`prefix-${prefix.id}`}
+                            countries={countries}
+                            cities={cities}
+                            zipcodes={zipcodes}
+                            value={draft}
+                            onChange={setDraft}
+                            disabled={locationBusyId !== null}
+                            withZipcode
+                          />
+                          <div className="flex gap-3">
+                            <Button
+                              type="submit"
+                              disabled={
+                                locationBusyId !== null || !dictionariesReady
+                              }
+                            >
+                              {locationBusyId === prefix.id ? (
+                                <Spinner />
+                              ) : null}
+                              {locationBusyId === prefix.id
+                                ? "Saving…"
+                                : "Save location"}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              disabled={locationBusyId !== null}
+                              onClick={() => setEditingId(null)}
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        </form>
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
+                </Fragment>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </div>
+
+      <p role="status" aria-live="polite" className={liveLine}>
+        {locationMessage}
+      </p>
+
+      {nextAfter === null ? null : (
+        <Button
+          variant="outline"
+          onClick={loadMore}
+          disabled={
+            loadingMore ||
+            syncing ||
+            candidateBusy ||
+            locationBusyId !== null ||
+            replaceBusy !== null
+          }
+        >
+          {loadingMore ? <Spinner /> : null}
+          {loadingMore ? "Loading…" : "Load more"}
+        </Button>
+      )}
+    </div>
+  );
+}

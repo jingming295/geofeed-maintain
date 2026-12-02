@@ -1,0 +1,1 @@
+ALTER TABLE "sessions" ADD COLUMN "recovery_verified_at" timestamp with time zone;

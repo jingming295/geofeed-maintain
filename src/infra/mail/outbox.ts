@@ -1,0 +1,123 @@
+import type { Pool } from "pg";
+import { decryptMail, mailAAD, type MailKeys } from "./crypto";
+import type { MailMessage, MailSender } from "./smtp";
+
+type Claim = {
+  id: string;
+  token_id: string;
+  key_id: string;
+  ciphertext: string;
+  fence: number;
+  attempts: number;
+};
+export class MailOutbox {
+  constructor(
+    private readonly pool: Pool,
+    private readonly keys: MailKeys,
+    private readonly sender: MailSender,
+  ) {}
+
+  async sweep(): Promise<void> {
+    // This operation locks only outbox rows and never subsequently locks users or
+    // tokens. Other identity mutations lock users -> tokens -> outbox.
+    //
+    // The recipient-status gates (`disabled`, soft-deleted) exist so an
+    // actionable link is never delivered to an account that cannot use it. A
+    // `mfa_reset_notice` is exempt from those two gates only: it carries no link
+    // and no plaintext token, so it can never become authority, and the reset is
+    // explicitly allowed to act on a disabled or soft-deleted target, which must
+    // still be told. Every other gate (expiry, consumed, auth_version) applies
+    // to it unchanged.
+    await this.pool.query(`UPDATE mail_outbox m SET
+      state=CASE WHEN m.expires_at<=clock_timestamp() THEN 'expired' WHEN m.attempts>=5 THEN 'failed' ELSE 'cancelled' END,
+      ciphertext=NULL,finished_at=clock_timestamp(),lease_until=NULL,fence=m.fence+1,
+      failure_code=CASE WHEN m.attempts>=5 THEN 'attempt_limit' ELSE NULL END
+      WHERE m.state IN ('queued','running') AND (
+        m.expires_at<=clock_timestamp() OR (m.attempts>=5 AND (m.state='queued' OR m.lease_until<=clock_timestamp())) OR
+        EXISTS (SELECT 1 FROM identity_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=m.token_id AND
+          (t.consumed_at IS NOT NULL OR t.auth_version<>u.auth_version OR t.expires_at<=clock_timestamp() OR
+            (t.purpose<>'mfa_reset_notice' AND (u.deleted_at IS NOT NULL OR u.status='disabled')))))`);
+    await this.pool.query(
+      "DELETE FROM identity_rate_counters WHERE expires_at<=clock_timestamp()",
+    );
+  }
+  async claim(): Promise<Claim | null> {
+    await this.sweep();
+    // A single statement commits the claim before any network activity.
+    const result = await this.pool.query<Claim>(`WITH candidate AS (
+      SELECT id FROM mail_outbox WHERE expires_at>clock_timestamp() AND attempts<5
+      AND ((state='queued' AND available_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp()))
+      ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1
+    ) UPDATE mail_outbox m SET state='running',attempts=m.attempts+1,fence=m.fence+1,
+      lease_until=clock_timestamp()+interval '60 seconds'
+      FROM candidate c WHERE m.id=c.id RETURNING m.*`);
+    return result.rows[0] ?? null;
+  }
+  async deliver(claim: Claim): Promise<boolean> {
+    // Check immediately before SMTP. Concurrent consumption after this check can
+    // still deliver an unusable link; delivery is at least once, never authority.
+    // The reset notice is the one payload that is not a link, so the
+    // recipient-status gates do not apply to it: a disabled or soft-deleted
+    // account still needs to learn that its factors were reset. Expiry,
+    // consumption, version and lease checks stay identical for every purpose.
+    const valid = await this.pool.query(
+      `SELECT m.id FROM mail_outbox m JOIN identity_tokens t ON t.id=m.token_id JOIN users u ON u.id=t.user_id
+      WHERE m.id=$1 AND m.fence=$2 AND m.state='running' AND m.lease_until>clock_timestamp()
+      AND m.expires_at>clock_timestamp() AND t.expires_at>clock_timestamp() AND t.consumed_at IS NULL
+      AND t.auth_version=u.auth_version
+      AND (t.purpose='mfa_reset_notice' OR (u.deleted_at IS NULL AND u.status<>'disabled'))`,
+      [claim.id, claim.fence],
+    );
+    if (!valid.rowCount) {
+      await this.sweep();
+      return false;
+    }
+    let succeeded = false;
+    try {
+      const payload = decryptMail(
+        this.keys,
+        claim.key_id,
+        mailAAD(claim.id, claim.token_id),
+        claim.ciphertext,
+      ) as Partial<MailMessage>;
+      if (
+        typeof payload.to !== "string" ||
+        typeof payload.subject !== "string" ||
+        typeof payload.text !== "string"
+      )
+        throw new Error("Invalid mail payload");
+      await this.sender({
+        to: payload.to,
+        subject: payload.subject,
+        text: payload.text,
+        messageId: `<${claim.id}@geofeed-maintain>`,
+      });
+      succeeded = true;
+    } catch {
+      /* Record a bounded code, never SMTP errors or bearer material. */
+    }
+    const result = await this.pool.query(
+      `UPDATE mail_outbox SET
+      state=CASE WHEN expires_at<=clock_timestamp() THEN 'expired' WHEN $3 THEN 'succeeded' WHEN attempts>=5 THEN 'failed' ELSE 'queued' END,
+      ciphertext=CASE WHEN $3 OR attempts>=5 OR expires_at<=clock_timestamp() THEN NULL ELSE ciphertext END,
+      finished_at=CASE WHEN $3 OR attempts>=5 OR expires_at<=clock_timestamp() THEN clock_timestamp() ELSE NULL END,
+      failure_code=CASE WHEN $3 THEN NULL ELSE 'delivery_failed' END,lease_until=NULL,
+      available_at=clock_timestamp()+make_interval(secs=>least(900,30*power(2,attempts-1)::int))
+      WHERE id=$1 AND fence=$2 AND state='running' AND lease_until>clock_timestamp()`,
+      [claim.id, claim.fence, succeeded],
+    );
+    return result.rowCount === 1 && succeeded;
+  }
+  async run(limit = 20): Promise<{ processed: number; sent: number }> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw new Error("Mail batch must be 1..100");
+    let processed = 0,
+      sent = 0;
+    for (; processed < limit; processed++) {
+      const claim = await this.claim();
+      if (!claim) break;
+      if (await this.deliver(claim)) sent++;
+    }
+    return { processed, sent };
+  }
+}

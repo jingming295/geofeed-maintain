@@ -1,0 +1,2 @@
+ALTER TABLE "identity_tokens" DROP CONSTRAINT "identity_tokens_purpose";--> statement-breakpoint
+ALTER TABLE "identity_tokens" ADD CONSTRAINT "identity_tokens_purpose" CHECK ("identity_tokens"."purpose" IN ('verify_email', 'reset_password', 'mfa_reset_notice'));

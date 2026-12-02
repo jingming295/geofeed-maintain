@@ -1,0 +1,2 @@
+ALTER TABLE "mfa_challenges" ADD CONSTRAINT "mfa_challenges_kind" CHECK ("mfa_challenges"."factor_kind" IN ('totp','passkey'));--> statement-breakpoint
+ALTER TABLE "mfa_challenges" ADD CONSTRAINT "mfa_challenges_webauthn" CHECK ("mfa_challenges"."factor_kind" <> 'passkey' OR ("mfa_challenges"."webauthn_challenge" IS NOT NULL AND "mfa_challenges"."rp_id" IS NOT NULL AND "mfa_challenges"."origin" IS NOT NULL));

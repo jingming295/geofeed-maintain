@@ -1,0 +1,235 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --shadow-card:
+    0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+  --shadow-popover:
+    0 8px 28px -8px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --shadow-control:
+    0 1px 1px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+button {
+  cursor: pointer;
+}
+
+html,
+body {
+  @apply h-full;
+}
+
+:root {
+  --radius: 8px;
+  /* Ledger 暖纸色板 — 唯一来源: ux-ledger-app-shell/DESIGN.md frontmatter */
+  --background: #f5f4f0; /* canvas */
+  --foreground: #1c1c1a; /* ink */
+  --card: #ffffff; /* surface */
+  --card-foreground: #1c1c1a;
+  --popover: #ffffff;
+  --popover-foreground: #1c1c1a;
+  --primary: #0a64d6; /* accent */
+  --primary-foreground: #ffffff;
+  --primary-hover: #0858c0; /* accent-hover */
+  --primary-pressed: #074ea8; /* accent-pressed */
+  --secondary: #ffffff; /* surface */
+  --secondary-foreground: #1c1c1a;
+  --muted: #fbfbf9; /* surface-sunken */
+  --muted-foreground: #6b6a63; /* ink-secondary */
+  --ink-tertiary: #9a998f; /* ink-tertiary: 装饰文字与占位 */
+  --accent: rgba(0, 0, 0, 0.04); /* hover-wash: 悬停/选中底 */
+  --accent-foreground: #1c1c1a;
+  --destructive: #d92c20;
+  --destructive-foreground: #ffffff;
+  --border: rgba(0, 0, 0, 0.08); /* hairline */
+  --input: rgba(0, 0, 0, 0.08); /* hairline */
+  --ring: #0a64d6; /* accent 实色 — 唯一合格焦点指示 */
+  --success: #2f8a4b;
+  --chart-1: #0a64d6;
+  --chart-2: #2f8a4b;
+  --chart-3: #d9822b;
+  --chart-4: #8a8981;
+  --chart-5: #ff3b30;
+  --sidebar: #f5f4f0; /* canvas 实色 — 放弃半透明材质 */
+  --sidebar-foreground: #1c1c1a;
+  --sidebar-primary: #0a64d6;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: rgba(0, 0, 0, 0.04); /* hover-wash */
+  --sidebar-accent-foreground: #1c1c1a;
+  --sidebar-border: rgba(0, 0, 0, 0.06); /* hairline-soft */
+  --sidebar-ring: #0a64d6;
+  /* Ledger 专用 token — 供 8.2+ 外壳/Overview;不进 shadcn 语义位 */
+  --hover-wash: rgba(0, 0, 0, 0.04);
+  --plus-wash: rgba(240, 199, 154, 0.18);
+  --minus-wash: rgba(0, 0, 0, 0.025);
+  --block-edge: rgba(28, 28, 26, 0.55);
+  --draft: #d9822b;
+  --draft-ink: #b4552a;
+  --draft-wash: #f0c79a;
+  --geo-1: #2b2b28; /* spine country-1 */
+  --geo-2: #8a8981; /* spine country-2 */
+  --geo-3: #c9c7bd; /* spine country-3 */
+  --accent-soft: rgba(10, 100, 214, 0.1); /* 焦点光晕/选中淡底 */
+  --strip-grain: rgba(255, 255, 255, 0.14); /* 稠密段细条纹(叠在三档灰之上) */
+}
+
+.dark {
+  --background: #1a1917; /* 暖墨纸面:与浅色同一色相,不再是冷灰 */
+  --foreground: #f2f1ec;
+  --card: #24231f;
+  --card-foreground: #f2f1ec;
+  --popover: #2a2925;
+  --popover-foreground: #f2f1ec;
+  --primary: #2b95ff; /* 同时做按钮底和链接字:配深色字,两者都 ≥4.5:1 */
+  --primary-foreground: #0b1a2b;
+  --primary-hover: #4aa5ff;
+  --primary-pressed: #1f86ee;
+  --secondary: #24231f;
+  --secondary-foreground: #f2f1ec;
+  --muted: #201f1b;
+  --muted-foreground: #a8a69c;
+  --ink-tertiary: #85837a;
+  --accent: rgba(255, 255, 255, 0.07);
+  --accent-foreground: #f2f1ec;
+  --destructive: #ff453a;
+  --destructive-foreground: #ffffff;
+  --border: rgba(255, 255, 255, 0.12);
+  --input: rgba(255, 255, 255, 0.16);
+  --ring: #2b95ff; /* 实色:对深色底 ≥3:1,唯一合格焦点指示 */
+  --success: #4cc26b;
+  --chart-1: #0a84ff;
+  --chart-2: #30d158;
+  --chart-3: #ff9f0a;
+  --chart-4: #bf5af2;
+  --chart-5: #ff453a;
+  --sidebar: #1a1917; /* 实色 — 与浅色一样放弃半透明材质 */
+  --sidebar-foreground: #f2f1ec;
+  --sidebar-primary: #2b95ff;
+  --sidebar-primary-foreground: #0b1a2b;
+  --sidebar-accent: rgba(255, 255, 255, 0.07);
+  --sidebar-accent-foreground: #f2f1ec;
+  --sidebar-border: rgba(255, 255, 255, 0.1);
+  --sidebar-ring: #2b95ff;
+  /* Ledger 专用 token:国家三档灰反转,排名第一的国家永远对底对比最强 */
+  --hover-wash: rgba(255, 255, 255, 0.07);
+  --plus-wash: rgba(217, 130, 43, 0.14);
+  --minus-wash: rgba(255, 255, 255, 0.03);
+  --block-edge: rgba(242, 241, 236, 0.35);
+  --draft: #d9822b;
+  --draft-ink: #eba772;
+  --draft-wash: #7d5228;
+  --geo-1: #e8e6df;
+  --geo-2: #a3a198;
+  --geo-3: #62605a;
+  --accent-soft: rgba(43, 149, 255, 0.2);
+  --strip-grain: rgba(0, 0, 0, 0.2);
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-pressed: var(--primary-pressed);
+  --color-success: var(--success);
+  --color-ink-tertiary: var(--ink-tertiary);
+  --color-accent-soft: var(--accent-soft);
+  /* Ledger 专用 token 的 color 映射(8.2+ 直接用工具类) */
+  --color-hover-wash: var(--hover-wash);
+  --color-plus-wash: var(--plus-wash);
+  --color-minus-wash: var(--minus-wash);
+  --color-block-edge: var(--block-edge);
+  --color-draft: var(--draft);
+  --color-draft-ink: var(--draft-ink);
+  --color-draft-wash: var(--draft-wash);
+  --color-geo-1: var(--geo-1);
+  --color-geo-2: var(--geo-2);
+  --color-geo-3: var(--geo-3);
+  --color-strip-grain: var(--strip-grain);
+  /* Ledger 前缀块刻度圆角 */
+  --radius-block: 1.5px;
+  --radius-block-dense: 2px;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  /* Pages inside the shell differ in height: without this the scrollbar comes
+     and goes between them and the whole page jumps sideways. */
+  html:has(.ledger) {
+    scrollbar-gutter: stable;
+  }
+  /* A dialog's scroll lock compensates for the scrollbar it removes, but the
+     gutter above has already kept that room. */
+  html:has(.ledger) body[data-scroll-locked] {
+    margin-right: 0 !important;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-sans);
+    font-size: 0.9375rem; /* 15px body base */
+    line-height: 1.5;
+  }
+  /* Autofill must not paint a coloured box into the account screens' sentence. */
+  .sentence-blank:-webkit-autofill {
+    -webkit-text-fill-color: var(--foreground);
+    caret-color: var(--foreground);
+    transition: background-color 9999s;
+  }
+  ::selection {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

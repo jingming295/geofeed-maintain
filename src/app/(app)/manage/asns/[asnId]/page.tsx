@@ -1,0 +1,55 @@
+import type { Metadata } from "next";
+import { notFound, redirect } from "next/navigation";
+import { PrefixManager } from "@/components/catalog/prefix-manager";
+import { RecordHeader } from "@/components/app/record-header";
+import { loadOverview } from "@/server/overview";
+import { parseAsnId } from "@/modules/catalog/domain/prefix";
+import { IdentityFailure } from "@/modules/identity/domain/policy";
+import { requirePageIdentity } from "@/server/identity/page";
+
+export const metadata: Metadata = {
+  title: "Prefixes · Geofeed Maintain",
+  robots: { index: false, follow: false },
+};
+
+// Page gate only. The list actions re-check the session inside their
+// own authorized transaction; this check never becomes durable authority.
+export default async function Page({
+  params,
+}: {
+  params: Promise<{ asnId: string }>;
+}) {
+  try {
+    await requirePageIdentity("private_read");
+  } catch (error) {
+    if (error instanceof IdentityFailure) redirect("/identity/login");
+    throw error;
+  }
+  const { asnId } = await params;
+  // A malformed path id renders 404 here instead of a working-looking page
+  // whose first fetch fails with unrelated validation copy. A well-formed id
+  // is also what makes the client's URL interpolation safe.
+  try {
+    parseAsnId(asnId);
+  } catch {
+    notFound();
+  }
+  const record = await loadOverview()
+    .then((overview) => overview.asns.find((asn) => asn.id === asnId) ?? null)
+    .catch(() => null);
+  return (
+    <section>
+      <RecordHeader
+        asnId={asnId}
+        record={record}
+        page="prefixes"
+        note="Saving never publishes: the public link keeps its last published version until you publish a new one."
+      />
+      <div className="ledger-panel">
+        {/* The retired count heads the list, above the rows it marks; a save's
+            refresh reads it again with the sentence. */}
+        <PrefixManager asnId={asnId} retired={record?.retired ?? 0} />
+      </div>
+    </section>
+  );
+}

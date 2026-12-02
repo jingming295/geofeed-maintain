@@ -1,0 +1,233 @@
+---
+name: Geofeed Ledger
+description: Operator's ledger for RFC 8805 geofeed publication — warm paper, mono data, one sentence of state.
+colors:
+  canvas: "#f5f4f0"
+  surface: "#ffffff"
+  surface-sunken: "#fbfbf9"
+  ink: "#1c1c1a"
+  ink-secondary: "#6b6a63"
+  ink-tertiary: "#9a998f"
+  hairline: "rgba(0,0,0,0.08)"
+  hairline-soft: "rgba(0,0,0,0.06)"
+  hover-wash: "rgba(0,0,0,0.04)"
+  plus-wash: "rgba(240,199,154,0.18)"
+  minus-wash: "rgba(0,0,0,0.025)"
+  accent: "#0a64d6"
+  accent-hover: "#0858c0"
+  accent-pressed: "#074ea8"
+  accent-soft: "rgba(10,100,214,0.10)"
+  draft: "#d9822b"
+  draft-ink: "#b4552a"
+  draft-wash: "#f0c79a"
+  success: "#2f8a4b"
+  country-1: "#2b2b28"
+  country-2: "#8a8981"
+  country-3: "#c9c7bd"
+  block-edge: "rgba(28,28,26,0.55)"
+  destructive: "#d92c20"
+  # 注:hairline/hover-wash/plus-wash/minus-wash/accent-soft/block-edge 为刻意的透明色,
+  # 以 rgba 表示 alpha 通道;消费端按"hex + alpha"惯例解析。
+typography:
+  sentence:
+    fontFamily: system
+    fontSize: 30px
+    fontWeight: "500"
+    lineHeight: "1.3"
+    letterSpacing: -0.022em
+  sentence-mobile:
+    fontFamily: system
+    fontSize: 27px
+    fontWeight: "500"
+    lineHeight: "1.3"
+  section-label:
+    fontFamily: system
+    fontSize: 13px
+    fontWeight: "600"
+    lineHeight: "1.4"
+  body:
+    fontFamily: system
+    fontSize: 13px
+    fontWeight: "400"
+    lineHeight: "1.5"
+  body-strong:
+    fontFamily: system
+    fontSize: 14px
+    fontWeight: "600"
+    lineHeight: "1.4"
+  secondary:
+    fontFamily: system
+    fontSize: 12.5px
+    fontWeight: "400"
+    lineHeight: "1.5"
+  caption:
+    fontFamily: system
+    fontSize: 11.5px
+    fontWeight: "400"
+    lineHeight: "1.4"
+  micro:
+    fontFamily: system
+    fontSize: 11px
+    fontWeight: "400"
+    lineHeight: "1.4"
+  count:
+    fontFamily: system
+    fontSize: 20px
+    fontWeight: "600"
+    lineHeight: "1"
+    fontVariantNumeric: tabular-nums
+    letterSpacing: -0.02em
+  data:
+    fontFamily: mono
+    fontSize: 12px
+    fontWeight: "400"
+    lineHeight: "1.75"
+  data-strong:
+    fontFamily: mono
+    fontSize: 13px
+    fontWeight: "600"
+    lineHeight: "1.4"
+  micro-mono:
+    fontFamily: mono
+    fontSize: 11.5px
+    fontWeight: "400"
+    lineHeight: "1.4"
+rounded:
+  xl: 12px
+  lg: 8px
+  md: 6px
+  sm: 4px
+  block: 1.5px
+  block-dense: 2px
+  full: 9999px
+spacing:
+  unit: 4px
+  gutter-mobile: 20px
+  gutter-desktop: 48px
+  section-gap: 48px
+  row-padding-y: 24px
+  sidebar-open: 216px
+  sidebar-collapsed: 60px
+  content-max-open: 1080px
+  content-max-collapsed: 1240px
+  hairline: 1px
+---
+
+# Geofeed Ledger — 全应用视觉契约
+
+> - **适用范围:** 全应用所有页面——identity(登录/两步验证)、`/app` 外壳与 Overview、`/manage/*`、`/admin/*`。外壳内每一页都用同一页头(`components/app/page-header.tsx`):一句话标题,页面本身不放进卡片,白卡只给表单等动作区。token 已落地于 `src/app/globals.css`(`:root` 为浅色取色唯一入口,映射见文末)。
+> - **深色模式:** 跟随系统。`globals.css` 的 `.dark` 已补齐 Ledger 全部 token:暖墨纸面,国家三档灰反转(排名第一的国家对底对比最强),焦点环为实色。组件内少量写死的 `rgba(0,0,0,…)` 投影未做深色版本。
+
+## Brand & Style
+
+**The feed is the product.** Geofeed Ledger 把一个运维工具做成一本操作员的笔记簿:一页纸,一句话状态,地址空间按真实形状绘制,待发布的改动以它将要发布的 RFC 8805 行呈现,末尾一份朴素的日志。风格是**暖纸编辑风(Editorial Paper)**:安静、纪实、以数字和等宽文本为主角,几乎单色,只在"行动"与"变更"两处着色。
+
+姿态上它是**反仪表盘**的:没有 KPI 卡片、没有头像渐变、没有每行一个图标的活动流、没有桌面窗口装饰。信息密度来自排版层级与发丝线,不来自框和阴影。
+
+本文件是全应用的视觉契约。
+
+## Colors
+
+**纸与墨**是一切的基础。canvas `#f5f4f0` 是暖米色的纸面,surface 白是内容条目,发丝线 `hairline` 永远 1px。墨分三级:`ink` 承载信息,`ink-secondary` 承载说明(状态文案一律 `ink-secondary` 起,不得用 `ink-tertiary`),`ink-tertiary` 只用于装饰性文字与占位。
+
+**蓝只出现在行动与焦点上**:`accent` 用于主按钮、链接、**焦点指示**、日志中的 publish 动词。一个页面上的蓝应当一眼数得过来。
+
+**橙只表示变更语义**:`draft` 是待发布块与新增行(`+`)的底色/斜纹;`draft-ink` 是它的可读文字色,也用作 draft 标记点的颜色(标记点旁必须配文字,见 Components·Legend/Operator log 侧栏行);`draft-wash` 只以 `plus-wash` 低透明度作行底。删除行用删除线加 `minus-wash` 底,不引入红——变更的对错未定,只有"将发生"。
+
+**国家三档灰是数据墨,不是装饰**:`country-1/2/3` 按前缀数排名分配(超出按 Top3 + Other 折叠,Other 用第三档)。第三档明度低,每个前缀块都带 1px `block-edge` 描边,保证块边界对底 ≥3:1。
+
+`destructive` 沿用现有全局 token,供管理端破坏性操作;Ledger 页面自身不使用红。[ASSUMPTION: Ledger 设计稿未定义破坏色,而应用其他页面已在用红,沿用根 token 以免两套红]
+
+**对比度目标(可验收)**:正文文字 ≥4.5:1(`ink`/canvas ≈15:1,`ink-secondary`/白 ≈5.4:1);按钮白字对 `accent` ≈5.5:1;`draft-ink` 对白 ≈4.9:1;焦点指示与图形边界(前缀块描边、地址条下划线)对相邻底色 ≥3:1。全站 WCAG 2.2 AA。
+
+## Typography
+
+不引入 webfont。正文走系统栈(macOS SF / Windows Segoe UI / Android Roboto,已在 `globals.css`),数据走 `SF Mono / Consolas` 等宽栈。**等宽是这个设计的第二字体,也是数据的声音**:CIDR、CSV 行、版本号、时间戳、`.csv` 文件名一律 `mono`,等宽数字配 `tabular-nums`。
+
+页面标题不是"Overview"三个字,而是**那句话**(`sentence`,30px medium,紧字距;手机上 27px;md 起页面内容宽不足 560px 时——开着侧栏、窗口窄于约 890px——也用 27px,句子里的分句照常折行,好让记录页的句子留在刊头的两行里(2026-11-20 所有者的决定)。按页面内容宽而不是句子那一列判断,所以同一窗口下每页的句子同一字号,页头右侧的控件不影响它。已知限度:一个 10 位的 ASN 在 768px 开着侧栏时仍会占到第三行,刊头随之变高)。区块标题退到 `section-label`(13px semibold),与正文几乎同大——层级靠字重和留白,不靠字号跳跃。数字特大号只用于每个网络行右侧的前缀计数(`count`,20px tabular)。
+
+## Layout & Spacing
+
+单列文档流,`content-max-open 1080px`,侧栏折叠时放宽到 1240px。**刊头定高**(`masthead`,`md` 起 106px,容纳两行句子加一行说明):任何页面的句子都在同一高度开始,内容都从同一条线开始,切换页面时不会因文案长短而跳动;说明文字保持一行(超长截断,全文在 title),面包屑放在句子上方的留白里。区块之间 48px,页边距桌面 48px / 移动 20px。网络行在 `lg` 起是 `180px | 1fr | 96px` 的三列网格:名字(含行内同步入口)、地址条、数字;`md` 段名字与数字同行,地址条独占下一行(开着侧栏时三列会把地址条压到 200px 以下)。
+
+分隔一律用发丝线,**不用卡片堆页面**:地址空间区是表,待发布块和日志才升起为白色卡片。待发布块与日志在 `lg`(Tailwind 默认 1024px)起并排 `1.35fr | 1fr`。
+
+侧栏两档:216px / 60px。折叠只隐藏每行 36px 图标列右侧的文字,图标列位置不动——没有东西跳动或消失。
+
+## Elevation & Depth
+
+**平面纸张。**卡片 = surface 白 + 1px ring(`hairline`)+ 一层几乎不可见的投影(`0 1px 2px rgba(0,0,0,0.04)`);悬停只把底色加深为 `hover-wash`。真正的投影只给浮层:检查卡与 toast 用 `0 12px 32px -12px rgba(0,0,0,0.28)`。**没有玻璃、没有 backdrop-blur、没有半透明侧栏**——这是对 macOS 材质的明确放弃。
+
+## Shapes
+
+圆角克制而小:卡片与浮台 `xl 12px`,按钮 `lg 8px`,小按钮与图标钮 `md 6px`,地址条外框 `sm 4px`;前缀块是 Ledger 特有刻度——稀疏 `block 1.5px`、稠密游程 `block-dense 2px`,几乎是方的:**块是数据,不是糖**。状态点、feed 标记点用 `full`。
+
+## Components
+
+组件中文名 = 英文名,首次出现后两文件统一用英文名:地址条 = Address strip,检查卡 = Inspector card,待发布块 = Pending diff card,日志 = Operator log。
+
+- **Button**:主按钮 accent 实底白字(`lg`,高 32px,悬停 `accent-hover`,按下 `accent-pressed`);安静按钮白底或透明底,悬停 `hover-wash`;图标钮同尺寸 `md`。**焦点指示 = 实色 `accent` 环(按钮 3px;输入框与 Select 用 1px 边框加 1px 外环共 2px,外加 3px `accent-soft` 光晕;契约允许 2–3px)**;实色环是唯一合格指示,光晕只是装饰。
+- **Nav item**(侧栏):高 32px,`md`;当前页 = 白底 + 1px ring + 500 字重,这块白底是一个滑块,点击时立刻滑到新行(120ms,只动 transform);其余悬停 `hover-wash`。页面切换见 Page turn。计数右对齐 `micro-mono tabular`。
+- **Page turn**(页面切换,`components/app/page-turn.tsx`):侧栏是账本目录,**滑块往下、纸往上**,反之亦然。旧页 40ms 退场、新页 90ms 进场(晚 20ms,避免重影),位移 6px(切换要跟手,是 120/160/200ms 刻度的唯一例外),只动 opacity/transform,外壳不参与。外壳内任何链接一点击,旧页立刻沉到 60% 透明度直到新页到达;悬停或聚焦链接时就开始预取(`IntentLink`,最长 30s 有效,写操作的 `router.refresh()` 会清掉)。Overview 最多等数据 250ms,就绪则整页一次进场;更慢才翻到 "Loading overview…",内容到达时再上浮。Locations 与 My ASNs 由服务端带数据渲染,不会先 0 后 N;其余客户端取数的列表随后 120ms 淡入,加载提示延迟 240ms 才显示。没有方向信息的跳转走无方向的翻页;不产生 view transition 的场景(首屏、后退键、不支持的浏览器)退回 `ledger-rise`。**同页标签不翻页**:同一条 ASN 记录的 Prefixes/Versions 共用一张纸(`sheetKey`),页头不动,下划线一点就移,等待时只有标签下的内容变淡。
+- **Select**(`components/ui/select-field.tsx`):不用浏览器原生下拉。触发器高 32px、`lg`,白底;列表是白色浮层(`xl`,popover 投影),只淡入不放大,行高 32px、`md`,悬停 `hover-wash`,选中配 `accent` 勾;超过 8 项带搜索。列表打开时停在当前值上,再选一次已选中的那一行(点击或回车)只收起列表,不算改动——级联里改动会清空下面的级别。
+- **Page message**(`floatLine`):页面级状态文字浮在内容上方的间隙里,出现时不推动下方内容。
+- **Row action**(行内同步入口):图标钮(`md`,lucide RefreshCw),位于网络行名字列下方、计数字左侧任一固定位置;进行中图标旋转并配文字状态;视觉继承 Button 图标钮规则。同步只在真的要调注册表时记一次,按账号限 60 次 / 15 分钟(请求另按账号限 600 次,没有全站上限),超限时状态行(`ink-secondary`,不用红)写 "Too many syncs. Try again in N minutes."(只认 `rate_limited`;其他 429,如代理给的,写 "Syncing is busy right now. Try again in N minutes.");N 取应答 `Retry-After` 秒数除以 60 向上取整,1 写作 "1 minute",读不到时写 15;记录页的 Refresh 同一句。
+- **Address strip**:高 32px 的块行(间隙 3px,每块 1px `block-edge` 描边;超过 48 块时块间改为细纹、描边上移到游程,否则描边会吃掉块的底色)+ 城市标尺(每游程一刻度,占比 ≥8% 且放得下、或命中时显名);稠密段用 3px 细条纹纹理;悬停命中城市,其余 20% 透明度;擦洗线 2px 无过渡,下划线 120ms 过渡。feed 行是展开后的 `/24`、块是标注的前缀,所以 draft 标记落在**覆盖该行的最具体前缀**上(行的位置就由它决定),不标记已被子前缀接管的父前缀;稠密段不画块,也没有标记。图例见 Legend。
+- **Legend**(国家图例,Address space 头部右侧):色样方块 + 国家名 + 计数,纯文字可读,`micro`/`micro-mono`;Other 行显式标注 "Other"。不用色块-only。ISO 3166 已作废的国家或地区在名字后面标 "retired"(Retired mark,读作 "Andorra retired 12");折进 Other 的不单独标。只有页面上确实有块带 draft 标记时才显示 Draft 行。
+- **Inspector card**:320px 白卡(`xl`,popover 投影),前缀 `data-strong`、城市/国家 `secondary`、完整 feed 行放在 canvas 底的 mono 条里。标题写这条前缀存着的位置 "City, Country"(没有城市时只写国家或地区),mono 条写 feed 实际打印的那一行:国家或地区已作废时标题照写存着的城市、名字后面标 "retired"(Retired mark:"Andorra la Vella, Andorra retired"),而那一行只剩前缀(`198.51.100.0/24,,,,`);固定后出现 Copy line / Edit location,点击条带与卡片以外的任何地方或按 Esc 收起,120ms 淡出;稀疏记录(≤160 前缀)的卡片内容随页面下发,点击立即完整出现,不发请求;稠密记录首次固定某前缀时才读取并记住,卡片等数据就绪才整体出现,不闪 Loading、不长大,读取超过 300ms 才先开卡(按钮占位不变高)。卡片内的链接只在悬停或聚焦时预取。白色 45° 小三角指向命中的块。
+- **Pending diff card**:白卡;列名说明只是 UI 注释(真实 CSV 无表头行);`+` 行 `plus-wash` 底,`−` 行删除线加 `minus-wash` 底;底部状态条(`success` 勾或变更计数)与动作区(sunken 底);动作区按钮视觉继承 Button;发布中主按钮变灰不可点(转圈 + “Publishing…”,不显示时长);页面载入时两个按钮先变灰,问过服务器这条记录有没有发布在进行后才决定可点或转圈。发布只在真的建新任务时记一次(重放、加入在途任务与被拒的点击都不算),按账号限 60 次 / 15 分钟(请求另按账号限 600 次,没有全站上限;都与同步分开计数),超限时状态行写 "Too many publishes. Try again in N minutes."(只认 `rate_limited`;其他 429 写 "Publishing is busy right now. Try again in N minutes."),N 的取法同 Row action,不建任务;My ASNs 的 Publish 同一句。
+- **Operator log**:无框三列 `44px | 64px | 1fr`(mono):时间、动词(publish 用 accent)、对象+附注;新条目蓝晕闪一次并上浮进场(reduced-motion 下改为持久标记)。
+- **Toast**:顶部居中白卡(`xl`,popover 投影),`success` 勾 + 标题 + 附注 + 可选 Restore 动作;含手动关闭;计时规则见 EXPERIENCE·Toast。
+- **Sidebar footer**:圆形白底首字母章(mono)+ 邮箱/角色(整块是通往账号页 `/account` 的链接;手机上是页头的首字母章)+ 登出图标钮;折叠态保留 aria-label(行为见 EXPERIENCE)。在 `/account` 时这一行就是当前页(`aria-current="page"`):它不在 Nav item 的滑块上,有自己的当前态——展开时整行白底 + 1px ring(`bg-card shadow-control`,与滑块同一外观),邮箱照常 500 字重;折叠时这块白底只框住首字母章(行不再缩到比章还窄);首字母由 `ink-secondary` 转为 `ink`。点击时与滑块一样立即显示为当前,两种状态之间不改变任何尺寸。手机页头在 `/account` 时的页名为 "Account"。
+- **Account page**(账号页 `/account`,外壳内;草稿 B,2026-11-13 用户选定):句子 "Your account.",说明 "Who you are here, and how you sign in."。下面三张白卡,宽不超过句子的 760px:**Profile**(34px 首字母章 + 邮箱 + "角色 · verified · since 4 Nov 2026",日期 UTC)、**Security**(`label | value | action` 发丝线分行:Password · Set + Change;Passkey 或 Authenticator app · `success` 状态点 + On,否则 Off(passkey 账号这一行带 Replace);Recovery codes · mono 剩余数 + "of 10 left" + Regenerate;卡底 sunken 行 Two-step · 说明 + Reset;Regenerate 与 Reset 只在第二因素为 On 时出现)与 **Sessions**(见下)。Profile 卡只展示信息,是"白卡只给表单等动作区"的已接受例外(2026-11-13);Reset 是破坏性操作,和其他破坏性操作一样用 `destructive` 字色(安静按钮外形)。所有值来自服务端一次本人读取;读取失败只显示 "Couldn't load your account. Reload to try again.",不显示任何值。**Change**(9.4,Password 行,安静小按钮,展开时 `aria-expanded` 并保持 `hover-wash` 底):在行下原地展开表单,从值列下方开始(手机占整行),展开与收起有动效(见下文外壳)——Current password 与 New password 两个输入框(`autocomplete` 分别为 `current-password`、`new-password`)、一句说明("Use 12–128 characters. Other sessions will be signed out; this browser stays signed in.")、主按钮 Change password 与 Cancel;新密码先在浏览器按 12–128 个字符(按 code point 计,与找回密码表单同一检查;含孤立代理字符的也算不合格,同样提示长度那句)查一遍,不合格不提交;不要求第二因素。进行中输入框与按钮变灰,主按钮转圈 "Changing…"。成功后本浏览器换到新 Cookie(过期时间不变)继续登录,其他会话全部结束。结果是行下一条 `ink-secondary` 状态文字(`role="status"`,页面刷新后仍在):"Password changed. Other sessions were signed out."(没有其他会话时 "Password changed.";只认服务端成功,随后表单收起、页面刷新,Sessions 卡只剩本浏览器);"Your current password didn't match. Nothing changed."(401,随后页面刷新,本浏览器的会话已失效时回到登录);"Use 12–128 characters for your new password."(400 或浏览器检查);"Too many attempts. Try again in N minutes."(N 的取法同 Row action;登录、注册、找回、重发验证邮件与两步验证页的限流同一句);应答丢失或读不懂(可能已经改了)时说 "Couldn't tell whether your password changed. If you're asked to sign in, try the new one.";其余失败统一 "Couldn't change your password. Nothing changed."。**Replace**(9.2,只对 passkey 账号显示,安静小按钮,展开时 `aria-expanded` 并保持 `hover-wash` 底):在行下原地展开表单,从值列下方开始(手机占整行),展开与收起有动效(见下文外壳)——Current password 输入框、一句说明("Your device confirms your current passkey, then creates the new one. Without the current one, sign in with a recovery code and replace within 10 minutes.",恢复码不在本页输入)、主按钮 Continue 与 Cancel;一次提交走完两次设备提示(先确认当前 passkey,恢复码登录后 10 分钟内跳过这一次;再创建新的),进行中按钮变灰转圈 "Replacing…",状态行随步骤说 "Confirm with your current passkey…"、"Create the new passkey on your device…";第二次提示被关闭、被浏览器拒绝,保存失败或保存被限流时,说明改为 "Confirmed. Your device can now create the new passkey.",主按钮变成 Create new passkey,5 分钟内不必再证明。结果是行下一条 `ink-secondary` 状态文字(`role="status"`):"Passkey replaced."(只认服务端成功,随后表单收起、页面刷新)、"The passkey prompt was closed. Nothing changed."、"Too many attempts. Try again in N minutes.";保存的应答丢失或读不懂(可能已经换了)时说 "Couldn't tell whether your passkey was replaced. Sign in again to check.";其余失败统一 "Couldn't replace your passkey. Nothing changed."。**Regenerate**(9.5,Recovery codes 行,安静小按钮,展开时 `aria-expanded` 并保持 `hover-wash` 底)与 **Reset**(9.5,Two-step 行,`destructive` 字色的安静小按钮,同样的展开态)在行下原地展开表单,从值列下方开始(手机占整行),展开与收起有动效(见下文外壳),证明就是原有接口要求的那一份:Current password 输入框;认证器账号另有 Authenticator code 输入框(不必填:恢复码登录后 10 分钟内只凭密码就够一次,这由服务端在开始时告知),passkey 账号在提交后弹一次设备提示确认当前 passkey(同样的 10 分钟内不弹),状态行说 "Confirm with your passkey…";恢复码不在本页输入,两张表单的说明都以 "Without your passkey, sign in with a recovery code; your password is then enough once, within 10 minutes."(认证器账号为 "your authenticator")结尾——恢复证据只能用一次,用掉即失效。Regenerate 的说明前半句是 "Your current codes stop working, and 10 new ones are shown once.",主按钮 Regenerate codes(进行中转圈 "Regenerating…")与 Cancel;只有服务端给回恰好 10 个格式正确、互不相同的码才算成功:表单换成恢复码面板——状态行 "Save these 10 codes now. They won't be shown again, and your old codes no longer work." 在上,下面是 `surface-sunken` 底的 mono 码表(放得下两个码时两列,手机一列;一个码从不折行,窄到放不下一个码时码表自己横向滚动)、主按钮 Copy codes(写入剪贴板成功才显示 1.2s 的 "Copied")与 Done——码只在这个面板里,Done 或刷新后不再出现;面板收起(Done 或再点 Regenerate)、折完之后页面才刷新,行上计数随之变为 10(码还在屏幕上时刷新,读取一旦失败整页换成失败行,码就丢了)。Reset 的说明前半句是 "Reset removes your passkey and recovery codes and signs out every session, this one too. Then sign in and set up a new one."(认证器账号为 "your authenticator app"),主按钮为 `destructive` 实底的 Reset two-step verification(进行中转圈 "Resetting…")与 Cancel;只认服务端的 `reset: true`,随后浏览器去登录页(按钮一直转圈到离开),再次登录即进入首次绑定。两者进行中输入框与按钮变灰;结果是行下一条 `ink-secondary` 状态文字(`role="status"`):"The passkey prompt was closed. Nothing changed."、"Your password or second factor didn't match. Nothing changed."(只给完成请求的 401)、"Too many attempts. Try again in N minutes."、没有恢复证据又没填码时 "Enter the 6-digit code from your authenticator app.";其余失败——包括完成请求之前开始那一步的拒绝(如会话已结束的 401)——为 "Couldn't regenerate your recovery codes. Nothing changed." 或 "Couldn't reset two-step verification. Nothing changed.";任何 401 之后页面都会刷新,本浏览器的会话已失效时回到登录;完成请求的应答丢失、读不懂或不合格(可能已经生效)时,Regenerate 说 "Couldn't confirm the new codes. Regenerate again to get a set you can save.",Reset 说 "Couldn't tell whether two-step verification was reset. Reload to check."。失败后焦点回到要改的输入框。Change、Replace、Regenerate 与 Reset 共用一个行内表单外壳 `components/app/row-form.tsx`(9.6,只是代码共用,上面描述的外观与行为不变):行上的安静小按钮(`aria-expanded`、`aria-controls`,展开时保持 `hover-wash` 底)、行下从值列开始(手机占整行)、展开与收起都有动效的面板、一直挂着的 `role="status"` 状态行、每张表单同一时刻只提交一次(按表单计,不同行的表单之间不互斥)、展开时光标进第一个输入框,以及提交结束后焦点回到下一步(要改的输入框或新恢复码面板;Replace 回到表单本身,注册阶段时是 Create new passkey;表单收起后回到行上的按钮);字段、文案、接口与结果处理仍归各自的表单。面板的展开与收起(`components/app/unfold.tsx`;2026-11-16 用户选定高度加淡入淡出,是与侧栏宽度并列的第二个 layout 动画豁免):展开时从零高度长出并淡入(200ms),收起时(Cancel、再点行上按钮、成功或 Done)折回并淡出(160ms),都用 `cubic-bezier(0.2,0,0,1)`,下方的行与卡片随之滑动而不跳动;`aria-expanded` 与 `hover-wash` 点击即变,不等动效;收起中的面板已算收起,`inert`(不能聚焦、输入或提交,对辅助技术隐藏),停在收起那一刻的样子,折完才离开 DOM;动效中再点行上按钮就从当前位置折回来,始终只有一份;只在动效中纵向裁切,展开后焦点环完整、码表照常自己横向滚动;`prefers-reduced-motion` 下两端都瞬时到位;状态行一直挂着;状态文字出现时不做动效,行收起时(Cancel、Done、再点行上按钮)它随面板在同一 160ms、同一曲线里折回并淡出,折完才清空,下方内容不会先跳一下(所有者 2026-11-21 的决定)。恢复码面板用同一个动效:表单收起的同时码表展开,收起时码一直可读到折完。Replace 的第一段(begin、没有恢复证据时确认当前 passkey、证明请求)与 Regenerate、Reset 走同一个 `components/app/two-step-proof.ts`,第二段与文案仍是它自己的。浏览器脚本 `tests/browser/passkey.cjs` 在 1280px 与 390px 下走过四张表单的成功与失败(覆盖范围见 `docs/identity-passkey.md`)。**Sessions**(9.3):区块标题 Sessions,同一行右侧 `ink-secondary` 的 "N active"(数字 mono);卡内每行是一个仍有效的登录会话(本账号、完整会话、未撤销、未过期、`auth_version` 为当前),新的在上,`device | since | action` 发丝线分行:设备是登录时记下的粗粒度 "Browser · OS"(如 "Chrome · Windows",认不出或 9.3 之前签发的会话写 "Unknown device");"since 13 Nov 09:12 UTC" 用 mono `ink-secondary`;当前这个浏览器的 action 列写 "This browser"(`ink-secondary`,本卡不登出它,侧栏的登出做这件事),其余每行一个安静小按钮 Sign out。停在两步验证那一步的登录(本账号、`password_verified`、未撤销、未过期、`auth_version` 为当前,来自同一次本人读取)不逐行列出,只计数。还有其他完整会话或有等待中的登录时卡底 sunken 行:有等待中的登录时先一行 `ink-secondary` 的 "1 sign-in waiting for two-step" / "N sign-ins waiting for two-step"(数字 mono),再 "This browser stays signed in." + 安静小按钮 Sign out all other sessions(连同停在两步验证那一步的登录一起结束)。进行中所有按钮变灰,点的那个转圈 "Signing out…"。结果是卡下一条 `ink-secondary` 状态文字(`role="status"`,页面刷新后仍在):"Session signed out."、"That session had already ended."、"Other sessions signed out."、"No other session was signed in."(都只认服务端的应答,随后页面刷新,列表重新来自服务端);服务端拒绝时 "Couldn't sign out. Nothing changed."(本浏览器的会话已失效时刷新后回到登录);应答丢失或读不懂时 "Couldn't confirm the sign-out. Reload to check."。卡宽不足 512px 时时间移到设备名下方。页面本身不写任何东西:Change、Replace、Regenerate、Reset 与 Sessions 的两个登出是调用身份接口的客户端动作(Change 为 `POST /api/identity/change-password`,见 `docs/identity-password.md`;Regenerate 与 Reset 为第二因素所属服务的 `POST /api/identity/{passkey|mfa}/begin` 再接 `.../regenerate`、`.../reset`,接口不变,见 `docs/identity-mfa.md`;两个登出为 `POST /api/identity/sessions/revoke`、`/revoke-others`,见 `docs/postgresql-sessions.md`)。已完成两步验证的会话打开 `/identity/mfa` 会来到本页,那里的管理界面已删除。手机宽度 label 列收窄,390px 无横向滚动(展开的 Change、Replace、Regenerate、Reset 表单、恢复码面板与 Sessions 卡也一样,展开与收起的过程中也是)。
+- **Dictionary page**(字典页 `/admin/dictionary`,外壳内,只给平台管理员;epic 10 故事 1、2):侧栏在 Administration 下多一行 Dictionary(lucide `Globe`),非管理员看不到这一行,直接打开页面得到 404,未登录去登录页。句子说字典跟的是哪个 iso-codes 正式版:"The dictionary follows iso-codes 4.20.1.",说明 "Last synced 17 Nov 2026 08:12 UTC by a@b.example."(时间 UTC,操作人是应用那次同步的平台管理员邮箱);从没同步过时句子是 "The dictionary has never been synced.",说明 "It still holds the bundled GeoNames snapshot.";版本读不到时句子是 "The dictionary.",说明 "Couldn't load which release it follows. Reload to try again."。句子下面一张白卡,宽不超过 760px:一句说明("Compares the newest iso-codes release with the dictionary. Nothing changes until you apply.")与安静按钮 Check for updates(进行中转圈 "Checking…")。有变化时卡里展开预览:mono 小标题 "iso-codes 4.20.1"(检查完焦点落在这里)、一行计数("1 country or region renamed · 284 subdivisions added · 80 subdivisions retired · 1 record of 1 owner will get a pending change",按分组的顺序只列非零项,数字随英文复数;末尾一项是这次应用会让多少条记录出现待发布改动、它们属于几位所有者,复数 "3 records of 2 owners will get a pending change",一条都没有时 "no record will get a pending change"——数的是未删的记录里仍在路由、用到要作废或恢复的代码的前缀所在的记录,与应用递增修订的条件是同一个);下面的变更表按类分组(Countries or regions added、Countries or regions renamed、Subdivisions added、Countries or regions retired、Countries or regions restored、Subdivisions retired、Subdivisions restored,每组一行 `ink-secondary` 小标签带 mono 数量),组内按代码排序,全部 mono 12px:新增是 `+ SG-01  Central Singapore`,整行 `plus-wash` 底,`+` 用 `draft-ink`;改名是 `CI  Ivory Coast → Côte d'Ivoire`,旧名删除线加 `minus-wash` 底,箭头 `ink-tertiary`(屏幕阅读器读作 "renamed from … to …");作废是 `− HK-NKT  Kwai Tsing District  used by 10 prefixes (9 routed)`,名字删除线加 `minus-wash` 底,`−` 与名字后面的用量都用 `ink-secondary`;用量是引用这个代码的前缀、城市、邮编行数(每一行都算,不论路由状态、不论记录是否已删除,与数据库里的直接计数一致;国家算它名下的全部行),只列非零的种类("used by 10 prefixes (9 routed), 1 city"),都为 0 时是 "unused",屏幕阅读器在名字与用量之间听到一个逗号;前缀数后面括号里是其中 feed 会打印的:仍在路由、记录未删(也就是应用会递增的那些),一个都没有时照写 "(0 routed)";恢复是 `+ GT-AV  Alta Verapaz`,与新增同样式;作废与恢复的行用字典里现有的名字(同步从不改地区名);ISO 给要恢复的地区另起了名字时,名字后面是 `ink-secondary` 的 "ISO: …"(`+ HK-NKT  Kwai Tsing District  ISO: Kwai Tsing`,只给人看,存的名字不变,屏幕阅读器在两个名字之间听到一个逗号);恢复的国家或地区没有这一项,ISO 的名字在改名那一组;变更表超过 24rem 自己纵向滚动(可聚焦,焦点环同 Button),长名字折行而不撑宽卡片;卡底 sunken 动作区右对齐:主按钮 "Apply iso-codes 4.20.1"(进行中转圈 "Applying…")与安静按钮 Cancel。应用会作废国家或地区,或作废超过字典有效地区 5% 时(所有者 2026-11-19 的决定;4.20.1 作废约 3,800 个中的 80 个,约 2%,不需要),按钮上方先是一行 `ink-secondary` 的提示——作废国家或地区时 "This release retires a country or region, which is rare. Check the list before you apply.",否则 "This release retires more than 5% of the subdivisions, which is rare. Check the list before you apply."——和一个复选框 "I've checked the list."(`components/ui/checkbox.tsx`,边框用 `ink-secondary`,未勾时对 sunken 底 ≥3:1;焦点环同 Button;点标签也能勾),勾上之前 Apply 不可点,每次新的预览都从未勾开始。进行中所有按钮与复选框变灰。结果是卡下一条 `ink-secondary` 状态文字(`role="status"`,页面刷新后仍在),只认服务端的应答:"Dictionary updated to iso-codes 4.20.1. 1 record now has a pending change."(复数 "2 records now have a pending change.",没有记录被递增时只有第一句;随后预览收起、页面刷新,句子与说明换成新版本和操作人);再检查一次没有变化时 "Already up to date.";"Couldn't reach iso-codes. Nothing changed."(上游超时、连不上或非 200)、"The iso-codes release didn't pass validation. Nothing changed."、"Already up to date. Nothing changed."(应用时差异为空)、"The dictionary changed since you checked. Check again."(检查之后字典变了,要应用的版本比当前跟的旧,或卡片带回的七个计数与锁内重算的差异不符;这两句与上一句都会收起预览并刷新页面);应用的应答丢失或读不懂(可能已经写了)时说 "Couldn't tell whether the update was applied. Reload to check.";其余失败为 "Couldn't check for updates. Nothing changed." 或 "Couldn't update the dictionary. Nothing changed.";401 后页面刷新回到登录。Cancel 收起预览,焦点回到 Check for updates;应用失败而预览还在时焦点回到 Apply。应用的作废与恢复只改字典行的状态:前缀、城市、邮编保留原来的代码,已发布的版本与公开链接不变;仍在路由、用到这些代码的前缀所在的记录随之出现待发布改动(作废的地区写空;作废的国家或地区位置四列全空,城市与邮编也不打印),由所有者自己发布。页面本身不写任何东西:Check 与 Apply 是 `POST /api/admin/dictionary/check`、`/apply` 的客户端动作(见 `docs/admin-dictionary.md`);Apply 带回版本、摘要和卡片显示的七个计数,勾过确认时再带上它,改版之前打开的标签页只带版本与摘要,得到 400,页面说 "Couldn't update the dictionary. Nothing changed."。390px 无横向滚动(展开的预览也一样);浏览器脚本 `tests/browser/dictionary.cjs` 在 1280px 与 390px 下走过一遍。
+- **Retired mark**(作废标记,epic 10 故事 3):ISO 3166 不再列出、被同步标为作废的国家或地区与地区(`retired_at`),在它出现的地方原地标出,既不藏起来也不替换。标记是紧跟在它所修饰的代码后面的单词 "retired",`ink-secondary` 12px,正文字体(在 mono 列里也一样),不用红——作废是要改的状态,不是错误;它就是正文里的文字,屏幕阅读器原地读到 "NKT retired"。前缀列表(所有者的与管理员的)位置一行写 `Hong Kong · NKT retired · Kowloon`(不在路由的前缀也标);城市与邮编表的 Subdivision 列写 `NKT retired`;作废的国家或地区同样在名字后面标(`Netherlands Antilles retired`),它的状态取自公开国家列表。**选择器**(前缀编辑器、管理员代改、城市与邮编表单)只列有效的国家或地区与地区;已经存着的作废值留在列表里、保持选中,好让表单显示存的是什么:`Kwai Tsing District (NKT) · retired`——触发器与列表行都把标记画成选项文字后面单独的一个元素(`SelectOption.mark`;`·` 只是视觉分隔,屏幕阅读器听不到),同样 `ink-secondary` 12px,不收缩:选项文字放不下时只截断文字,标记始终看得见;用户一选别的值,它就离开列表,不能再选回来。再选一次已选中的国家或地区、地区或城市只收起列表(见 Select),下面的级别不清空,所以存着的作废地区不会被顺手清掉。**Overview** 每条记录的地址条下,与 "1 prefix has no location" 同一行、以 `·` 隔开写 "9 prefixes use a retired code"(单数 "1 prefix uses a retired code"),同样 `ink-secondary` 12px。作废的国家或地区在 Overview 上出现的每一处都标 "retired"(看得见的地方用同一个 `RetiredMark`):国家图例里的名字;地址条标尺上以国家或地区命名的游程名与它的悬停提示(标记随名字一起放得下才显示,放不下就和名字一起藏起);检查卡的标题、稠密段读数里以国家或地区命名的位置,以及右上角的国家代码章(`HK retired`);还有屏幕阅读器听到的文字:地址条分组标签里的摘要("10 prefixes · Hong Kong retired 9 · Kwai Chung 1")与逐块播报("198.18.1.0/24, Kwai Chung, HK retired")。以城市命名的位置不标,城市不是作废的代码。检查卡标题照写存着的城市,下面那行 feed 只剩前缀(见 Legend、Inspector card)。记录页上同一句不进句子(所有者 2026-11-19 的决定:与 "N have no location." 和待发布那一句并列时,md–lg 开着侧栏会把定高的刊头挤到第三行),而是前缀列表顶上、带 "retired" 标记的那些行之上的一行,文案与样式同 Overview,只在数大于 0 时出现;句子只留 "N have no location." 与待发布那一句。这个数与前缀计数同一口径(仍在路由、带国家的前缀),国家或地区作废、地区作废都算,一条前缀只算一次;改选或清空后减一,到 0 时提示消失。两处的文案都在 `components/app/record-hints.ts`。**Replace…**(审查发现 A13,所有者 2026-11-19 的决定):列表顶上那一行计数后面跟一个安静小按钮 Replace…(`aria-expanded`,展开时保持 `hover-wash` 底),只在列表已读到的行用到作废地区时出现;作废的国家或地区不在其列,那些前缀照旧逐条编辑。计数只数在路由的前缀,Replace… 却跟着列表里带标记的行(不在路由的也算),所以计数为 0 或没读到时,按钮单独占这一行。点开后这一行下面出现一张白卡(与前缀编辑器一样没有展开动效;打开它会收起正在编辑的那一行,反之亦然):先一句 `ink-secondary` 的说明 "Every prefix on the retired subdivision moves, routed or not. A prefix whose city or zipcode is in it keeps it; edit those one at a time.",然后记录用到的每个作废地区一张小表单——标签照列表的写法(`Hong Kong · NKT retired`),下面是同一国家或地区的地区选择器,列出 "No subdivision" 与有效地区,打开时停在那个作废代码上并带标记(`Kwai Tsing District (NKT) · retired`),所以不选就什么都不变;旁边主按钮 Save,选了别的值才可点,进行中转圈 "Saving…";这个国家或地区的地区读不到时选择器与 Save 变灰,下面一句 `ink-secondary` 的 "Couldn't load the subdivisions of this country or region. Close and reopen Replace… to try again."(重开白卡会再读一次);卡里的选择器与按钮、列表的 Edit 与 Clear、刷新与 Load more 都变灰;只有一个作废地区时 Cancel 跟在 Save 后面,多个时在卡底。一次 Save 把这条记录在这个代码上的全部前缀——不论在不在路由——移到所选地区(No subdivision 即去掉地区、保留国家或地区),只有城市或邮编在这个地区里的前缀留下(改它们要逐条编辑);记录像一次位置编辑那样递增一次(一个都没动时不递增),改动等在草稿里,由所有者发布。结果是列表上方一条 `ink-secondary` 状态文字(`role="status"`,不用红,计数那一行消失后它仍在),只认服务端的应答:"Moved 9 prefixes to Kwai Tsing (KI)."、"Removed the subdivision from 9 prefixes.",有留下的再跟一句 "2 keep the code: their city or zipcode is in it."(单数 "1 keeps the code: its city or zipcode is in it.");一个都没动时 "No prefix moved: each one's city or zipcode is in that subdivision."(单数 "No prefix moved: its city or zipcode is in that subdivision."),代码上已经没有前缀时 "No prefix is on that subdivision any more. Nothing changed.";成功后白卡收起,页面刷新,列表从第一页重读,计数随之变小或消失;列表没能重读时结果句后面跟 "The list could not be reloaded; reload the page to see it."。之后焦点回到 Replace…(带标记的行还在时),否则落在结果句上。搜索或清空让屏幕上没有带标记的行时白卡收起,标记的行回来时不会自己再打开。失败时白卡留着:所选地区刚被作废时是下文作废那句,那个地区已不再作废(`409`)时 "That subdivision is no longer retired. Reload to see the list.",其余 `400` 与服务端的 `503` 为 "Couldn't move the prefixes. Nothing changed.",应答丢失或读不懂时 "Couldn't tell whether the prefixes moved. Reload to check.",会话、来源与记录不在时与其他记录接口同一句。接口是 `POST /api/manage/asns/{asnId}/prefixes/retired-subdivision`(见 `docs/prefix-locations.md`),它从不新写入作废代码:目标必须是有效地区或不带地区。**保存规则**:服务端只在作废代码就是这条前缀已存的值时接受它——换城市时保留原来的作废地区可以,新选不行;新建城市与邮编不能用作废代码。拒绝是 400,正文在 `code` 之外带 `reason: "retired_code"` 和自己的一句 "That country or region or subdivision is retired: ISO 3166 no longer lists it. Reload and choose a current one."(过期的标签页或手写请求才会遇到);别的 400 都没有 `reason`。页面按 `reason` 显示这一句(不比对文案,所以哪一边改了措辞都不会认错),其余 400 显示层级那句;城市与邮编表单把它浮在表格上方的间隙里,所以这句在 390px 下不超过两行。浏览器脚本 `tests/browser/retired-codes.cjs` 在 1280px、开着侧栏的 1024px 与 390px 下走过一遍(在开着侧栏的 1024px(lg)核对刊头仍是 106px),并在 1280px 与 390px 下走过 Replace… 的替换与清空。
+- **账号页框架**(登录、注册、找回、两步验证):暖纸底,左上 Mark + `geofeed/maintain`,桌面居中对齐(`2xl` 起句子放大到 46px),手机靠左。**表单就是一句话**:"Sign in as ___ with ___ →",空白是下划线输入框(38px,移动 27px,随输入变长,带屏幕阅读器标签),末尾蓝色箭头提交;文字部分用 `ink-secondary`,错误用 `destructive` 小字放句下。两步验证是登录的下一句:"Confirm it’s you with passkey →",方式已经填在空白里(依次取 passkey、认证器、恢复码;未绑定时是 "Finish signing in by setting up a passkey →"),其他方式和 Back to sign in 是句下的小链接;进入这一步就自动开始第一种方式(passkey 直接弹出设备提示,浏览器拒绝或取消时不报错,箭头留着重试;只有认证器时直接进入输码那句),设置新 passkey 不自动开始。不用大标题和白卡列表。实现见 `components/identity/sentence.tsx`。没有品牌大图、渐变和点阵。
+- **Mark**:20px 的地址空间隐喻图——一块深灰、一块中灰、一块浅灰、一块蓝(斜分)。
+
+## Do's and Don'ts
+
+**Do**:
+
+- 数据用 mono 与 tabular-nums;时间统一 UTC。
+- 国家这一级在界面上叫 country or region,复数 countries or regions(Country or region、No country or region、Countries or regions added):列表是 ISO 3166-1,里面有香港、澳门、台湾、波多黎各等不是国家的地区;下一级照旧叫 Subdivision。
+- 用发丝线和留白分区;让那句话当标题。
+- 悬停即高亮整座城市;键盘等价见 EXPERIENCE。
+- 变更只穿橙色;状态文字用 `ink-secondary` 起。
+- 焦点指示 = 实色 `accent` 环;前缀块带 `block-edge` 描边。
+- 动画只动 opacity/transform(120/160/200ms,`cubic-bezier(0.2,0,0,1)`),`prefers-reduced-motion` 全部归零。
+- layout 动画只有两处豁免:侧栏宽度过渡(200ms)与账号页行内面板的展开/收起(高度加淡入淡出,展开 200ms、收起 160ms,`components/app/unfold.tsx`;收起时状态行随面板一起折回,在 `row-form.tsx`);RM 下都归零为瞬时切换。
+
+**Don't**:
+
+- KPI 指标卡、头像渐变、每行一个图标的活动流、桌面窗口 chrome、玻璃模糊材质、页面家具投影、装饰性插画。
+- 不要用 `ink-tertiary` 承载必须读懂的文字;不要用红表达"待发布"。
+- 不要做装饰性宽高动画(侧栏宽度与账号页行内面板两处豁免除外)。
+- 不要把全部前缀拉到浏览器(地址条按游程聚合)。
+
+## Token 映射（到 `src/app/globals.css`）
+
+| 本文件 frontmatter                  | CSS 变量                                            | 说明                                                                                                      |
+| ----------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| canvas                              | `--background` / `--sidebar`                        | 页面底、侧栏底（实色，放弃玻璃材质）                                                                      |
+| surface                             | `--card` / `--popover` / `--secondary`              | 内容面                                                                                                    |
+| surface-sunken                      | `--muted`                                           | grouped 底、代码块                                                                                        |
+| ink                                 | `--foreground`                                      | 正文                                                                                                      |
+| ink-secondary                       | `--muted-foreground`                                | 状态文案起点                                                                                              |
+| ink-tertiary                        | `--ink-tertiary`                                    | 装饰文字与占位                                                                                            |
+| hairline                            | `--border` / `--input`                              | 1px 发丝线（分隔与输入边框同源）                                                                          |
+| hairline-soft                       | `--sidebar-border`                                  | 侧栏分隔                                                                                                  |
+| accent                              | `--primary` / `--ring` / `--sidebar-primary`        | 主操作、焦点指示（`--ring` 为实色，唯一合格焦点指示）                                                     |
+| accent-hover                        | `--primary-hover`                                   | 悬停类（`hover:bg-primary-hover`）                                                                        |
+| accent-pressed                      | `--primary-pressed`                                 | 按下态                                                                                                    |
+| accent-soft                         | `--accent-soft`（Ledger 专用）                      | 焦点光晕、选中淡底                                                                                        |
+| hover-wash                          | `--accent`（语义位）/ `--hover-wash`（Ledger 专用） | 悬停/选中底                                                                                               |
+| success                             | `--success`                                         | 状态勾、成功文案                                                                                          |
+| destructive                         | `--destructive`                                     | 破坏性操作（沿用）                                                                                        |
+| draft / draft-ink / draft-wash      | `--draft` / `--draft-ink` / `--draft-wash`          | Ledger 专用，不进语义位                                                                                   |
+| plus-wash / minus-wash / block-edge | `--plus-wash` / `--minus-wash` / `--block-edge`     | Ledger 专用                                                                                               |
+| country-1/2/3                       | `--geo-1` / `--geo-2` / `--geo-3`                   | 国家三档灰（Ledger 专用）                                                                                 |
+| rounded.block / block-dense         | `--radius-block` / `--radius-block-dense`           | 前缀块刻度（`rounded-block` 等）                                                                          |
+| typography.*                        | —（不进 CSS 变量）                                  | typography.* 为组件内显式字号刻度；body 基准 15px（`globals.css`）沿用，Overview 落地时按脊柱逐项显式标注 |
+
+> 深色模式：`.dark` 块为上表每个 token 都定义了深色值；`--geo-*` 是反转的，改动时保持"第一档对底对比最强"。

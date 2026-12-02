@@ -1,0 +1,154 @@
+"use client";
+
+import { AlertCircle } from "lucide-react";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { AuthFrame } from "@/components/identity/auth-frame";
+import { AuthPanel, type AuthMode } from "@/components/identity/auth-panel";
+import { MfaStep } from "@/components/identity/mfa-step";
+import {
+  SentenceError,
+  SentenceGroup,
+  SentenceInput,
+  SentencePassword,
+  SentenceSubmit,
+  SentenceWords,
+  sentenceLink,
+  sentenceText,
+} from "@/components/identity/sentence";
+import { useLogin } from "@/components/identity/use-login";
+
+export function LoginScreen({ initialMode }: { initialMode?: AuthMode }) {
+  const router = useRouter();
+  const [view, setView] = useState<"signin" | "mfa" | AuthMode>(
+    initialMode ?? "signin",
+  );
+  const login = useLogin({ onVerified: () => show("mfa") });
+
+  function show(next: "signin" | "mfa" | AuthMode) {
+    setView(next);
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (next === "signin" || next === "mfa") url.searchParams.delete("mode");
+    else url.searchParams.set("mode", next);
+    window.history.replaceState(window.history.state, "", url);
+  }
+
+  async function backToPassword() {
+    try {
+      await fetch("/api/identity/logout", {
+        method: "POST",
+        cache: "no-store",
+      });
+    } catch {
+      // The form is still usable; a stale pending session is overwritten by the
+      // next successful password step.
+    }
+    show("signin");
+  }
+  const [capsLock, setCapsLock] = useState(false);
+
+  return (
+    <AuthFrame>
+      {view === "signin" ? (
+        <>
+          <h1 className="sr-only">Sign in</h1>
+          <form onSubmit={login.submit}>
+            <p className={sentenceText}>
+              <SentenceWords>Sign in as</SentenceWords>{" "}
+              <SentenceInput
+                id="login-email"
+                label="Email"
+                name="email"
+                type="email"
+                size={15}
+                required
+                maxLength={254}
+                autoComplete="email"
+                placeholder="you@example.net"
+              />{" "}
+              <SentenceGroup>
+                <SentenceWords>with</SentenceWords>{" "}
+                <SentencePassword
+                  id="login-password"
+                  label="Password"
+                  name="password"
+                  size={9}
+                  required
+                  autoComplete="current-password"
+                  placeholder="password"
+                  aria-describedby={capsLock ? "login-caps-lock" : undefined}
+                  onKeyDown={(event) =>
+                    setCapsLock(event.getModifierState("CapsLock"))
+                  }
+                  onKeyUp={(event) =>
+                    setCapsLock(event.getModifierState("CapsLock"))
+                  }
+                  onBlur={() => setCapsLock(false)}
+                />
+                <SentenceSubmit
+                  label="Continue"
+                  busy={login.busy}
+                  busyLabel="Signing in…"
+                />
+              </SentenceGroup>
+            </p>
+            {capsLock ? (
+              <p
+                id="login-caps-lock"
+                className="mt-5 flex items-center gap-1.5 text-[12.5px] text-muted-foreground md:justify-center"
+              >
+                <AlertCircle aria-hidden="true" className="size-3.5" />
+                Caps Lock is on.
+              </p>
+            ) : null}
+            {login.message ? (
+              <SentenceError>{login.message}</SentenceError>
+            ) : null}
+          </form>
+          <div className="mt-6 flex flex-wrap items-center gap-x-7 gap-y-2 md:justify-center">
+            <p className="m-0 text-[13px] leading-[1.5] text-muted-foreground">
+              Your second factor comes next.
+            </p>
+            <nav
+              aria-label="Account help"
+              className="flex flex-wrap items-center gap-x-5 gap-y-2"
+            >
+              <button
+                type="button"
+                onClick={() => show("register")}
+                className={sentenceLink}
+              >
+                Create account
+              </button>
+              <button
+                type="button"
+                onClick={() => show("request-reset")}
+                className={sentenceLink}
+              >
+                Forgot password
+              </button>
+              <button
+                type="button"
+                onClick={() => show("resend-verification")}
+                className={sentenceLink}
+              >
+                Resend verification
+              </button>
+            </nav>
+          </div>
+        </>
+      ) : view === "mfa" ? (
+        <MfaStep
+          onComplete={() => {
+            router.replace("/app");
+            router.refresh();
+          }}
+          onBack={() => void backToPassword()}
+        />
+      ) : (
+        <AuthPanel mode={view} onBack={() => show("signin")} />
+      )}
+    </AuthFrame>
+  );
+}
