@@ -3,7 +3,10 @@ import "server-only";
 import { createPostgresPool } from "@/infra/db/client";
 import { PostgresIdentityStore } from "@/infra/db/identity-store";
 import { readIdentityRuntimeConfig } from "./config";
-import { PostgresCredentials } from "@/infra/db/identity-credentials";
+import {
+  PostgresCredentials,
+  readIdentityRateLimits,
+} from "@/infra/db/identity-credentials";
 import { readMailKeys } from "@/infra/mail/crypto";
 import { readSmtpConfig } from "@/infra/mail/smtp";
 import { readSourceConfig } from "./password-http";
@@ -89,12 +92,18 @@ export function passwordDependencies() {
   const keys = readMailKeys();
   readSmtpConfig(); // Validate delivery configuration without opening a connection.
   const source = readSourceConfig();
+  const limits = readIdentityRateLimits();
   const store = getIdentityStore();
   return {
-    credentials: new PostgresCredentials(pool!, store, {
-      keys,
-      origin: config.origin,
-    }),
+    credentials: new PostgresCredentials(
+      pool!,
+      store,
+      {
+        keys,
+        origin: config.origin,
+      },
+      limits,
+    ),
     origin: config.origin,
     secure: process.env.NODE_ENV === "production",
     source,
@@ -105,12 +114,18 @@ export function mfaDependencies() {
   const config = readIdentityRuntimeConfig();
   const keys = readMfaKeys();
   const source = readSourceConfig();
+  const limits = readIdentityRateLimits();
   const store = getIdentityStore();
   // Reuse the shared PG limiter; MFA does not enqueue mail or require SMTP.
-  const limiter = new PostgresCredentials(pool!, store, {
-    keys,
-    origin: config.origin,
-  });
+  const limiter = new PostgresCredentials(
+    pool!,
+    store,
+    {
+      keys,
+      origin: config.origin,
+    },
+    limits,
+  );
   return {
     mfa: new PostgresMfa(pool!, store, keys, limiter),
     origin: config.origin,
@@ -123,10 +138,16 @@ export function passkeyDependencies() {
   const config = readPasskeyConfig();
   const base = mfaDependencies();
   const keys = readMfaKeys();
-  const limiter = new PostgresCredentials(pool!, getIdentityStore(), {
-    keys,
-    origin: config.origin,
-  });
+  const limits = readIdentityRateLimits();
+  const limiter = new PostgresCredentials(
+    pool!,
+    getIdentityStore(),
+    {
+      keys,
+      origin: config.origin,
+    },
+    limits,
+  );
   return {
     ...base,
     mfa: new PostgresPasskey(pool!, getIdentityStore(), keys, limiter, config),

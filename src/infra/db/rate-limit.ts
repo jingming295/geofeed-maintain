@@ -10,12 +10,21 @@ import type { SessionPurpose } from "../../modules/identity/domain/policy";
  * A try past one of its buckets' limits; the HTTP layers answer 429.
  * `retryAfterSeconds` is how long until every bucket the try touched has room
  * again (at least 1); both the task and the identity routes answer it as
- * `Retry-After`.
+ * `Retry-After`. `buckets` names the bucket kinds (without hashed keys) that
+ * exceeded their limit for redacted diagnostics.
  */
 export class RateLimitFailure extends Error {
-  constructor(readonly retryAfterSeconds = 900) {
+  constructor(
+    readonly retryAfterSeconds = 900,
+    readonly buckets: readonly string[] = [],
+  ) {
     super("rate_limited");
   }
+}
+
+function bucketKind(key: string): string {
+  const cut = key.lastIndexOf(":");
+  return cut === -1 ? key : key.slice(0, cut);
 }
 
 export type RateBucket = { key: string; limit: number };
@@ -64,8 +73,11 @@ export async function countBuckets(
       .filter((r) => r.attempts >= limit(r))
       .map((r) => Number(r.seconds_left)),
   );
-  if (result.rows.some((r) => r.attempts > limit(r)))
-    throw new RateLimitFailure(Math.max(1, wait));
+  const exceeded = result.rows.filter((r) => r.attempts > limit(r));
+  if (exceeded.length > 0) {
+    const kinds = [...new Set(exceeded.map((r) => bucketKind(r.bucket)))];
+    throw new RateLimitFailure(Math.max(1, wait), kinds);
+  }
   return wait;
 }
 

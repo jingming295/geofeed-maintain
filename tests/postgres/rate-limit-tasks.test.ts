@@ -954,8 +954,9 @@ test(
               ],
             )
           ).rows.map((r) => Number(r.attempts));
-          // Its counters still commit on rejection.
-          assert.deepEqual(rows, [11, 11]);
+          // `login:pair` still commits on rejection (11), while the refused
+          // attempt stops before touching `login:account` (still 10).
+          assert.deepEqual(rows, [10, 11]);
         },
       );
     } finally {

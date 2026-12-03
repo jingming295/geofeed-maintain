@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import type { Pool, PoolClient } from "pg";
+import { PostgresConfigError } from "./config";
 import { PostgresIdentityStore, type PasswordChange } from "./identity-store";
 import {
   countBuckets,
@@ -51,8 +52,70 @@ export { RateLimitFailure };
  */
 export type Source = string | { value: string; perClient: boolean };
 
-/** Per client IP, per 15 minutes (owner decision, 2026-11-22). */
+/** Per client IP defaults, per 15 minutes. */
 export const perClientLimits = { register: 5, login: 100, mail: 10 } as const;
+
+/** Default distributed sign-in cap per account, per 15 minutes. */
+export const defaultLoginAccountLimit = 100;
+
+export type IdentityRateLimitConfig = {
+  perClient: { register: number; login: number; mail: number };
+  loginAccount: number;
+};
+
+export const defaultIdentityRateLimits: IdentityRateLimitConfig = {
+  perClient: { ...perClientLimits },
+  loginAccount: defaultLoginAccountLimit,
+};
+
+function parseLimit(
+  value: string | undefined,
+  name: string,
+  fallback: number,
+): number {
+  if (value === undefined) return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  if (!/^[1-9][0-9]*$/.test(trimmed))
+    throw new PostgresConfigError(`${name} must be an integer in 1..10000.`);
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000)
+    throw new PostgresConfigError(`${name} must be an integer in 1..10000.`);
+  return parsed;
+}
+
+/**
+ * Reads optional per-IP and login-account rate-limit overrides from the
+ * environment. Absent or blank variables fall back to defaults.
+ */
+export function readIdentityRateLimits(
+  env: Record<string, string | undefined> = process.env,
+): IdentityRateLimitConfig {
+  return {
+    perClient: {
+      register: parseLimit(
+        env.IDENTITY_REGISTER_IP_LIMIT,
+        "IDENTITY_REGISTER_IP_LIMIT",
+        perClientLimits.register,
+      ),
+      login: parseLimit(
+        env.IDENTITY_LOGIN_IP_LIMIT,
+        "IDENTITY_LOGIN_IP_LIMIT",
+        perClientLimits.login,
+      ),
+      mail: parseLimit(
+        env.IDENTITY_MAIL_IP_LIMIT,
+        "IDENTITY_MAIL_IP_LIMIT",
+        perClientLimits.mail,
+      ),
+    },
+    loginAccount: parseLimit(
+      env.IDENTITY_LOGIN_ACCOUNT_LIMIT,
+      "IDENTITY_LOGIN_ACCOUNT_LIMIT",
+      defaultLoginAccountLimit,
+    ),
+  };
+}
 /**
  * Whose per-IP budget a source spends. IPv4 is the address itself. IPv6 is
  * its /64: one client usually holds a whole /64 and can rotate addresses
@@ -89,6 +152,7 @@ export class PostgresCredentials {
     private readonly pool: Pool,
     private readonly sessions: PostgresIdentityStore,
     private readonly mail: { keys: MailKeys; origin: string },
+    private readonly limits: IdentityRateLimitConfig = defaultIdentityRateLimits,
   ) {}
 
   private async transaction<T>(
@@ -127,13 +191,40 @@ export class PostgresCredentials {
   ): Promise<number> {
     const hash = hashBucketPart;
     const { value: source, perClient } = clientSource(from);
+    if (action === "login") {
+      const sourceBuckets: RateBucket[] = [
+        { key: `source:${hash(source)}`, limit: 1000 },
+        {
+          key: `login:pair:${hash(JSON.stringify([source, account]))}`,
+          limit: 10,
+        },
+      ];
+      if (perClient)
+        sourceBuckets.push({
+          key: `login:ip:${hash(perClientKey(source))}`,
+          limit: this.limits.perClient.login,
+        });
+      // Check source/pair/IP limits first so a single abusive IP cannot spend
+      // the shared `login:account` budget and lock an account out globally.
+      const wait = await countBuckets(this.pool, sourceBuckets);
+      return countBuckets(
+        this.pool,
+        [
+          {
+            key: `login:account:${hash(account)}`,
+            limit: this.limits.loginAccount,
+          },
+        ],
+        wait,
+      );
+    }
     const buckets = [
       { key: `source:${hash(source)}`, limit: 1000 },
       {
         key: `${action}:account:${hash(account)}`,
         limit: ["mfa_discovery", "mfa_begin"].includes(action)
           ? 120
-          : ["login", "mfa"].includes(action)
+          : action === "mfa"
             ? 20
             : 10,
       },
@@ -141,16 +232,11 @@ export class PostgresCredentials {
         key: `${action}:pair:${hash(JSON.stringify([source, account]))}`,
         limit: ["mfa_discovery", "mfa_begin"].includes(action)
           ? 60
-          : ["login", "mfa"].includes(action)
+          : action === "mfa"
             ? 10
             : 5,
       },
     ];
-    if (perClient && action === "login")
-      buckets.push({
-        key: `login:ip:${hash(perClientKey(source))}`,
-        limit: perClientLimits.login,
-      });
     return countBuckets(this.pool, buckets);
   }
 
@@ -169,12 +255,12 @@ export class PostgresCredentials {
     if (!perClient) return;
     const ip = hashBucketPart(perClientKey(source));
     const buckets: RateBucket[] = [
-      { key: `mail:ip:${ip}`, limit: perClientLimits.mail },
+      { key: `mail:ip:${ip}`, limit: this.limits.perClient.mail },
     ];
     if (action === "register")
       buckets.push({
         key: `register:ip:${ip}`,
-        limit: perClientLimits.register,
+        limit: this.limits.perClient.register,
       });
     await countBuckets(this.pool, buckets, wait);
   }

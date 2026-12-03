@@ -197,6 +197,7 @@ export type LogScope =
   | "alert"
   | "cutover"
   | "health"
+  | "identity"
   | "prefix-overviews";
 
 /**
@@ -262,6 +263,8 @@ const logFields: Record<LogScope, ReadonlySet<string>> = {
     "error",
   ]),
   health: new Set(["config", "db", "schema", "uptime", "error"]),
+  // Only non-identifying rate-limit diagnostics: never email, raw IP or token.
+  identity: new Set(["action", "buckets", "sourceHash", "retryAfterSeconds"]),
 };
 
 /**

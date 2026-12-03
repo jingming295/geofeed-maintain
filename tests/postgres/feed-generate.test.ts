@@ -1663,12 +1663,18 @@ test(
       status: number;
       body: string;
       hang: boolean;
+      destroySocket?: boolean;
       requests: number;
     } = { status: 200, body: "", hang: false, requests: 0 };
     let lastUrl = "";
     const server: Server = createServer((request, response) => {
       lastUrl = request.url ?? "";
       current.requests += 1;
+      if (current.destroySocket) {
+        current.destroySocket = false;
+        request.socket.destroy();
+        return;
+      }
       if (current.hang) return; // never answers: the adapter's own timeout ends it
       response.writeHead(current.status, {
         "content-type": "application/json",
@@ -1773,6 +1779,70 @@ test(
           () => lookup.overview("203.0.113.0/24", budget),
           (error: unknown) => !(error instanceof UpstreamUnavailable),
         );
+      });
+
+      await t.test(
+        "a refused connection retries and surfaces as an outage",
+        async () => {
+          const unused = createServer();
+          await new Promise<void>((resolve) =>
+            unused.listen(0, "127.0.0.1", resolve),
+          );
+          const unusedAddress = unused.address();
+          assert.ok(unusedAddress && typeof unusedAddress === "object");
+          const closedUrl = `http://127.0.0.1:${unusedAddress.port}/data.json`;
+          await new Promise<void>((resolve) => unused.close(() => resolve()));
+          const lookup = new RipePrefixOverview({
+            url: closedUrl,
+            timeoutMs: 1_000,
+            maxRetry: 2,
+          });
+          await assert.rejects(
+            () => lookup.overview("203.0.113.0/24", signal),
+            (error: unknown) => error instanceof UpstreamUnavailable,
+          );
+        },
+      );
+
+      await t.test(
+        "a reset socket is retried and succeeds on the next attempt",
+        async () => {
+          current = {
+            status: 200,
+            body: '{"data":{"related_prefixes":[]}}',
+            hang: false,
+            destroySocket: true,
+            requests: 0,
+          };
+          const lookup = new RipePrefixOverview({
+            url,
+            timeoutMs: 1_000,
+            maxRetry: 2,
+          });
+          const answer = await lookup.overview("203.0.113.0/24", signal);
+          assert.deepEqual(answer, { relatedPrefixes: [], originAsn: null });
+          assert.equal(current.requests, 2);
+        },
+      );
+
+      await t.test("a non-JSON 200 answer is not retried", async () => {
+        current = {
+          status: 200,
+          body: "not-json",
+          hang: false,
+          requests: 0,
+        };
+        const lookup = new RipePrefixOverview({
+          url,
+          timeoutMs: 1_000,
+          maxRetry: 3,
+        });
+        await assert.rejects(
+          () => lookup.overview("203.0.113.0/24", signal),
+          (error: unknown) =>
+            error instanceof Error && !(error instanceof UpstreamUnavailable),
+        );
+        assert.equal(current.requests, 1);
       });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

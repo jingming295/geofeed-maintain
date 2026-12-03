@@ -113,33 +113,42 @@ export class RipePrefixOverview implements PrefixLookup {
     for (let attempt = 1; attempt <= this.config.maxRetry; attempt++) {
       // The caller's budget wins: if it is gone, no attempt is started.
       signal.throwIfAborted();
-      let timed: AbortSignal | undefined;
-      const request = async () => {
-        timed = AbortSignal.timeout(this.config.timeoutMs);
-        const response = await fetch(url, {
-          headers: { Accept: "application/json" },
-          signal: AbortSignal.any([signal, timed]),
-        });
+      const request = async (): Promise<string> => {
+        const timed = AbortSignal.timeout(this.config.timeoutMs);
+        let response: Response;
+        try {
+          response = await fetch(url, {
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.any([signal, timed]),
+          });
+        } catch {
+          if (signal.aborted) throw signal.reason;
+          throw new UpstreamUnavailable();
+        }
         if (!response.ok) {
           // An unread body would keep the request open past its slot.
           await response.body?.cancel().catch(() => undefined);
           throw new UpstreamUnavailable();
         }
-        return response.json();
+        try {
+          return await response.text();
+        } catch {
+          if (signal.aborted) throw signal.reason;
+          throw new UpstreamUnavailable();
+        }
       };
       try {
-        // Parsed outside the transport guard below: a body this feed cannot use
-        // is the answer's fault, not the connection's.
-        return parsePrefixOverview(
-          await (gate ? gate.run(signal, request) : request()),
-        );
+        // Parsed outside the gate and transport guard: a body this feed cannot
+        // use is the answer's fault, not the connection's.
+        const text = await (gate ? gate.run(signal, request) : request());
+        return parsePrefixOverview(JSON.parse(text));
       } catch (error) {
         if (signal.aborted) throw signal.reason;
-        if (!(error instanceof UpstreamUnavailable) && !timed?.aborted)
+        if (!(error instanceof UpstreamUnavailable))
           // Unparseable body or unusable field: retrying the same request would
           // fetch the same answer, so it surfaces as itself.
           throw error;
-        lastError = new UpstreamUnavailable();
+        lastError = error;
         if (attempt < this.config.maxRetry) await delay(1000 * attempt, signal);
       }
     }

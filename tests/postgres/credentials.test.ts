@@ -4,12 +4,16 @@ import test from "node:test";
 import { Pool } from "pg";
 import { hash } from "@node-rs/argon2";
 import { createPostgresPool } from "../../src/infra/db/client";
-import { readPostgresConfig } from "../../src/infra/db/config";
+import {
+  PostgresConfigError,
+  readPostgresConfig,
+} from "../../src/infra/db/config";
 import { migrateConnection, quoteSchema } from "../../src/infra/db/migrate";
 import { PostgresIdentityStore } from "../../src/infra/db/identity-store";
 import {
   PostgresCredentials,
   RateLimitFailure,
+  readIdentityRateLimits,
 } from "../../src/infra/db/identity-credentials";
 import {
   decryptMail,
@@ -743,6 +747,7 @@ test(
               "UPDATE identity_rate_counters SET expires_at=clock_timestamp()-interval '1 second'",
             );
           await expireAll();
+          const trustedLogs: string[] = [];
           const trusted = passwordHandlers(() => ({
             credentials,
             origin,
@@ -751,6 +756,7 @@ test(
               IDENTITY_SOURCE_MODE: "trusted-ingress",
               IDENTITY_TRUSTED_IP_HEADER: "cf-connecting-ip",
             }),
+            logRateLimit: (line) => trustedLogs.push(line),
           }));
           const shared = passwordHandlers(() => ({
             credentials,
@@ -1168,6 +1174,368 @@ test(
             );
           assert.equal(await attempts(ipKey("register", "shared-ingress")), 0);
           assert.equal(await attempts(ipKey("mail", "shared-ingress")), 0);
+          await expireAll();
+        },
+      );
+
+      await t.test(
+        "single IP cannot lock out another IP, distributed login:account and limits are configurable with redacted 429 logs",
+        async () => {
+          const expireAll = () =>
+            admin.query(
+              "UPDATE identity_rate_counters SET expires_at=clock_timestamp()-interval '1 second'",
+            );
+          await expireAll();
+          const trustedLogs: string[] = [];
+          const trusted = passwordHandlers(() => ({
+            credentials,
+            origin,
+            secure: true,
+            source: readSourceConfig({
+              IDENTITY_SOURCE_MODE: "trusted-ingress",
+              IDENTITY_TRUSTED_IP_HEADER: "cf-connecting-ip",
+            }),
+            logRateLimit: (line) => trustedLogs.push(line),
+          }));
+          const call = (
+            handlers: typeof trusted,
+            action:
+              | "register"
+              | "login"
+              | "resend-verification"
+              | "request-reset",
+            body: Record<string, string>,
+            ip: string,
+          ) =>
+            handlers(action)(
+              new Request(`${origin}/api/identity/${action}`, {
+                method: "POST",
+                headers: {
+                  origin,
+                  "content-type": "application/json",
+                  "cf-connecting-ip": ip,
+                },
+                body: JSON.stringify(body),
+              }),
+            );
+          const attempts = async (bucket: string) =>
+            (
+              await admin.query(
+                "SELECT attempts FROM identity_rate_counters WHERE bucket=$1 AND expires_at>clock_timestamp()",
+                [bucket],
+              )
+            ).rows[0]?.attempts ?? 0;
+
+          // 1. One abusive IP tries 25 wrong passwords on a victim account:
+          // the first 10 return 401, the next 15 are refused at `login:pair`,
+          // `login:account` stops at 10, and another IP signs right in.
+          const victim = await register(true);
+          for (let i = 0; i < 10; i++)
+            assert.equal(
+              (
+                await call(
+                  trusted,
+                  "login",
+                  { email: victim.mail, password: "wrong password" },
+                  "198.51.100.40",
+                )
+              ).status,
+              401,
+            );
+          for (let i = 0; i < 15; i++)
+            assert.equal(
+              (
+                await call(
+                  trusted,
+                  "login",
+                  { email: victim.mail, password: "wrong password" },
+                  "198.51.100.40",
+                )
+              ).status,
+              429,
+            );
+          assert.equal(
+            await attempts(
+              `login:pair:${hashBucketPart(JSON.stringify(["198.51.100.40", victim.mail]))}`,
+            ),
+            25,
+          );
+          assert.equal(
+            await attempts(`login:account:${hashBucketPart(victim.mail)}`),
+            10,
+          );
+          assert.equal(trustedLogs.length, 15);
+          const legit = await call(
+            trusted,
+            "login",
+            { email: victim.mail, password },
+            "198.51.100.41",
+          );
+          assert.equal(legit.status, 200);
+          assert.ok(legit.headers.get("set-cookie"));
+
+          // 2. Distributed `login:account` cap (configurable) + redacted logs +
+          // `Retry-After` carried across both login steps.
+          await expireAll();
+          const distLogs: string[] = [];
+          const distCreds = new PostgresCredentials(
+            pool!,
+            store,
+            { keys, origin },
+            { perClient: { register: 2, login: 15, mail: 4 }, loginAccount: 25 },
+          );
+          const distTrusted = passwordHandlers(() => ({
+            credentials: distCreds,
+            origin,
+            secure: true,
+            source: readSourceConfig({
+              IDENTITY_SOURCE_MODE: "trusted-ingress",
+              IDENTITY_TRUSTED_IP_HEADER: "cf-connecting-ip",
+            }),
+            logRateLimit: (line) => distLogs.push(line),
+          }));
+          const distTarget = await register(true);
+          for (const [ip, count] of [
+            ["198.51.100.51", 10],
+            ["198.51.100.52", 10],
+            ["198.51.100.53", 5],
+          ] as const) {
+            for (let i = 0; i < count; i++)
+              assert.equal(
+                (
+                  await call(
+                    distTrusted,
+                    "login",
+                    { email: distTarget.mail, password: "wrong password" },
+                    ip,
+                  )
+                ).status,
+                401,
+              );
+          }
+          const fourthIp = await call(
+            distTrusted,
+            "login",
+            { email: distTarget.mail, password },
+            "198.51.100.54",
+          );
+          assert.equal(fourthIp.status, 429);
+          assert.equal(distLogs.length, 1);
+          const distParsed = JSON.parse(distLogs[0]);
+          assert.equal(distParsed.scope, "identity");
+          assert.equal(distParsed.event, "rate_limited");
+          assert.equal(distParsed.action, "login");
+          assert.deepEqual(distParsed.buckets, ["login:account"]);
+          assert.equal(
+            distParsed.sourceHash,
+            hashBucketPart("198.51.100.54").slice(0, 8),
+          );
+          assert.ok(
+            Number.isInteger(distParsed.retryAfterSeconds) &&
+              distParsed.retryAfterSeconds >= 1,
+          );
+          assert.ok(!distLogs[0].includes("198.51.100.54"));
+          assert.ok(!distLogs[0].includes(distTarget.mail));
+
+          // 10th try fills `login:pair` (600 s left) while `login:account` is
+          // already at its limit (60 s left): `Retry-After` reflects 600 s.
+          await admin.query("DELETE FROM identity_rate_counters");
+          await admin.query(
+            "INSERT INTO identity_rate_counters(bucket,attempts,expires_at) VALUES($1,25,clock_timestamp()+interval '60 seconds'),($2,9,clock_timestamp()+interval '600 seconds')",
+            [
+              `login:account:${hashBucketPart(distTarget.mail)}`,
+              `login:pair:${hashBucketPart(JSON.stringify(["198.51.100.55", distTarget.mail]))}`,
+            ],
+          );
+          const spanned = await call(
+            distTrusted,
+            "login",
+            { email: distTarget.mail, password },
+            "198.51.100.55",
+          );
+          assert.equal(spanned.status, 429);
+          const spannedWait = Number(spanned.headers.get("retry-after"));
+          assert.ok(
+            spannedWait >= 595 && spannedWait <= 600,
+            `Retry-After ${spannedWait}`,
+          );
+
+          // 3. Per-IP env overrides + redacted logs across register/mail/login
+          // (including IPv6 /64 normalization in `sourceHash`).
+          await expireAll();
+          const smallLogs: string[] = [];
+          const smallLimits = readIdentityRateLimits({
+            IDENTITY_REGISTER_IP_LIMIT: "2",
+            IDENTITY_LOGIN_IP_LIMIT: "3",
+            IDENTITY_MAIL_IP_LIMIT: "4",
+            IDENTITY_LOGIN_ACCOUNT_LIMIT: "50",
+          });
+          const smallCreds = new PostgresCredentials(
+            pool!,
+            store,
+            { keys, origin },
+            smallLimits,
+          );
+          const smallTrusted = passwordHandlers(() => ({
+            credentials: smallCreds,
+            origin,
+            secure: true,
+            source: readSourceConfig({
+              IDENTITY_SOURCE_MODE: "trusted-ingress",
+              IDENTITY_TRUSTED_IP_HEADER: "cf-connecting-ip",
+            }),
+            logRateLimit: (line) => smallLogs.push(line),
+          }));
+          const customIp = "198.51.100.61";
+          for (let i = 0; i < 2; i++)
+            assert.equal(
+              (
+                await call(
+                  smallTrusted,
+                  "register",
+                  { email: email(), password },
+                  customIp,
+                )
+              ).status,
+              200,
+            );
+          const thirdRegMail = email();
+          assert.equal(
+            (
+              await call(
+                smallTrusted,
+                "register",
+                { email: thirdRegMail, password },
+                customIp,
+              )
+            ).status,
+            429,
+          );
+          assert.equal(
+            (
+              await call(
+                smallTrusted,
+                "request-reset",
+                { email: email() },
+                customIp,
+              )
+            ).status,
+            200,
+          );
+          assert.equal(
+            (
+              await call(
+                smallTrusted,
+                "request-reset",
+                { email: email() },
+                customIp,
+              )
+            ).status,
+            429,
+          );
+          for (let i = 0; i < 3; i++)
+            assert.equal(
+              (
+                await call(
+                  smallTrusted,
+                  "login",
+                  { email: email(), password },
+                  "198.51.100.62",
+                )
+              ).status,
+              401,
+            );
+          assert.equal(
+            (
+              await call(
+                smallTrusted,
+                "login",
+                { email: email(), password },
+                "198.51.100.62",
+              )
+            ).status,
+            429,
+          );
+          const ipv6Addr = "2001:db8:9:a::42";
+          for (let i = 0; i < 3; i++)
+            assert.equal(
+              (
+                await call(
+                  smallTrusted,
+                  "login",
+                  { email: email(), password },
+                  ipv6Addr,
+                )
+              ).status,
+              401,
+            );
+          assert.equal(
+            (
+              await call(
+                smallTrusted,
+                "login",
+                { email: email(), password },
+                ipv6Addr,
+              )
+            ).status,
+            429,
+          );
+          assert.equal(smallLogs.length, 4);
+          const parsedSmall = smallLogs.map((l) => JSON.parse(l));
+          assert.equal(parsedSmall[0].action, "register");
+          assert.deepEqual(parsedSmall[0].buckets, ["register:ip"]);
+          assert.equal(
+            parsedSmall[0].sourceHash,
+            hashBucketPart(customIp).slice(0, 8),
+          );
+          assert.ok(!smallLogs[0].includes(customIp));
+          assert.ok(!smallLogs[0].includes(thirdRegMail));
+          assert.equal(parsedSmall[1].action, "request-reset");
+          assert.deepEqual(parsedSmall[1].buckets, ["mail:ip"]);
+          assert.equal(parsedSmall[2].action, "login");
+          assert.deepEqual(parsedSmall[2].buckets, ["login:ip"]);
+          assert.equal(
+            parsedSmall[2].sourceHash,
+            hashBucketPart("198.51.100.62").slice(0, 8),
+          );
+          assert.equal(parsedSmall[3].action, "login");
+          assert.deepEqual(parsedSmall[3].buckets, ["login:ip"]);
+          assert.equal(
+            parsedSmall[3].sourceHash,
+            hashBucketPart("2001:db8:9:a::/64").slice(0, 8),
+          );
+          assert.ok(!smallLogs[3].includes("2001:db8"));
+
+          // 4. Env limit parser validation.
+          assert.deepEqual(readIdentityRateLimits({}), {
+            perClient: { register: 5, login: 100, mail: 10 },
+            loginAccount: 100,
+          });
+          assert.deepEqual(
+            readIdentityRateLimits({
+              IDENTITY_REGISTER_IP_LIMIT: " ",
+              IDENTITY_LOGIN_IP_LIMIT: "",
+              IDENTITY_MAIL_IP_LIMIT: " 42 ",
+              IDENTITY_LOGIN_ACCOUNT_LIMIT: "10000",
+            }),
+            {
+              perClient: { register: 5, login: 100, mail: 42 },
+              loginAccount: 10_000,
+            },
+          );
+          for (const key of [
+            "IDENTITY_REGISTER_IP_LIMIT",
+            "IDENTITY_LOGIN_IP_LIMIT",
+            "IDENTITY_MAIL_IP_LIMIT",
+            "IDENTITY_LOGIN_ACCOUNT_LIMIT",
+          ]) {
+            for (const bad of ["0", "-1", "1.5", "01", "10001", "abc", "10px"])
+              assert.throws(
+                () => readIdentityRateLimits({ [key]: bad }),
+                PostgresConfigError,
+                `${key}=${bad}`,
+              );
+          }
           await expireAll();
         },
       );

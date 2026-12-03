@@ -1,9 +1,12 @@
 import { isIP } from "node:net";
-import type {
-  PostgresCredentials,
-  PasswordAction,
+import {
+  perClientKey,
+  RateLimitFailure,
+  type PostgresCredentials,
+  type PasswordAction,
 } from "../../infra/db/identity-credentials";
-import { RateLimitFailure } from "../../infra/db/identity-credentials";
+import { hashBucketPart } from "../../infra/db/rate-limit";
+import { logLine } from "../../infra/logging/redact";
 import { deviceLabel } from "../../modules/identity/domain/device";
 import { IdentityFailure } from "../../modules/identity/domain/policy";
 import {
@@ -69,14 +72,39 @@ export function requestClient(
   };
 }
 
+export type RateLimitLogContext = {
+  action: string;
+  source?: string;
+  perClient?: boolean;
+  log?: (line: string) => void;
+};
+
 /**
  * The 429 every identity route answers: `Retry-After` is the seconds left in
  * the window of the bucket that refused (at least 1), so the page can say how
  * many minutes. The body keeps its code and its generic message; pages build
  * their words from the status and the header, never from this text.
  */
-export function rateLimitedResponse(error: RateLimitFailure): Response {
+export function rateLimitedResponse(
+  error: RateLimitFailure,
+  context?: RateLimitLogContext,
+): Response {
   const seconds = Math.max(1, Math.ceil(error.retryAfterSeconds));
+  if (context) {
+    const sourceHash = context.source
+      ? hashBucketPart(
+          context.perClient ? perClientKey(context.source) : context.source,
+        ).slice(0, 8)
+      : undefined;
+    (context.log ?? console.warn)(
+      logLine("identity", "rate_limited", {
+        action: context.action,
+        buckets: [...error.buckets],
+        ...(sourceHash ? { sourceHash } : {}),
+        retryAfterSeconds: seconds,
+      }),
+    );
+  }
   return Response.json(
     { code: "rate_limited", message: "Too many attempts. Try again later." },
     {
@@ -92,20 +120,25 @@ export function passwordHandlers(
     origin: string;
     secure: boolean;
     source: SourceConfig;
+    logRateLimit?: (line: string) => void;
   },
 ) {
   return (action: PasswordAction) =>
     async (request: Request): Promise<Response> => {
+      let client: { value: string; perClient: boolean } | undefined;
+      let logRateLimit: ((line: string) => void) | undefined;
       try {
+        const deps = dependencies();
+        logRateLimit = deps.logRateLimit;
         const {
           credentials,
           origin,
           secure,
           source: sourceConfig,
-        } = dependencies();
+        } = deps;
         if (request.headers.get("origin") !== origin)
           throw new IdentityFailure("forbidden");
-        const client = requestClient(request, sourceConfig);
+        client = requestClient(request, sourceConfig);
         const source = client.value;
         const body = await boundedJson(request);
         const fields =
@@ -195,7 +228,12 @@ export function passwordHandlers(
         return response;
       } catch (error) {
         if (error instanceof RateLimitFailure)
-          return rateLimitedResponse(error);
+          return rateLimitedResponse(error, {
+            action,
+            source: client?.value,
+            perClient: client?.perClient,
+            log: logRateLimit,
+          });
         if (error instanceof BodyTooLarge)
           return Response.json(
             { code: "body_too_large", message: "Request body is too large." },

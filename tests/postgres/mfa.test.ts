@@ -1417,11 +1417,13 @@ test(
             ).length,
             4,
           );
+          const mfaLogs: string[] = [];
           const handler = mfaHandlers(() => ({
             mfa,
             origin,
             secure: true,
             source: { mode: "shared" },
+            logRateLimit: (line) => mfaLogs.push(line),
           }));
           await admin.query(
             "UPDATE identity_rate_counters SET expires_at=clock_timestamp()-interval '1 second'",
@@ -1457,6 +1459,13 @@ test(
           assert.equal(refused.status, 429);
           const seconds = Number(refused.headers.get("retry-after"));
           assert.ok(seconds >= 69 && seconds <= 70, `Retry-After ${seconds}`);
+          assert.equal(mfaLogs.length, 3);
+          const lastLog = JSON.parse(mfaLogs[2]);
+          assert.equal(lastLog.scope, "identity");
+          assert.equal(lastLog.event, "rate_limited");
+          assert.equal(lastLog.action, "mfa:login");
+          assert.deepEqual(lastLog.buckets, ["mfa:account"]);
+          assert.ok(!mfaLogs[2].includes(a.id) && !mfaLogs[2].includes(login.token));
         },
       );
     } finally {

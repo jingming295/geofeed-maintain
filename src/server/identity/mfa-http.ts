@@ -8,7 +8,7 @@ import {
   boundedJson,
   BodyTooLarge,
   rateLimitedResponse,
-  requestSource,
+  requestClient,
   type SourceConfig,
 } from "./password-http";
 import {
@@ -25,6 +25,7 @@ export function mfaHandlers(
     origin: string;
     secure: boolean;
     source: SourceConfig;
+    logRateLimit?: (line: string) => void;
   },
   // Only the passkey routes take a passkey replace — the `replace` begin purpose
   // and its two stages. The TOTP routes keep exactly their own purposes.
@@ -39,8 +40,12 @@ export function mfaHandlers(
   ];
   return (action: "actions" | "begin" | MfaPurpose) =>
     async (request: Request): Promise<Response> => {
+      let client: { value: string; perClient: boolean } | undefined;
+      let logRateLimit: ((line: string) => void) | undefined;
       try {
-        const { mfa, origin, secure, source } = dependencies();
+        const deps = dependencies();
+        logRateLimit = deps.logRateLimit;
+        const { mfa, origin, secure, source } = deps;
         if (request.headers.get("origin") !== origin)
           throw new IdentityFailure("forbidden");
         const body = await boundedJson(request);
@@ -61,8 +66,9 @@ export function mfaHandlers(
             !options.replace)
         )
           throw new IdentityFailure("invalid_request");
-        const token = cookieToken(request),
-          from = requestSource(request, source);
+        const token = cookieToken(request);
+        client = requestClient(request, source);
+        const from = client.value;
         if (action === "actions")
           return Response.json(
             { code: 0, data: await mfa.actions(token, from) },
@@ -140,7 +146,12 @@ export function mfaHandlers(
         return response;
       } catch (error) {
         if (error instanceof RateLimitFailure)
-          return rateLimitedResponse(error);
+          return rateLimitedResponse(error, {
+            action: `${options.replace ? "passkey" : "mfa"}:${action}`,
+            source: client?.value,
+            perClient: client?.perClient,
+            log: logRateLimit,
+          });
         if (error instanceof BodyTooLarge)
           return Response.json(
             { code: "body_too_large", message: "Request body is too large." },
