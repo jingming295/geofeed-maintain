@@ -5,6 +5,7 @@ import {
   locationParts,
   offeredEntries,
   retiredWord,
+  subdivisionFieldOptions,
   subdivisionOptions,
 } from "../../src/components/catalog/location-view";
 import type { ApiResult } from "../../src/lib/client/api";
@@ -89,6 +90,20 @@ test("a stored retired value stays selected and marked, and only it", () => {
   assert.deepEqual(
     offeredEntries(hongKong, "NKT").map((entry) => entry.code),
     ["KKC", "NKT", "NTW"],
+  );
+});
+
+test("subdivisionFieldOptions preserves a stored code while loading or failed", () => {
+  assert.deepEqual(subdivisionFieldOptions(hongKong, "", true), []);
+  assert.deepEqual(subdivisionFieldOptions(hongKong, "CA", true), [
+    { value: "CA", label: "CA" },
+  ]);
+  assert.deepEqual(subdivisionFieldOptions(hongKong, "NKT", true, true), [
+    { value: "NKT", label: "NKT", mark: "retired" },
+  ]);
+  assert.deepEqual(
+    subdivisionFieldOptions(hongKong, "NKT", false),
+    subdivisionOptions(hongKong, "NKT"),
   );
 });
 

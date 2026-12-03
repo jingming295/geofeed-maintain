@@ -11,6 +11,7 @@ import {
   dictionaryImpactText,
   dictionaryInvalidReleaseMessage,
   dictionaryLostMessage,
+  dictionaryNotSeededMessage,
   dictionaryRoutedText,
   dictionaryStaleMessage,
   dictionaryUpdatedMessage,
@@ -355,6 +356,8 @@ function refusal(reply: ApiCall): { message: string; refresh: boolean } | null {
     return { message: dictionaryUpstreamMessage, refresh: false };
   if (code === "invalid_release")
     return { message: dictionaryInvalidReleaseMessage, refresh: false };
+  if (code === "not_seeded")
+    return { message: dictionaryNotSeededMessage, refresh: false };
   return null;
 }
 
@@ -428,6 +431,8 @@ export function applyOutcome(
     return { message: dictionaryUpToDateMessage, clear: true, refresh: true };
   if (code === "stale_preview")
     return { message: dictionaryStaleMessage, clear: true, refresh: true };
+  if (code === "not_seeded")
+    return { message: dictionaryNotSeededMessage, clear: true, refresh: true };
   const refused = refusal(reply);
   if (refused) return { ...refused, clear: false };
   return {

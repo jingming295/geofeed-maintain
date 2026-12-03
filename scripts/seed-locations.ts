@@ -3,7 +3,10 @@ import {
   readPostgresConfig,
 } from "../src/infra/db/config";
 import { createPostgresPool } from "../src/infra/db/client";
-import { seedLocations } from "../src/infra/db/location-seed";
+import {
+  DictionaryAlreadySyncedError,
+  seedLocations,
+} from "../src/infra/db/location-seed";
 
 // Idempotent public dictionary seed for an explicitly configured database. The
 // command loads no .env file, exactly like pg:migrate.
@@ -13,6 +16,9 @@ async function main() {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query(
+        "LOCK TABLE countries, subdivisions IN SHARE ROW EXCLUSIVE MODE",
+      );
       const counts = await seedLocations(client);
       await client.query("COMMIT");
       console.log(
@@ -34,6 +40,10 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  console.error(postgresErrorMessage(error));
+  console.error(
+    error instanceof DictionaryAlreadySyncedError
+      ? error.message
+      : postgresErrorMessage(error),
+  );
   process.exitCode = 1;
 });

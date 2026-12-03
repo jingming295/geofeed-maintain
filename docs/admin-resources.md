@@ -131,12 +131,12 @@
 - 页面包含：邮箱搜索 + 键集「Load more」的账号列表；选中账号后显示其 ASN 表、Prefix 表（网络 / ASN / 位置 / 操作）与行内位置编辑器。
 - 位置编辑器复用 `src/components/catalog/location-fields.tsx` 的同一套级联：国家来自公开字典，城市/邮编来自**目标账号**的 `resources`，因此界面不会提交目标账号没有的条目。更改上层会清空下层；「No country or region」即清空。
 - 作废的代码（epic 10 故事 3）与所有者页面一样处理：Prefix 表的位置一行原地标 "retired"（`Hong Kong · NKT retired · Kowloon`）；编辑器只列有效代码，已存的作废值保持选中并带标记（`Kwai Tsing District (NKT) · retired`），保存它照常成功并写审计；重选已选中的值只收起列表，不清空下层；保存被拒时页面按正文的 `reason` 在状态行显示作废那句文案。
-- 「Remove」直接提交 `{}`；保存成功后就地合并返回行并提示已写入审计；403/404/413/503 的文案分别指向角色/目标状态、不可用记录、正文过大与服务不可用。
+- 「Clear」直接提交 `{}` 清空；保存成功后就地合并返回行并提示已写入审计；403/404/413/503 的文案分别指向角色/目标状态、不可用记录、正文过大与服务不可用。
 - 「Reset MFA」入口在选中账号的标题区，打开原因/核验记录两个必填字段的对话框，见 [管理员 MFA 重置](admin-mfa-reset.md#页面)。
 - 同一标题区还有「Disable account」：确认后停用该账号，立即下架它的全部公开 Feed 并撤销所有会话，见 [管理员停用账号与立即下架](admin-disable.md#页面)。已停用的账号显示状态与说明，操作按钮变成「Enable account」：确认后只恢复账号状态，两条公开路径重新提供停用前那一版，不重新生成、不产生版本、不签发会话。
 - 「Delete account」与它并列，但语义不同：确认对话框写明这是**软删除**——该账号的 `f_` 链接下一次请求起 `404`（旧数字地址在别名指向该账号的记录时同样 `404`，没有别名时才取决于该号是否还有其他活跃负责人）、全部会话撤销、账号从本目录消失，而账号行、记录、版本、文件与标注都保留；本页面不提供恢复，所以文案把它当作账号的终点。成功后该行与选中状态一起从页面移除，状态行给出结果说明。
 - ASN 表新增「Actions」列：活跃记录显示「Delete」（打开一个只针对该记录的确认对话框，写明只下架该记录、同号的其他账号不受影响、数据保留且再添加会被拒绝）与「Block」/「Unblock」（同一个确认对话框模式，写明它在两条公开地址上下架该记录、unblock 只提供指针原本指向的那一版、两个方向都不发布任何东西）；已删除的记录不显示按钮，而是在「Status」列下标记 `Deleted <日期>`，被下架的记录在状态列下标记 `Blocked`，两者都保留在表里以便管理员区分与恢复。
-- `/manage/asns` 页面仅对 `platform_admin` 显示「Administration: inspect another account's resources」入口。
+- 左侧导航的「Administration」区仅对 `platform_admin` 提供前往 `/admin/users` 的「Users」入口。
 
 ## 已知边界
 
@@ -165,5 +165,4 @@ PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_loc
 
 ## 兼容边界
 
-- 旧 `/dashboard`、`/api/asn/*`、`/api/location/updateprefixlocation` 与 SQLite 完全未改动。
-- 新的 `/api/admin/*` 只读 PostgreSQL；它与所有者接口共享 `resolveLocation`、`parsePrefixLocationInput` 与 `parsePrefixId`，因此两条路径不会在层级规则或位置语义上漂移。
+- `/api/admin/*` 与所有者接口共享 `resolveLocation`、`parsePrefixLocationInput` 与 `parsePrefixId`，因此两条路径不会在层级规则或位置语义上漂移。

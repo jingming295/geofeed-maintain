@@ -9,6 +9,20 @@ const seedBatch = 500;
 
 export type LocationSeedCounts = { countries: number; subdivisions: number };
 
+/**
+ * Thrown when `seedLocations` runs against a database that already has an
+ * `location_dictionary_syncs` row: inserting bundled GeoNames rows afterward
+ * would re-introduce non-ISO codes with `retired_at = NULL`.
+ */
+export class DictionaryAlreadySyncedError extends Error {
+  constructor(readonly version: string) {
+    super(
+      `The location dictionary already follows iso-codes ${version}; refusing to run locations:seed because it would re-insert non-ISO codes as active.`,
+    );
+    this.name = "DictionaryAlreadySyncedError";
+  }
+}
+
 type Client = Pick<PoolClient, "query">;
 
 /** One public dictionary country, as `countries` stores it. */
@@ -70,11 +84,22 @@ export async function insertSubdivisions(
 /**
  * Inserts the public country and subdivision dictionaries idempotently:
  * `ON CONFLICT DO NOTHING` leaves existing rows untouched, so running the seed
- * twice inserts nothing the second time. The caller owns the transaction.
+ * twice inserts nothing the second time. Refuses once the dictionary has been
+ * synced to an iso-codes release so retired non-ISO codes from the snapshot are
+ * never inserted back as active. The caller owns the transaction.
  */
 export async function seedLocations(
   client: Client,
 ): Promise<LocationSeedCounts> {
+  const synced = (
+    await client.query<{ version: string }>(
+      `SELECT version
+         FROM location_dictionary_syncs
+        ORDER BY synced_at DESC, id DESC
+        LIMIT 1`,
+    )
+  ).rows[0];
+  if (synced) throw new DictionaryAlreadySyncedError(synced.version);
   const alpha2 = new Map(
     locations.countries.map((country) => [country.id, country.alpha2]),
   );

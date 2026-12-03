@@ -11,14 +11,14 @@
 ## 前置条件
 
 - 按 [PostgreSQL 基础层](postgresql-foundation.md) 迁移：故事 1 新增迁移 `drizzle/0021_classy_stingray.sql`（`location_dictionary_syncs` 表），故事 2 新增 `drizzle/0022_premium_moondragon.sql`（`countries`、`subdivisions` 的 `retired_at`，以及同步表的四个作废/恢复计数），部署新版本前应先执行 `npm run pg:migrate`。0021 只建空表；0022 只加可空列和默认 0 的列（元数据级变更，不重写表）并换掉计数的 CHECK，不改任何已有数据，所有代码在管理员应用一次同步之前都仍然有效。旧代码在 0022 之后照常运行（它不读这些列，写同步行时四个计数取默认值），所以先迁移再部署是安全的。`drizzle/0023_normal_barracuda.sql` 给同步表加五个数组列（作废与恢复的国家、地区代码，递增的记录 id），都是 `NOT NULL DEFAULT '{}'`：常量默认值只改元数据、不重写表，已有的行读作「没有记下」，上一个版本写同步行时不提这些列，照常取默认值，所以同样先迁移再部署。
-- 字典要先播种（`npm run locations:seed`，见 [用户自建城市与邮编](user-locations.md)），然后由平台管理员在 `/admin/dictionary` **同步一次**：新环境的顺序是「迁移 → 播种 → 同步」。只播种不同步时字典仍是 GeoNames 快照，缺 SG、TW、IL、MC、PS、MG 等国家的全部地区代码。
+- 字典要先播种（`npm run locations:seed`，见 [用户自建城市与邮编](user-locations.md)），然后由平台管理员在 `/admin/dictionary` **同步一次**：新环境的顺序是「迁移 → 播种 → 同步」。未播种（`countries` 或 `subdivisions` 为空）时，Check 与 Apply 在复核管理员身份之后、下载之前返回 `409 not_seeded`，不写任何数据；而一旦 `location_dictionary_syncs` 已有同步记录，`npm run locations:seed` 会拒绝再次运行，避免把快照里的旧非 ISO 代码以有效态重新插回。只播种不同步时字典仍是 GeoNames 快照，缺 SG、TW、IL、MC、PS、MG 等国家的全部地区代码。
 - 上游地址是服务端配置 `ISO_CODES_URL`，默认 `https://salsa.debian.org`，永远不来自请求。可指向镜像（允许路径前缀，末尾斜杠会去掉），但必须是 http(s)，不得带凭据、查询串或片段；设为空串等于默认。配置非法时 Check 与 Apply 在**复核管理员身份之后**返回脱敏的 `503`，页面头部的版本读取不受影响。服务器需要能出站访问该地址。
 - 需要 `PG_DATABASE_URL` 与 `IDENTITY_ORIGIN`；调用者必须是 `platform_admin` 的 `full` 会话（密码 + 第二因素）。不发邮件，不需要 `IDENTITY_MAIL_*`。
 
 ## 数据来源
 
 - **只认官方正式版**：salsa.debian.org 上 `iso-codes-team/iso-codes` 仓库形如 `v<major>.<minor>[.<patch>]` 的 tag（每段是不带前导零的数字）。`iso-codes-4.7.0` 这类旧式 tag、`-rc` 之类都不算正式版。GitLab 的 Releases 停在 2018 年，因此不用。
-- 最新版取自 `GET /api/v4/projects/iso-codes-team%2Fiso-codes/repository/tags?order_by=version&sort=desc`，在返回的 tag 里按数字比较取最大（`4.20` 等于 `4.20.0`，`4.9` 比 `4.20` 旧），不依赖返回顺序。没有任何正式版 tag 视为校验失败。
+- 最新版取自 `GET /api/v4/projects/iso-codes-team%2Fiso-codes/repository/tags?order_by=version&sort=desc&per_page=100`，在返回的 tag 里按数字比较取最大（`4.20` 等于 `4.20.0`，`4.9` 比 `4.20` 旧），不依赖返回顺序。没有任何正式版 tag 视为校验失败。
 - 文件取自 `/iso-codes-team/iso-codes/-/raw/v<版本>/data/iso_3166-1.json` 与 `.../iso_3166-2.json`，两个文件并行下载，一个失败另一个立即停止。
 - 2026-11-17 核对：最新是 `v4.20.1`；249 个国家，5046 个地区，其中 3590 个没有 `parent`。对仓库种子：0 个国家要新增、25 个要改名，284 个顶级地区要新增。
 - 2026-11-18 用 `v4.20.1` 复核作废：种子里有 80 个地区代码 ISO 任何一层都不列出（GT 22、HK 18、BM 11、NO 7、PF 5、MP 4、NC 3、TK 3、VI 3、PM 2、GL 1、VN 1，`HK-NKT` 在内），要作废；ID、DO、MH、CV、KN、GQ、GW、IQ 的 149 个代码 ISO 在下一层列出，仍然有效；没有国家要作废。
@@ -83,6 +83,7 @@
 | 401                        | 无 Cookie、Cookie 无效、会话已撤销、`auth_version` 变化、管理员停用/软删                                                                                                                           |
 | 403 `origin_not_allowed`   | `Origin` 缺失或不匹配（先于 Cookie，匿名跨站请求得到 403 而不是 401）                                                                                                                              |
 | 403 `forbidden`            | 会话不是 `full`、不是 `platform_admin`、角色已被撤销                                                                                                                                               |
+| 409 `not_seeded`           | 字典尚未播种（`countries` 或 `subdivisions` 为空），Check 与 Apply 在下载前拒绝："The dictionary has not been seeded yet. Run npm run locations:seed before syncing. Nothing changed."          |
 | 409 `up_to_date`           | Apply 时差异为空："Already up to date. Nothing changed."                                                                                                                                           |
 | 409 `stale_preview`        | Apply 时字典在检查之后变了（例如另一次应用、要作废或恢复的集合变了）、重算的摘要不同、正文的七个计数与重算的差异不符，或版本比当前跟的旧："The dictionary changed since you checked. Check again." |
 | 413                        | 已认证后：正文超过 8 KiB                                                                                                                                                                           |
@@ -108,9 +109,7 @@
 - **待发布改动**：同一个事务里，对每条未软删、并且有仍在路由（`route_active`）的前缀用到作废或恢复的国家、或作废或恢复的（国家，地区）对的记录，执行 `revision + 1, input_revision + 1`，与一次位置修改相同（`src/infra/db/prefixes.ts`）。于是所有者的 Overview 出现 draft，待发布块显示要变的行（例如 `−…,HK,HK-NKT,…` / `+…,HK,,…`），公开 feed 只在所有者发布后才变；应用时正在运行的发布在完成事务里看到修订已变，以 `stale` 结束（任务记为 `stale`，2026-11-25 之前记为 `generation_failed`），不产生版本，公开链接继续提供上一版。用到这些代码的前缀全都不在路由、记录已软删、或只用有效代码的记录都不递增；只有新增与改名的同步也不递增任何记录。检查时的 `affected` 用的是同一个谓词，所以预览说的「几条记录、几位所有者」就是这次递增会动的（只要检查与应用之间没有人改位置）；递增了哪些记录记在同步行的 `bumped_record_ids`。
 - **大批作废要确认**：作废任何国家或地区，或作废超过有效地区 5% 时，Check 答 `needsConfirmation: true`，页面要操作人勾选之后才放开 Apply，Apply 带 `confirmed: true`；服务端在锁内对重算的差异再判一次，不带就 `400`，什么都不写。
 - **永不作废**：XK 与它的地区；ISO 只在下一层列出的代码。
-- 选择器在 10.3 之前仍列出作废的代码，也不标记；用户在那之前选了它，feed 照样把它写空。10.3 起选择器只列有效代码（已存的作废值保持选中并标记），前缀、城市、邮编列表原地标 "retired"，Overview 提示每条记录有几个前缀用了作废代码，服务端只在作废代码就是前缀已存的值时接受它。
-
-2026-11-18 的线上状态：字典已跟随 4.20.1（故事 1 的新增与改名已应用）；9 行前缀用 `HK-NKT`，都在 1 条未删的记录上；没有城市或邮编用要作废的代码。上线后对同一版本再检查，预览应只列 80 个地区作废，`HK-NKT` 显示 "used by 9 prefixes (9 routed)"。
+- 选择器只列有效代码（已存的作废值保持选中并标记），前缀、城市、邮编列表原地标 "retired"，Overview 提示每条记录有几个前缀用了作废代码，服务端只在作废代码就是前缀已存的值时接受它（见 [Prefix 位置标注](prefix-locations.md) 与 [用户自建城市与邮编](user-locations.md)）。
 
 ## 页面
 
@@ -139,6 +138,5 @@ PLAYWRIGHT_MODULE=… CHROMIUM_EXECUTABLE=… PG_TEST_DATABASE_URL=… node test
 
 ## 已知边界
 
-- 选择器只列有效代码、作废标记与 Overview 提示（10.3）不在本切片。
 - 不做定时同步、上传文件、其他数据源、多语言名称，也不自动把作废的代码迁到新代码。
 - 应用与前缀写入共用一把锁：事务级 advisory lock（`src/infra/db/dictionary-lock.ts`，类 `194737`，键含数据库与 schema）。所有者的位置修改与 Replace…（把一条记录的前缀一次移出作废地区，见 [Prefix 位置标注](prefix-locations.md)）、管理员代改、路由刷新与确认零活跃、迁移导入的新账号与对账两条路径，都在锁住 users 行之后、锁记录与前缀之前以共享模式拿它；应用在锁住自己的 users 行之后、`LOCK TABLE` 之前以排他模式拿它。于是应用先等正在进行的写入提交，之后开始的写入等应用提交，两者之间什么都溜不过去：应用提交时，凡是有在路由的前缀用到它作废或恢复的代码的记录都已递增，在这之前生成的发布要么以 `stale` 结束，要么发布之后留下待发布改动。前缀写入之间共享这把锁，本身互不等待；只是有应用在排队时，之后开始的写入排在它后面，直到它拿到锁或在 `lock_timeout` 放弃。新建城市与邮编不改变任何 feed 行，不拿它。等锁（两次应用，或应用与写入互等）超过连接的 `lock_timeout`（10 秒）照旧失败、什么都不写：应用、位置修改与 Replace… 得到脱敏的 `503`，路由刷新与确认得到 `409 sync_in_progress`，迁移导入回滚那个账号后停止。

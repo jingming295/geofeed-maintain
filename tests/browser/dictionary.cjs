@@ -114,7 +114,7 @@ const restoring = {
   "3166-2": [...large["3166-2"], { code: "HK-NKT", name: "Kwai Tsing" }],
 };
 const tagsPath =
-  "/api/v4/projects/iso-codes-team%2Fiso-codes/repository/tags?order_by=version&sort=desc";
+  "/api/v4/projects/iso-codes-team%2Fiso-codes/repository/tags?order_by=version&sort=desc&per_page=100";
 const rawPath = /^\/iso-codes-team\/iso-codes\/-\/raw\/v([0-9.]+)\/data\/iso_3166-([12])\.json$/;
 // The newest tag, and which 4.20.1 the upstream serves.
 let latest = "4.20.1";

@@ -16,6 +16,7 @@ import {
   dictionaryCurrentMessage,
   dictionaryInvalidReleaseMessage,
   dictionaryInvalidRequestMessage,
+  dictionaryNotSeededMessage,
   dictionaryStaleMessage,
   dictionaryUpdatedMessage,
   dictionaryUpstreamMessage,
@@ -34,7 +35,8 @@ type DictionaryErrorCode = DictionaryFailureCode | "invalid_request";
 
 const statuses: Record<DictionaryErrorCode, number> = {
   invalid_request: 400,
-  // Both refusals of an apply wrote nothing; only the remedy differs.
+  // None of these refusals write anything; only the remedy differs.
+  not_seeded: 409,
   up_to_date: 409,
   stale_preview: 409,
   // The release was read but is not one to trust: a bad gateway, not a client
@@ -45,6 +47,7 @@ const statuses: Record<DictionaryErrorCode, number> = {
 
 const messages: Record<DictionaryErrorCode, string> = {
   invalid_request: dictionaryInvalidRequestMessage,
+  not_seeded: dictionaryNotSeededMessage,
   up_to_date: dictionaryUpToDateMessage,
   stale_preview: dictionaryStaleMessage,
   invalid_release: dictionaryInvalidReleaseMessage,

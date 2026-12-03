@@ -21,6 +21,7 @@ import {
   dictionaryInvalidReleaseMessage,
   dictionaryIsoNameText,
   dictionaryLostMessage,
+  dictionaryNotSeededMessage,
   dictionaryStaleMessage,
   dictionaryUpstreamMessage,
   dictionaryUpToDateMessage,
@@ -170,6 +171,10 @@ test("a check becomes a preview, up to date, or a failure line", () => {
   assert.deepEqual(
     checkOutcome(refused(502, "invalid_release")),
     failed(dictionaryInvalidReleaseMessage),
+  );
+  assert.deepEqual(
+    checkOutcome(refused(409, "not_seeded")),
+    failed(dictionaryNotSeededMessage),
   );
   assert.deepEqual(
     checkOutcome(refused(401, "unauthenticated")),
@@ -436,6 +441,11 @@ test("an apply's answer decides the line, the preview and the refresh", () => {
   });
   assert.deepEqual(applyOutcome(refused(409, "up_to_date"), "4.20.1"), {
     message: dictionaryUpToDateMessage,
+    clear: true,
+    refresh: true,
+  });
+  assert.deepEqual(applyOutcome(refused(409, "not_seeded"), "4.20.1"), {
+    message: dictionaryNotSeededMessage,
     clear: true,
     refresh: true,
   });

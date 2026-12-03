@@ -64,6 +64,23 @@ async function latestSync(tx: IdentityTransaction): Promise<DictionaryState> {
 }
 
 /**
+ * Refuses check and apply while either public dictionary table is still empty
+ * (`npm run locations:seed` has not run): otherwise a sync would write an
+ * iso-codes version onto an incomplete catalog missing `XK` and lower-level
+ * subdivisions, and running `locations:seed` afterward would re-introduce
+ * retired non-ISO codes.
+ */
+async function requireSeeded(tx: IdentityTransaction): Promise<void> {
+  const row = (
+    await tx.query<{ seeded: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM countries)
+          AND EXISTS (SELECT 1 FROM subdivisions) AS seeded`,
+    )
+  ).rows[0];
+  if (!row.seeded) throw new DictionaryFailure("not_seeded");
+}
+
+/**
  * The dictionary as a diff needs it, in one statement and therefore one
  * snapshot: a check takes no lock, and two statements could straddle another
  * admin's apply. The version is the newest sync row's; every subdivision is
@@ -307,11 +324,14 @@ export class PostgresDictionary implements DictionaryStore {
   }
 
   async check(token: string): Promise<DictionaryCheck> {
-    // The capability first: nobody else ever causes a download.
+    // The capability and seeded check first: nobody else ever causes a
+    // download, and an unseeded dictionary stops before hitting upstream.
     await this.identity.authorizedRead(
       token,
       { administrative: true },
-      async () => undefined,
+      async (tx) => {
+        await requireSeeded(tx);
+      },
     );
     const releases = this.releases();
     const signal = AbortSignal.timeout(upstreamBudgetMs);
@@ -324,6 +344,11 @@ export class PostgresDictionary implements DictionaryStore {
       { administrative: true },
       async (tx) => {
         const { recorded, dictionary } = await readSnapshot(tx);
+        if (
+          dictionary.countries.length === 0 ||
+          dictionary.subdivisions.length === 0
+        )
+          throw new DictionaryFailure("not_seeded");
         // A newest tag older than the version the dictionary already follows
         // (a retracted tag, a lagging mirror) offers nothing to apply: an apply
         // of it would be refused, so the check says the dictionary is current.
@@ -353,12 +378,16 @@ export class PostgresDictionary implements DictionaryStore {
   }
 
   async apply(token: string, request: ApplyRequest): Promise<DictionarySync> {
-    // The capability, and the cheap refusal of a release older than the one the
-    // dictionary follows, before anything is downloaded.
+    // The capability, seeded-dictionary check, and the cheap refusal of a
+    // release older than the one the dictionary follows, before anything is
+    // downloaded.
     const recorded = await this.identity.authorizedRead(
       token,
       { administrative: true },
-      async (tx) => (await latestSync(tx)).version,
+      async (tx) => {
+        await requireSeeded(tx);
+        return (await latestSync(tx)).version;
+      },
     );
     if (olderThan(request.version, recorded))
       throw new DictionaryFailure("stale_preview");
@@ -391,6 +420,11 @@ export class PostgresDictionary implements DictionaryStore {
           "LOCK TABLE countries, subdivisions IN SHARE ROW EXCLUSIVE MODE",
         );
         const current = await readSnapshot(tx);
+        if (
+          current.dictionary.countries.length === 0 ||
+          current.dictionary.subdivisions.length === 0
+        )
+          throw new DictionaryFailure("not_seeded");
         if (olderThan(request.version, current.recorded))
           throw new DictionaryFailure("stale_preview");
         const diff = dictionaryDiff(release, current.dictionary);

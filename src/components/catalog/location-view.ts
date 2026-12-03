@@ -61,6 +61,29 @@ export function subdivisionOptions(
   );
 }
 
+/**
+ * Shared option list for a subdivision `SelectField` across `LocationFields`
+ * and `RetiredSubdivisionForm`: while a country's subdivisions are loading or
+ * failed to load (`pending`), preserve any already-stored code as a single
+ * placeholder option instead of showing "No subdivision".
+ */
+export function subdivisionFieldOptions(
+  subdivisions: readonly DictionaryEntry[],
+  selected: string,
+  pending: boolean,
+  retiredMark = false,
+): SelectOption[] {
+  if (pending)
+    return selected
+      ? [
+          retiredMark
+            ? { value: selected, label: selected, mark: retiredWord }
+            : { value: selected, label: selected },
+        ]
+      : [];
+  return subdivisionOptions(subdivisions, selected);
+}
+
 /** A retired subdivision a record's prefixes use, as Replace… offers it. */
 export type RetiredSubdivisionInUse = { countryCode: string; code: string };
 

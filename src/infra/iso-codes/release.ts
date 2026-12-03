@@ -34,10 +34,12 @@ export const isoCodesByteCaps = {
 } as const;
 
 // The official repository. The tag list asks for version order, newest first,
-// although the newest release is decided by number in the domain either way.
-// GitLab's Releases stop in 2018, so tags are the source of truth.
+// with 100 entries per page so pre-release or non-release tags cannot crowd out
+// the latest release from GitLab's default 20-item page, although the newest
+// release is decided by number in the domain either way. GitLab's Releases stop
+// in 2018, so tags are the source of truth.
 const project = "iso-codes-team/iso-codes";
-const tagsPath = `/api/v4/projects/${encodeURIComponent(project)}/repository/tags?order_by=version&sort=desc`;
+const tagsPath = `/api/v4/projects/${encodeURIComponent(project)}/repository/tags?order_by=version&sort=desc&per_page=100`;
 const filePath = (version: string, file: string) =>
   `/${project}/-/raw/v${version}/data/${file}`;
 

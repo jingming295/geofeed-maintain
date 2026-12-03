@@ -1,11 +1,11 @@
 # 用户自建城市与邮编，以及公开国家/行政区字典
 
-本切片交付 `/manage/locations` 页面、`/api/manage/cities`、`/api/manage/zipcodes`，以及公开只读字典 `/api/locations/countries`、`/api/locations/subdivisions`，锁定 FR14：用户自建的城市与邮编只属于创建者，所有者面永不把它们列进其他账号的选项中；能触及它们的主体只有两个——**所有者本人**，以及**在管理员面按审计代改的平台管理员**（见 [管理员用户目录与代改标注](admin-resources.md)）；国家与行政区是共享只读参考数据。旧 `/dashboard`、`/api/location/*` 与 SQLite 完全未改动。
+本切片交付 `/manage/locations` 页面、`/api/manage/cities`、`/api/manage/zipcodes`，以及公开只读字典 `/api/locations/countries`、`/api/locations/subdivisions`，锁定 FR14：用户自建的城市与邮编只属于创建者，所有者面永不把它们列进其他账号的选项中；能触及它们的主体只有两个——**所有者本人**，以及**在管理员面按审计代改的平台管理员**（见 [管理员用户目录与代改标注](admin-resources.md)）；国家与行政区是共享只读参考数据。
 
 ## 前置条件
 
 - 按 [PostgreSQL 基础层](postgresql-foundation.md) 迁移数据库；`countries`、`subdivisions`、`cities`、`zipcodes` 的既有约束（owner 复合唯一键与外键、`subdivision_key`/`city_key` 生成列）沿用既有 schema。迁移 `0024` 加了两个去重唯一索引 `cities_name_unique`、`zipcodes_code_unique`（见下方「不重复」）；之后 `npm run pg:generate` 应无变化。
-- **公开字典需要先播种，再同步一次**：`npm run locations:seed` 读取仓库内 `seed/locations.json`（250 个国家、3535 个行政区，geonames 快照），以 `ON CONFLICT DO NOTHING` 幂等写入，重复执行为 0 行。未播种时国家/行政区接口返回空列表，添加城市或邮编会因国家不存在返回 400。播种之后由平台管理员在 `/admin/dictionary` 把字典同步到 ISO 3166 的最新正式版（见 [字典跟随 ISO 3166](admin-dictionary.md)）：快照缺 SG、TW、IL、MC、PS、MG 等国家的全部地区代码，同步会补上 ISO 的顶级代码并把 25 个国家名改成 ISO 的写法；快照里还有 80 个地区代码 ISO 任何一层都不列出（如 `HK-NKT`），同步把它们标为作废。
+- **公开字典需要先播种，再同步一次**：`npm run locations:seed` 读取仓库内 `seed/locations.json`（250 个国家、3535 个行政区，geonames 快照），以 `ON CONFLICT DO NOTHING` 幂等写入，在未同步过的库上重复执行为 0 行；一旦 `location_dictionary_syncs` 已有同步记录，`locations:seed` 会拒绝再次运行，防止把快照里的非 ISO 代码按有效态插回。未播种时国家/行政区接口返回空列表，添加城市或邮编会因国家不存在返回 400。播种之后由平台管理员在 `/admin/dictionary` 把字典同步到 ISO 3166 的最新正式版（见 [字典跟随 ISO 3166](admin-dictionary.md)）：快照缺 SG、TW、IL、MC、PS、MG 等国家的全部地区代码，同步会补上 ISO 的顶级代码并把 25 个国家名改成 ISO 的写法；快照里还有 80 个地区代码 ISO 任何一层都不列出（如 `HK-NKT`），同步把它们标为作废。
 - 运行时需要 `PG_DATABASE_URL` 与 `IDENTITY_ORIGIN`，与[用户自有 ASN 管理](user-asns.md)相同；种子命令与其他 PG 命令一样不加载根目录 `.env*`，只读显式环境变量。
 - 管理接口必须携带 `full` 会话 Cookie `geofeed_pg_session`。`email_pending`、`password_verified`、已撤销、`auth_version` 变更、停用或软删账号都无法读写；公开字典始终无需会话。
 
@@ -14,7 +14,7 @@
 - **国家代码**：去首尾空白后必须是**两个 ASCII 字母**（先校验原始字符再转大写，`ß`、`ﬁ` 这类会展开成两个字母的 Unicode 字符被拒绝），且存在于 `countries`。`us`、`Us` 都写成 `US`；`USA`、`U`、`12`、空串返回 400。
 - **行政区代码**：去空白、非空、**按原样存储**，大小写敏感。seed 使用 geonames admin1 代码（美国的 `CA`、`NY`，安道尔的 `07`），因此不强加 ISO-3166-2 连字符形式；`ca` 与 `CA` 是两个不同的代码，前者不存在即 400。同步新增的地区同样只存 `XX-` 之后的部分（`SG-01` 存为国家 `SG`、代码 `01`）；同步从不改代码、不删行，也不给已有地区改名。
 - **作废的代码**：ISO 3166 任何一层都不再列出的国家与地区，同步只把字典行标为作废（`retired_at`），之后的正式版重新列出时恢复（见 [字典跟随 ISO 3166](admin-dictionary.md)）。已经用了它的前缀、城市、邮编保持原样，同步不改任何人选好的位置，也不用新代码替换它。生成 feed 时作废的地区写空、国家与城市名邮编照常，作废的国家或地区位置四列全空，城市名与邮编也不打印（见 [字典跟随 ISO 3166](admin-dictionary.md)）；用到它的记录随同步出现待发布改动，由所有者自己发布。
-- **作废代码只能留，不能新选**（epic 10 故事 3）：两个公开字典仍列出作废的条目并带 `retired: true`，以便已存的代码还能叫出名字；城市、邮编与前缀的读取带 `subdivisionRetired`，页面在代码出现的地方标 "retired"。写入时服务端（`resolveLocation`）只在作废代码就是这一行已存的值时接受它：前缀可以保留它（例如只换城市），新建的城市与邮编没有已存的值，所以不能用作废的国家或地区，也不能用作废的地区——即使所选城市是作废之前建的。拒绝是 `400 invalid_request`，文案是自己的一句 "That country or region or subdivision is retired: ISO 3166 no longer lists it. Reload and choose a current one."，不写任何行。未知代码仍是层级那句 400。字典行读取不加锁：与一次正在作废该代码的应用同一瞬间提交的写入可能照常通过，那条位置之后与其他用了作废代码的位置一样被标出与计数。
+- **作废代码只能留，不能新选**（epic 10 故事 3）：两个公开字典仍列出作废的条目并带 `retired: true`，以便已存的代码还能叫出名字；城市、邮编与前缀的读取带 `subdivisionRetired`，页面在代码出现的地方标 "retired"。写入时服务端（`resolveLocation`）只在作废代码就是这一行已存的值时接受它：前缀可以保留它（例如只换城市），新建的城市与邮编没有已存的值，所以不能用作废的国家或地区，也不能用作废的地区——即使所选城市是作废之前建的。拒绝是 `400 invalid_request`，文案是自己的一句 "That country or region or subdivision is retired: ISO 3166 no longer lists it. Reload and choose a current one."，不写任何行。未知代码仍是层级那句 400。新建城市与邮编不改变任何 feed 行，因此不拿字典锁；所有改变前缀位置的写入（所有者标注、Replace…、管理员代改等）都在写事务内持有共享字典锁（`src/infra/db/dictionary-lock.ts`），与字典应用排他锁串行。
 - **城市名与邮编**：先规范化，再查非空与最长 120 字符（2026-11-22）。规范化（`normalizeLocationText`）先去掉不可见字符（2026-11-25：Unicode `Default_Ignorable_Code_Point`，如零宽空格 U+200B、软连字符 U+00AD、U+2060、BOM U+FEFF、双向控制符、变体选择符；连接符 ZWJ/ZWNJ（U+200D/U+200C）在可见字符之间是拼写的一部分，留在名字里，在首尾或紧挨空白时去掉），再做 Unicode NFC（不做 NFKC，全角字符照输入存）、把每一段空白（Unicode 空白，含全角空格、不换行空格、制表符）折成一个 ASCII 空格、去掉首尾空白；只有空白或不可见字符（连接符也算）的值规范化后为空，返回 400，长度按规范化后的文本算。存的就是规范化后的写法，所以零宽空格、分解形式的重音（NFD）或多出来的内部空格不会变成第二条看起来一样的条目，feed 也不会打印奇怪的空格。所有新建城市或邮编的写入都走它：应用的添加和旧库导入（`parseCityInput`/`parseZipcodeInput`）。大小写不动，大小写交给唯一索引忽略。没有迁移，也没有 CHECK 约束（Node 与 PostgreSQL 的 Unicode 版本可能不同）；写这条时线上 1 个城市、0 个邮编，规范化都不会改变它们。数据库列本身不设长度上限，长度守卫只是为了挡住异常输入。
 - **层级**：行政区必须属于所选国家；邮编引用的城市必须是本人城市，且该城市存储的国家/行政区与提交值完全一致。不匹配返回 400，且不写入任何行。
 - 邮编只需要国家；行政区与城市都是可选的。可选组合为「国家」「国家 + 行政区」「国家 + 行政区 + 城市」——提供城市时其国家/行政区必须与提交值完全一致，所以「国家 + 城市」省略行政区只在城市本身没有行政区时成立（这也是页面按已选行政区过滤城市列表的原因）。
@@ -116,7 +116,7 @@
 - 两个表单的国家或地区与行政区选择器只列有效代码（故事 3）：新条目没有已存的值，作废的一个都不出现。过期标签页里选到刚被作废的代码时，提交得到作废那句文案（浮在表格上方，390px 下不超过两行），不写入。
 - 两个表格分别列出本人城市与邮编；作废的代码原地标出：Subdivision 列写 `NKT retired`，Country or region 列在作废的名字后同样标 "retired"（`ink-secondary` 12px，见 `DESIGN.md`「Components · Retired mark」）。状态文案区分 400 层级/输入错误、作废代码、409 已在列表里（"That city is already in your list as “Hong Kong”. Nothing changed." / "That zipcode is already in your list as “ab1 2cd”. Nothing changed."，按 `code` 选句，`existing` 只是填进句子的数据；没有它、或它不是不超过 120 字符的非空字符串（例如更早的服务端）时是原来那句 "That city is already in your list. Nothing changed." / "That zipcode is already in your list. Nothing changed."；与其他拒绝一样浮在表格上方的间隙里，列表不变）、404、401/403 登录失效与 503 不可用。
 - 每行有可用键盘到达的 Delete，确认弹窗说明不可恢复。页面服务端读取时已带上每个条目的 prefix 引用数（`locations.usage`，只是提示，删除时仍在锁内重新统计），所以仍被使用的条目一打开弹窗就说明原因，删除按钮变灰，不发请求。成功后该行从列表和选择框消失，标题计数更新，无需刷新；失败时该行保留，弹窗显示服务端文案（如引用数量）。
-- `/manage/asns` 页面新增「Your cities and zipcodes」链接。
+- 左侧导航的「Locations」提供前往 `/manage/locations` 的入口。
 
 ## 验证
 
@@ -134,5 +134,5 @@ PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_loc
 
 ## 兼容边界
 
-- 旧 `/dashboard`、`/api/location/*` 与 SQLite 的全局城市/邮编完全未改动，不读取 PostgreSQL 的 `cities`/`zipcodes`；本切片不引入无主的全局城市。
-- Prefix 的位置标注（Story 2.2）、发布（Epic 3）与管理员的字典代改（Story 2.3）不在本切片内；本切片只保证这些城市与邮编在本人选项中可见、在他人选项中不可见。
+- 个人城市与邮编字典始终隔离在各自账号下，不引入无主的全局城市或跨账号共享条目。
+- Prefix 位置标注、Feed 发布与管理员代改分别见 [Prefix 位置标注](prefix-locations.md)、[点击生成与 60 秒期限](feed-generation.md) 与 [管理员用户目录与代改标注](admin-resources.md)。

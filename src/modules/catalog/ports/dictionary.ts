@@ -108,8 +108,8 @@ export interface DictionaryStore {
    * Downloads and validates the newest official release and previews what a
    * sync would write, with the usage of every code it would retire, the
    * records the apply would bump and whether it needs a confirmation. The
-   * admin capability is checked before the download, no network call happens
-   * inside a transaction, and nothing is ever written.
+   * admin capability and seeded dictionary check happen before the download, no
+   * network call happens inside a transaction, and nothing is ever written.
    */
   check(token: string): Promise<DictionaryCheck>;
 
@@ -121,10 +121,10 @@ export interface DictionaryStore {
    * the retired and restored marks, a revision bump of every live record that
    * prints a retired or restored code, one sync row (with the codes and the
    * bumped records) and one `location_dictionary_sync` audit row, in one
-   * transaction. A release older than the one the dictionary follows, a
-   * different diff or different counts throw `stale_preview`; an empty diff
-   * throws `up_to_date`; a missing confirmation throws `invalid_request`; all
-   * of them write nothing.
+   * transaction. An unseeded dictionary throws `not_seeded`; a release older
+   * than the one the dictionary follows, a different diff or different counts
+   * throw `stale_preview`; an empty diff throws `up_to_date`; a missing
+   * confirmation throws `invalid_request`; all of them write nothing.
    */
   apply(token: string, request: ApplyRequest): Promise<DictionarySync>;
 }

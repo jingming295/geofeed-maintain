@@ -93,16 +93,16 @@
 
 ## 页面
 
-`/manage/asns/[asnId]` 的 Prefix 表格新增「Location」列与「Edit location」/「Remove」按钮：
+`/manage/asns/[asnId]` 的 Prefix 表格新增「Location」列与「Edit」/「Clear」按钮：
 
 - 位置以 `国家 · 行政区 · 城市 · 邮编` 单行展示，未标注时显示 `No location`。作废的代码原地标 "retired"（`Hong Kong · NKT retired · Kowloon`，`ink-secondary` 12px；作废的国家或地区在名字后同样标），不在路由的前缀也标（见 `DESIGN.md`「Components · Retired mark」）。
-- 「Edit location」展开该行的行内表单：国家 → 行政区（随国家加载）→ 本人城市 → 本人邮编。改变上层会清空下层；城市与邮编选项已按所选国家/行政区/城市过滤，因此界面不可能提交不匹配的组合。选择「No country or region」即清空。
+- 「Edit」展开该行的行内表单：国家 → 行政区（随国家加载）→ 本人城市 → 本人邮编。改变上层会清空下层；城市与邮编选项已按所选国家/行政区/城市过滤，因此界面不可能提交不匹配的组合。选择「No country or region」即清空。
 - 国家或地区与行政区选择器只列有效代码；这条前缀已存的作废值留在列表里并保持选中，选项文字带标记（`Kwai Tsing District (NKT) · retired`），所以表单显示的就是存着的值，保存它（例如只换城市）照常成功。一旦选了别的值，作废的那个就离开列表、不能再选回来。再选一次已选中的国家或地区、行政区或城市（点击或回车）只收起列表，下层不清空，所以存着的作废地区不会被顺手清掉。保存被拒时页面按正文的 `reason: "retired_code"` 在状态行显示作废那句文案，不比对文案本身；其余 400 显示层级那句。
 - 记录页的前缀列表顶上、带标记的行之上一行写 "9 prefixes use a retired code"（单数 "1 prefix uses a retired code"，`ink-secondary` 12px），Overview 该记录的地址条下写同样一句：数的是仍在路由、带国家、国家或地区或地区已作废的前缀，改选或清空后减一，到 0 消失。这个数不进记录页的句子（所有者 2026-11-19 的决定）：句子只说 "N have no location." 与待发布那一句，所以开着侧栏的 1024px（lg）及更宽时 106px 的刊头保持两行。更窄的 md 宽度开着侧栏时，长句子仍可能要第三行，与这次改动之前一样。两处文案都在 `src/components/app/record-hints.ts`。
-- 「Remove」直接提交 `{}` 清空位置。
-- 列表顶上那一行作废计数后面是 Replace…（只在已读到的行用到作废地区时出现，不在路由的行也算；作废的国家或地区不在其列，那些前缀照旧逐条编辑）。计数只数在路由的前缀，所以计数为 0 或没读到、而列表里还有带标记的行时，按钮单独占这一行。它在这一行下面打开一张白卡：记录用到的每个作废地区一行，标签照列表的写法（`Hong Kong · NKT retired`），选择器列出 "No subdivision" 与同一国家或地区的有效地区，打开时停在那个作废代码上，选了别的才能 Save；只有一个作废地区时 Cancel 在 Save 旁边。Save 调用上面的 `POST …/retired-subdivision`，结果在列表上方的状态行（`ink-secondary`）：如 "Moved 9 prefixes to Kwai Tsing (KI)."、"Removed the subdivision from 9 prefixes."、有留下的跟一句 "2 keep the code: their city or zipcode is in it."、一个都没动时 "No prefix moved: each one's city or zipcode is in that subdivision."；随后白卡收起、页面刷新、列表从第一页重读，计数变小或消失。`409` 说 "That subdivision is no longer retired. Reload to see the list."，其余 `400` 与 `503` 说 "Couldn't move the prefixes. Nothing changed."，应答丢失时说 "Couldn't tell whether the prefixes moved. Reload to check."；地区读不到时选择器与 Save 变灰，说 "Couldn't load the subdivisions of this country or region. Close and reopen Replace… to try again."；移动之后列表没能重读时结果句后面跟 "The list could not be reloaded; reload the page to see it."（完整文案见 `DESIGN.md`「Components · Retired mark」）。成功之后焦点回到 Replace…（带标记的行还在时），否则落在结果句上；搜索或清空让屏幕上没有带标记的行时白卡收起，不会自己再打开。分组只能来自页面已读到的行：用到作废地区的前缀全在后面的页上时，要先 Load more 才会出现 Replace…；移动本身总是这条记录在这个代码上的全部前缀。
+- 「Clear」直接提交 `{}` 清空位置。
+- 列表顶上那一行作废计数后面是 Replace…（只在已读到的行用到作废地区时出现，不在路由的行也算；作废的国家或地区不在其列，那些前缀照旧逐条编辑）。计数只数在路由的前缀，所以计数为 0 或没读到、而列表里还有带标记的行时，按钮单独占这一行。它在这一行下面打开一张白卡：记录用到的每个作废地区一行，标签照列表的写法（`Hong Kong · NKT retired`），选择器列出 "No subdivision" 与同一国家或地区的有效地区，打开时停在那个作废代码上，选了别的才能 Save；只有一个作废地区时 Cancel 在 Save 旁边。Save 调用上面的 `POST …/retired-subdivision`，结果在列表上方的状态行（`ink-secondary`）：如 "Moved 9 prefixes to Kwai Tsing (KI)."、"Removed the subdivision from 9 prefixes."、有留下的跟一句 "2 keep the code: their city or zipcode is in it."、一个都没动时 "No prefix moved: each one's city or zipcode is in that subdivision."；随后白卡收起、页面刷新、列表从第一页重读，计数变小或消失。`409` 说 "That subdivision is no longer retired. Reload to see the list."，其余 `400` 与 `503` 说 "Couldn't move the prefixes. Nothing changed."，应答丢失时说 "Couldn't tell whether the prefixes moved. Reload to check."；地区读不到时选择器与 Save 变灰，说 "Couldn't load the subdivisions of this country or region. Close and reopen Replace… to try again."；移动之后列表没能重读时结果句后面跟 "The list could not be reloaded; reload the page to see it."（完整文案见 `DESIGN.md`「Components · Retired mark」）。成功之后焦点回到 Replace…（带标记的行还在时），否则落在结果句上；失败时焦点回到触发该次提交的 Save 按钮；Cancel 或单行位置编辑清理该状态文案；提交期间禁用搜索框；搜索或清空让屏幕上没有带标记的行时白卡收起，不会自己再打开。分组只能来自页面已读到的行：用到作废地区的前缀全在后面的页上时，要先 Load more 才会出现 Replace…；移动本身总是这条记录在这个代码上的全部前缀。
 - 级联字段由 `src/components/catalog/location-fields.tsx` 提供，`/manage/locations` 页面使用同一个组件，两处选项与重置行为完全一致。
-- 字典加载失败时编辑按钮禁用并提示重新加载；Prefix 列表本身仍可用。
+- 行政区列表加载中或加载失败时，行政区选择器禁用并保留已存代码（不误显示为「No subdivision」），失败提示以次要文字显示在下方；字典加载失败时编辑按钮禁用并提示重新加载，Prefix 列表本身仍可用。
 
 ## 验证
 
@@ -118,5 +118,5 @@ Replace…（A13）：`tests/postgres/prefix-locations.test.ts` 逐行走完计�
 
 ## 兼容边界
 
-- 旧 `/dashboard`、`/api/location/updateprefixlocation` 与 SQLite 完全未改动，不读取 PostgreSQL 的 `prefixes`。
-- 本切片不提供路由状态同步、零活跃确认（Epic 4）、发布（Epic 3）、管理员跨用户代改（Story 2.3），也不提供城市/邮编的编辑与删除。
+- 前缀的路由状态同步与零活跃确认见 [刷新一条 ASN 记录的 Prefix](prefix-sync.md)，Feed 发布与历史版本见 [点击生成与 60 秒期限](feed-generation.md)，平台管理员跨账号检视与代改见 [管理员用户目录与代改标注](admin-resources.md)。
+- 本界面不直接在行内编辑或删除城市与邮编，城市与邮编管理仍在 [用户自建城市与邮编](user-locations.md)。

@@ -382,6 +382,8 @@ export const dictionaryUpstreamMessage =
   "Couldn't reach iso-codes. Nothing changed.";
 export const dictionaryInvalidReleaseMessage =
   "The iso-codes release didn't pass validation. Nothing changed.";
+export const dictionaryNotSeededMessage =
+  "The dictionary has not been seeded yet. Run npm run locations:seed before syncing. Nothing changed.";
 export const dictionaryUpToDateMessage = "Already up to date. Nothing changed.";
 export const dictionaryStaleMessage =
   "The dictionary changed since you checked. Check again.";

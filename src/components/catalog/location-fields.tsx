@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { noteText } from "@/components/app/page-header";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select-field";
 import { call, type ApiCall, type ApiResult } from "@/lib/client/api";
@@ -8,7 +9,7 @@ import {
   countryOptions,
   locationParts,
   retiredWord,
-  subdivisionOptions,
+  subdivisionFieldOptions,
   type LocationPart,
 } from "@/components/catalog/location-view";
 
@@ -149,6 +150,8 @@ export function LocationFields({
   withZipcode?: boolean;
 }) {
   const subdivisions = useSubdivisions(value.countryCode);
+  const subdivisionsPending =
+    Boolean(value.countryCode) && (subdivisions.loading || subdivisions.failed);
   const cityOptions = (cities ?? []).filter(
     (city) =>
       city.countryCode === value.countryCode &&
@@ -190,18 +193,19 @@ export function LocationFields({
         <SelectField
           id={`${id}-subdivision`}
           value={value.subdivisionCode}
-          disabled={disabled || !value.countryCode}
+          disabled={disabled || !value.countryCode || subdivisionsPending}
           placeholder="No subdivision"
-          options={subdivisionOptions(
+          options={subdivisionFieldOptions(
             subdivisions.subdivisions,
             value.subdivisionCode,
+            subdivisionsPending,
           )}
           onChange={(subdivisionCode) =>
             onChange({ ...value, subdivisionCode, cityId: "", zipcodeId: "" })
           }
         />
         {subdivisions.failed ? (
-          <p className="text-[12.5px] text-destructive">
+          <p className={noteText}>
             Could not load subdivisions for this country or region. Try again.
           </p>
         ) : null}

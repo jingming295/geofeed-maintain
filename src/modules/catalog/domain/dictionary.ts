@@ -18,14 +18,20 @@ import { CatalogFailure } from "./user-asn";
  * connection error or an answer other than 200. `invalid_release` is a release
  * that was read but did not pass validation: bad JSON, an oversized file, a
  * malformed or duplicate code, an unknown country or parent, a bad name, a
- * count out of bounds, or a tag list without a release tag. The two refusals of
- * an apply: `up_to_date` when the diff is empty, and `stale_preview` when the
- * dictionary changed since the check (or the check named a release older than
- * the one the dictionary already follows, or the page's counts are not the
- * diff's).
+ * count out of bounds, or a tag list without a release tag. `not_seeded`
+ * refuses syncing into an unseeded empty dictionary so `XK` and lower-level
+ * seed codes cannot be omitted and later re-inserted as active by
+ * `locations:seed`. The two refusals of an apply: `up_to_date` when the diff
+ * is empty, and `stale_preview` when the dictionary changed since the check (or
+ * the check named a release older than the one the dictionary already follows,
+ * or the page's counts are not the diff's).
  */
 export type DictionaryFailureCode =
-  "upstream_unavailable" | "invalid_release" | "up_to_date" | "stale_preview";
+  | "upstream_unavailable"
+  | "invalid_release"
+  | "not_seeded"
+  | "up_to_date"
+  | "stale_preview";
 
 export class DictionaryFailure extends Error {
   constructor(readonly code: DictionaryFailureCode) {

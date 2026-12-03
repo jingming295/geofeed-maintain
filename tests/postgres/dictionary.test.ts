@@ -20,7 +20,10 @@ import {
 } from "../../src/infra/db/feed-jobs";
 import { PostgresFeedSource } from "../../src/infra/db/feed-source";
 import { PostgresIdentityStore } from "../../src/infra/db/identity-store";
-import { seedLocations } from "../../src/infra/db/location-seed";
+import {
+  DictionaryAlreadySyncedError,
+  seedLocations,
+} from "../../src/infra/db/location-seed";
 import { PostgresLocations } from "../../src/infra/db/locations";
 import { quoteSchema } from "../../src/infra/db/migrate";
 import { PostgresOverview } from "../../src/infra/db/overview";
@@ -70,6 +73,7 @@ import {
   dictionaryCurrentMessage,
   dictionaryInvalidReleaseMessage,
   dictionaryInvalidRequestMessage,
+  dictionaryNotSeededMessage,
   dictionaryStaleMessage,
   dictionaryUpdatedMessage,
   dictionaryUpstreamMessage,
@@ -302,7 +306,7 @@ const byCountry = (codes: readonly string[]): Record<string, number> => {
 // ---------------------------------------------------------------------------
 
 const tagsPath =
-  "/api/v4/projects/iso-codes-team%2Fiso-codes/repository/tags?order_by=version&sort=desc";
+  "/api/v4/projects/iso-codes-team%2Fiso-codes/repository/tags?order_by=version&sort=desc&per_page=100";
 const rawPath = (version: string, part: 1 | 2) =>
   `/iso-codes-team/iso-codes/-/raw/v${version}/data/iso_3166-${part}.json`;
 
@@ -1314,6 +1318,20 @@ test("iso-codes release adapter", { timeout: 60_000 }, async (t) => {
             (request) => request.accept === "application/json",
           ),
         );
+      },
+    );
+
+    await t.test(
+      "tags request asks for per_page=100 so non-release tags do not crowd out releases",
+      async () => {
+        upstream.requests.length = 0;
+        const candidates = [
+          ...Array.from({ length: 25 }, (_, i) => `v4.21.0-rc${25 - i}`),
+          "v4.20.1",
+        ];
+        upstream.set(serve(candidates, { "4.20.1": files }));
+        assert.equal(await client().latest(budget()), "4.20.1");
+        assert.deepEqual(upstream.paths(), [tagsPath]);
       },
     );
 
@@ -3551,6 +3569,107 @@ test(
     } finally {
       await other.query("ROLLBACK").catch(() => undefined);
       other.release();
+      await upstream.close();
+      await pool?.end();
+      await admin.query("ROLLBACK");
+      if (name) await admin.query(`DROP SCHEMA ${quoteSchema(name)} CASCADE`);
+      admin.release();
+      await root.end();
+    }
+  },
+);
+
+test(
+  "syncing an unseeded dictionary and re-seeding after sync are both refused",
+  { timeout: 60_000 },
+  async () => {
+    const root = createPostgresPool(config);
+    const admin = await root.connect();
+    const upstream = await startUpstream();
+    let pool: Pool | undefined;
+    let name: string | undefined;
+    try {
+      name = await testSchema(admin, "dictionary_unseeded");
+      pool = createPostgresPool(
+        readPostgresConfig(process.env, "test", { searchPath: name }),
+      );
+      pool.on("error", () => {});
+      pool.on("connect", (client) => client.on("error", () => {}));
+
+      const store = new PostgresIdentityStore(pool);
+      const source = new IsoCodesReleaseSource({
+        url: upstream.url,
+        timeoutMs: 1_000,
+        maxRetry: 2,
+      });
+      const dictionary = new PostgresDictionary(store, () => source);
+      const api = dictionaryHandlers(() => ({ dictionary, origin }));
+      upstream.set(serve(["v4.20.1"], { "4.20.1": seedRelease() }));
+
+      const operator = await account(admin, store, "platform_admin");
+      const member = await account(admin, store, "user");
+
+      // Authority still precedes the seeded-dictionary check.
+      const before = await written(admin);
+      const nonAdminCheck = await reply(
+        api.check(apiRequest("check", member.token, {})),
+      );
+      assert.equal(nonAdminCheck.status, 403);
+      assert.equal(upstream.requests.length, 0);
+
+      // An unseeded database refuses both check and apply with 409 not_seeded
+      // before hitting upstream, writing nothing.
+      for (const [path, body] of [
+        ["check", {}],
+        ["apply", madeUp()],
+      ] as const) {
+        const answer = await reply(
+          api[path](apiRequest(path, operator.token, body)),
+        );
+        assert.equal(answer.status, 409, path);
+        assert.deepEqual(answer.body, {
+          code: "not_seeded",
+          message: dictionaryNotSeededMessage,
+        });
+      }
+      assert.equal(upstream.requests.length, 0);
+      assert.deepEqual(await written(admin), before);
+
+      // Partial seed (countries only, no subdivisions) is still rejected before download.
+      await admin.query("INSERT INTO countries (code, name) VALUES ('HK', 'Hong Kong')");
+      const partial = await reply(
+        api.check(apiRequest("check", operator.token, {})),
+      );
+      assert.equal(partial.status, 409);
+      assert.equal(partial.body.code, "not_seeded");
+      assert.equal(upstream.requests.length, 0);
+      await admin.query("DELETE FROM countries");
+
+      // Once seeded and synced to 4.20.1 (retiring the 80 non-ISO seed codes),
+      // running seedLocations again is refused and cannot re-insert retired codes.
+      await seedLocations(admin);
+      upstream.set(serve(["v4.20.1"], { "4.20.1": isoRelease() }));
+      const preview = checkData(
+        await reply(api.check(apiRequest("check", operator.token, {}))),
+      );
+      assert.equal(preview.subdivisions.retired.length, nonIsoSeed.length);
+      const applied = await reply(
+        api.apply(apiRequest("apply", operator.token, applyBody(preview))),
+      );
+      assert.equal(applied.status, 200);
+      const beforeReseed = await written(admin);
+      const retiredBefore = await retiredCodes(admin);
+      assert.ok(retiredBefore.includes("HK-NKT"));
+
+      await assert.rejects(
+        seedLocations(admin),
+        (error: unknown) =>
+          error instanceof DictionaryAlreadySyncedError &&
+          error.version === "4.20.1",
+      );
+      assert.deepEqual(await written(admin), beforeReseed);
+      assert.deepEqual(await retiredCodes(admin), retiredBefore);
+    } finally {
       await upstream.close();
       await pool?.end();
       await admin.query("ROLLBACK");

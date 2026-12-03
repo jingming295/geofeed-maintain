@@ -76,8 +76,7 @@ import {
 } from "@/components/catalog/location-fields";
 import {
   retiredSubdivisionsInUse,
-  retiredWord,
-  subdivisionOptions,
+  subdivisionFieldOptions,
   type RetiredSubdivisionInUse,
 } from "@/components/catalog/location-view";
 
@@ -266,6 +265,7 @@ function RetiredSubdivisionForm({
   countries,
   busy,
   disabled,
+  saveButtonRef,
   onSave,
   children,
 }: {
@@ -275,6 +275,8 @@ function RetiredSubdivisionForm({
   busy: boolean;
   /** A write on the page is running, this one's included. */
   disabled: boolean;
+  /** Handle to restore keyboard focus onto this form's Save on failure. */
+  saveButtonRef?: (el: HTMLButtonElement | null) => void;
   /** `to` is the new code, `null` for none; `target` names it for the result. */
   onSave: (to: string | null, target: string | null) => void;
   /** Beside Save: the panel's Cancel, when this is its only form. */
@@ -286,10 +288,12 @@ function RetiredSubdivisionForm({
   const { subdivisions, loading, failed } = useSubdivisions(entry.countryCode);
   const [value, setValue] = useState(entry.code);
   // Until the list arrives, the field still names the retired code.
-  const options =
-    loading || failed
-      ? [{ value: entry.code, label: entry.code, mark: retiredWord }]
-      : subdivisionOptions(subdivisions, value);
+  const options = subdivisionFieldOptions(
+    subdivisions,
+    value,
+    loading || failed,
+    true,
+  );
   const ready = !loading && !failed;
   const unchanged = value === entry.code;
   return (
@@ -333,7 +337,11 @@ function RetiredSubdivisionForm({
             disabled={disabled || !ready}
           />
         </div>
-        <Button type="submit" disabled={disabled || !ready || unchanged}>
+        <Button
+          ref={saveButtonRef}
+          type="submit"
+          disabled={disabled || !ready || unchanged}
+        >
           {busy ? <Spinner /> : null}
           {busy ? "Saving…" : "Save"}
         </Button>
@@ -362,6 +370,7 @@ export function PrefixManager({
   const retiredLine = retiredHint(retired);
   const savingLocation = useRef(false);
   const refreshing = useRef(false);
+  const candidateWorking = useRef(false);
   const [prefixes, setPrefixes] = useState<PrefixView[] | null>(null);
   const [nextAfter, setNextAfter] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -411,14 +420,27 @@ export function PrefixManager({
   const [replaceMessage, setReplaceMessage] = useState("");
   const replaceToggle = useRef<HTMLButtonElement | null>(null);
   const replaceStatus = useRef<HTMLParagraphElement | null>(null);
-  // Set by a successful move; the next render without it running places focus.
-  const refocusAfterMove = useRef(false);
+  const replaceSaveButtons = useRef<Map<string, HTMLButtonElement>>(new Map());
+  // Set by a move; the next render without it running places focus on Save
+  // (on failure, while still mounted) or back on Replace… / the result line.
+  const refocusAfterMove = useRef<
+    { kind: "after_success" } | { kind: "retry"; key: string } | null
+  >(null);
   const replacePanelId = useId();
-  // A move closes the panel that held Save: focus goes back to Replace… while
-  // the rows still use a retired subdivision, else to the result line.
+  // A move completes and re-enables controls (or closes the panel on success):
+  // focus returns to Save on retry, Replace… while marked rows remain, or
+  // the result line when the toggle is gone.
   useEffect(() => {
     if (replaceBusy !== null || !refocusAfterMove.current) return;
-    refocusAfterMove.current = false;
+    const target = refocusAfterMove.current;
+    refocusAfterMove.current = null;
+    if (target.kind === "retry") {
+      const button = replaceSaveButtons.current.get(target.key);
+      if (button && !button.disabled) {
+        button.focus();
+        return;
+      }
+    }
     (replaceToggle.current ?? replaceStatus.current)?.focus();
   }, [replaceBusy]);
 
@@ -741,7 +763,9 @@ export function PrefixManager({
   async function loadMore() {
     if (
       loadingMore ||
+      refreshing.current ||
       syncing ||
+      candidateWorking.current ||
       candidateBusy ||
       savingLocation.current ||
       !nextAfter
@@ -799,6 +823,7 @@ export function PrefixManager({
       refreshing.current ||
       syncing ||
       loadingMore ||
+      candidateWorking.current ||
       candidateBusy ||
       savingLocation.current
     )
@@ -892,8 +917,18 @@ export function PrefixManager({
   // applying it, so the banner says which and asks for a fresh refresh.
   async function confirmCandidate() {
     // A "Load more" in flight would append pre-confirm rows after the page is
-    // reset to page one, so the two flows never overlap.
-    if (!candidate || candidateBusy || syncing || loadingMore) return;
+    // reset to page one, and a concurrent location write shares this record.
+    if (
+      !candidate ||
+      candidateWorking.current ||
+      candidateBusy ||
+      refreshing.current ||
+      syncing ||
+      loadingMore ||
+      savingLocation.current
+    )
+      return;
+    candidateWorking.current = true;
     setCandidateBusy(true);
     setCandidateMessage("Deactivating the listed prefixes…");
     try {
@@ -968,12 +1003,23 @@ export function PrefixManager({
     } catch {
       setCandidateMessage(genericMessage);
     } finally {
+      candidateWorking.current = false;
       setCandidateBusy(false);
     }
   }
 
   async function cancelCandidate() {
-    if (!candidate || candidateBusy || syncing || loadingMore) return;
+    if (
+      !candidate ||
+      candidateWorking.current ||
+      candidateBusy ||
+      refreshing.current ||
+      syncing ||
+      loadingMore ||
+      savingLocation.current
+    )
+      return;
+    candidateWorking.current = true;
     setCandidateBusy(true);
     setCandidateMessage("Cancelling the confirmation…");
     try {
@@ -1006,14 +1052,24 @@ export function PrefixManager({
     } catch {
       setCandidateMessage(genericMessage);
     } finally {
+      candidateWorking.current = false;
       setCandidateBusy(false);
     }
   }
 
   function edit(prefix: PrefixView) {
-    if (savingLocation.current || loadingMore || syncing) return;
-    // One location form at a time: Replace… folds away.
+    if (
+      savingLocation.current ||
+      loadingMore ||
+      refreshing.current ||
+      syncing ||
+      candidateWorking.current ||
+      candidateBusy
+    )
+      return;
+    // One location form at a time: Replace… folds away and clears its status.
     setReplaceOpen(false);
+    setReplaceMessage("");
     setEditingId(prefix.id);
     setDraft({
       countryCode: prefix.countryCode ?? "",
@@ -1030,8 +1086,18 @@ export function PrefixManager({
     prefix: PrefixView,
     body: Record<string, string>,
   ) {
-    if (savingLocation.current) return;
+    if (
+      savingLocation.current ||
+      refreshing.current ||
+      syncing ||
+      loadingMore ||
+      candidateWorking.current ||
+      candidateBusy
+    )
+      return;
     savingLocation.current = true;
+    setReplaceOpen(false);
+    setReplaceMessage("");
     setLocationBusyId(prefix.id);
     setLocationMessage("Saving the location…");
     try {
@@ -1097,7 +1163,16 @@ export function PrefixManager({
   // Replace… opens under the retired line in place of any open prefix editor,
   // over a clear status line, and closes back onto its toggle.
   function toggleReplace() {
-    if (replaceBusy !== null) return;
+    if (
+      savingLocation.current ||
+      refreshing.current ||
+      syncing ||
+      loadingMore ||
+      candidateWorking.current ||
+      candidateBusy ||
+      replaceBusy !== null
+    )
+      return;
     if (replaceOpen) {
       setReplaceOpen(false);
       return;
@@ -1109,6 +1184,7 @@ export function PrefixManager({
 
   function cancelReplace() {
     setReplaceOpen(false);
+    setReplaceMessage("");
     replaceToggle.current?.focus();
   }
 
@@ -1129,12 +1205,15 @@ export function PrefixManager({
     if (
       savingLocation.current ||
       refreshing.current ||
+      syncing ||
       loadingMore ||
+      candidateWorking.current ||
       candidateBusy
     )
       return;
+    const key = `${entry.countryCode}-${entry.code}`;
     savingLocation.current = true;
-    setReplaceBusy(`${entry.countryCode}-${entry.code}`);
+    setReplaceBusy(key);
     setReplaceMessage("");
     try {
       let answer: ApiCall;
@@ -1150,16 +1229,19 @@ export function PrefixManager({
         });
       } catch {
         setReplaceMessage(retiredMoveLostMessage);
+        refocusAfterMove.current = { kind: "retry", key };
         return;
       }
       const { status, result } = answer;
       if (status !== 200) {
         setReplaceMessage(retiredMoveFailureMessage(status, result));
+        refocusAfterMove.current = { kind: "retry", key };
         return;
       }
       const counts = result?.code === 0 ? retiredMoved(result.data) : null;
       if (!counts) {
         setReplaceMessage(retiredMoveLostMessage);
+        refocusAfterMove.current = { kind: "retry", key };
         return;
       }
       const done = retiredMoveResultMessage(counts, target);
@@ -1170,14 +1252,16 @@ export function PrefixManager({
       // server; the rows' codes and marks come back with the first page.
       router.refresh();
       const first = await readFirstPage(wantedTerm.current);
-      reportFirstPage(first);
-      if (first.outcome === "failed")
+      if (first.outcome === "failed") {
+        setPrefixes((current) => current ?? []);
         setReplaceMessage(`${done} ${listReloadFailedMessage}`);
-      refocusAfterMove.current = true;
+      }
+      refocusAfterMove.current = { kind: "after_success" };
     } catch {
       // The answer was already understood by this point, so nothing here can
       // honestly claim the record was untouched.
       setReplaceMessage(retiredMoveLostMessage);
+      refocusAfterMove.current = { kind: "retry", key };
     } finally {
       savingLocation.current = false;
       setReplaceBusy(null);
@@ -1200,8 +1284,10 @@ export function PrefixManager({
   // The retired subdivisions Replace… offers: those the rows on screen use.
   const retiredGroups = retiredSubdivisionsInUse(prefixes ?? [], countries);
   // With no retired subdivision on screen (a search, or a Clear on the last
-  // marked row), the panel closes rather than waiting to reopen by itself.
-  if (replaceOpen && retiredGroups.length === 0) setReplaceOpen(false);
+  // marked row), the panel closes rather than waiting to reopen by itself,
+  // except while a Replace… request is actively finishing.
+  if (replaceOpen && replaceBusy === null && retiredGroups.length === 0)
+    setReplaceOpen(false);
   const replaceShown = replaceOpen && retiredGroups.length > 0;
   // Any write or read that rewrites the list stands Replace… down.
   const replaceBlocked =
@@ -1237,13 +1323,7 @@ export function PrefixManager({
           <Button
             type="button"
             variant="outline"
-            disabled={
-              syncing ||
-              loadingMore ||
-              candidateBusy ||
-              locationBusyId !== null ||
-              replaceBusy !== null
-            }
+            disabled={replaceBlocked}
             onClick={() => void refresh()}
             title="Updates route state only: nothing is removed and annotations stay. A network the registry no longer announces turns inactive and leaves the next published feed. If the registry announces nothing, you are asked to confirm first."
           >
@@ -1262,6 +1342,7 @@ export function PrefixManager({
             autoComplete="off"
             placeholder="Search networks…"
             className="w-[240px] font-mono text-[12.5px]"
+            disabled={replaceBusy !== null}
             value={search}
             maxLength={cidrMaxLength}
             onChange={(event) => {
@@ -1289,13 +1370,7 @@ export function PrefixManager({
             type="button"
             variant="outline"
             size="sm"
-            disabled={
-              syncing ||
-              loadingMore ||
-              candidateBusy ||
-              locationBusyId !== null ||
-              replaceBusy !== null
-            }
+            disabled={replaceBlocked}
             onClick={() => void refresh()}
           >
             {syncing ? <Spinner /> : null}
@@ -1327,9 +1402,7 @@ export function PrefixManager({
           <div className="flex flex-wrap gap-3">
             <Button
               type="button"
-              disabled={
-                candidateBusy || syncing || loadingMore || candidateExpired
-              }
+              disabled={replaceBlocked || candidateExpired}
               onClick={() => void confirmCandidate()}
             >
               {candidateBusy ? <Spinner /> : null}
@@ -1338,7 +1411,7 @@ export function PrefixManager({
             <Button
               type="button"
               variant="outline"
-              disabled={candidateBusy || syncing || loadingMore}
+              disabled={replaceBlocked}
               onClick={() => void cancelCandidate()}
             >
               Cancel
@@ -1416,6 +1489,10 @@ export function PrefixManager({
                         countries={countries}
                         busy={replaceBusy === key}
                         disabled={replaceBlocked}
+                        saveButtonRef={(el) => {
+                          if (el) replaceSaveButtons.current.set(key, el);
+                          else replaceSaveButtons.current.delete(key);
+                        }}
                         onSave={(to, target) =>
                           void replaceRetired(entry, to, target)
                         }
@@ -1519,13 +1596,7 @@ export function PrefixManager({
                           className="text-muted-foreground hover:text-foreground"
                           type="button"
                           aria-label={`Edit location of ${prefix.cidr}`}
-                          disabled={
-                            loadingMore ||
-                            syncing ||
-                            locationBusyId !== null ||
-                            replaceBusy !== null ||
-                            !dictionariesReady
-                          }
+                          disabled={replaceBlocked || !dictionariesReady}
                           onClick={() => edit(prefix)}
                         >
                           Edit
@@ -1537,12 +1608,7 @@ export function PrefixManager({
                             className="text-muted-foreground hover:text-foreground"
                             type="button"
                             aria-label={`Clear location of ${prefix.cidr}`}
-                            disabled={
-                              loadingMore ||
-                              syncing ||
-                              locationBusyId !== null ||
-                              replaceBusy !== null
-                            }
+                            disabled={replaceBlocked}
                             onClick={() => void writeLocation(prefix, {})}
                           >
                             Clear
@@ -1570,15 +1636,13 @@ export function PrefixManager({
                             zipcodes={zipcodes}
                             value={draft}
                             onChange={setDraft}
-                            disabled={locationBusyId !== null}
+                            disabled={replaceBlocked}
                             withZipcode
                           />
                           <div className="flex gap-3">
                             <Button
                               type="submit"
-                              disabled={
-                                locationBusyId !== null || !dictionariesReady
-                              }
+                              disabled={replaceBlocked || !dictionariesReady}
                             >
                               {locationBusyId === prefix.id ? (
                                 <Spinner />
@@ -1590,7 +1654,7 @@ export function PrefixManager({
                             <Button
                               type="button"
                               variant="outline"
-                              disabled={locationBusyId !== null}
+                              disabled={replaceBlocked}
                               onClick={() => setEditingId(null)}
                             >
                               Cancel
@@ -1615,13 +1679,7 @@ export function PrefixManager({
         <Button
           variant="outline"
           onClick={loadMore}
-          disabled={
-            loadingMore ||
-            syncing ||
-            candidateBusy ||
-            locationBusyId !== null ||
-            replaceBusy !== null
-          }
+          disabled={replaceBlocked}
         >
           {loadingMore ? <Spinner /> : null}
           {loadingMore ? "Loading…" : "Load more"}
