@@ -350,7 +350,7 @@ export type GenerateDependencies = {
 
 export type FeedJobOutcome =
   | { state: "idle" }
-  | { state: "succeeded"; versionId: string }
+  | { state: "succeeded"; versionId?: string }
   | { state: "failed"; failureCode: FeedJobFailureCode }
   /** Another attempt owns the job, or its outcome could not be read back. */
   | { state: "abandoned" };
@@ -423,6 +423,25 @@ export async function runClaimedFeedJob(
     const contentSha256 = createHash("sha256")
       .update(generated.bytes)
       .digest("hex");
+    // Red-team E6-F5: identical bytes must not open a new version. The
+    // pre-check is lock-free and cheap; `completeUnchanged` re-decides under
+    // the record lock with the publish path's full re-checks, so a pointer
+    // that moved in between fails the job `stale` instead of hiding a change.
+    const servedSha = await dependencies.queue.currentContentSha(
+      claim.userAsnId,
+    );
+    if (servedSha === contentSha256) {
+      const unchanged = await dependencies.queue.completeUnchanged(
+        claim,
+        contentSha256,
+      );
+      if (unchanged === "unchanged")
+        return { state: "succeeded", versionId: undefined };
+      const failureCode: FeedJobFailureCode =
+        unchanged === "stale" ? "stale" : "deadline_exceeded";
+      const failed = await dependencies.queue.fail(claim, failureCode);
+      return failed ? { state: "failed", failureCode } : { state: "abandoned" };
+    }
     await dependencies.files.writeFeedVersion(id, generated.bytes);
     versionId = id;
     const completion = await dependencies.queue.complete(claim, {

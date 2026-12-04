@@ -1,4 +1,5 @@
 import { parseAsnId } from "@/modules/catalog/domain/prefix";
+import { storageWatermarkBreached } from "@/infra/feed-store/watermark";
 import { CatalogFailure } from "@/modules/catalog/domain/user-asn";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import {
@@ -201,6 +202,13 @@ export function feedJobHandlers(
         if (!token) throw new IdentityFailure("unauthenticated");
         const wait = await limiter.admit("publish", token);
         if (wait === null) throw new IdentityFailure("unauthenticated");
+        // Disk watermark (red-team E6-F5): refuse new publish work while the
+        // feed filesystem is under the free-space floor, before any budget is
+        // charged or body read. Recovery is automatic: space freed by the GC
+        // or the operator reopens the gate; the answer is the shared 503, so
+        // no state about the filesystem is leaked beyond "try later".
+        if (await storageWatermarkBreached())
+          throw new IdentityFailure("unavailable");
         const body = await boundedJson(request);
         const { idempotencyKey, anchor } = parseFeedJobRequest(body);
         const issuedAt = anchors.verify(anchor);

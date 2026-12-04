@@ -58,6 +58,18 @@ export type FeedVersionRecord = {
  */
 export type FeedJobCompletion = "ok" | "lost" | "stale";
 
+/**
+ * The result of a finish that produced no new version because the generated
+ * content is byte-for-byte the content the record's current `successful`
+ * version already serves:
+ * - `unchanged`: the job was marked `succeeded` against the current version
+ *   under the same locks and re-checks as a publish, without writing a version
+ *   row or moving the pointer.
+ * - `lost` / `stale`: same semantics as `FeedJobCompletion` — this attempt may
+ *   not write, or the authority changed; the caller fails the job as usual.
+ */
+export type FeedJobUnchangedCompletion = "unchanged" | "lost" | "stale";
+
 export interface FeedJobStore {
   /**
    * Resolves one ASN record the token's account owns. A foreign or unknown id
@@ -117,6 +129,14 @@ export interface FeedJobQueue {
    */
   claim(): Promise<FeedJobClaim | null>;
   /**
+   * Reads the content digest of the version the record's pointer currently
+   * serves, or `null` when the record has never published. A lock-free read:
+   * the deciding comparison happens under the locks inside
+   * `completeUnchanged`, so a pointer that moves between the two calls makes
+   * that finish answer `stale` instead of publishing stale bytes as fresh.
+   */
+  currentContentSha(userAsnId: string): Promise<string | null>;
+  /**
    * Publishes the produced version and marks the job `succeeded` in one
    * transaction, but only while this attempt still owns an unexpired lease, the
    * deadline has not passed, and the record and both accounts are still the ones
@@ -132,6 +152,22 @@ export interface FeedJobQueue {
     claim: FeedJobClaim,
     version: FeedVersionRecord,
   ): Promise<FeedJobCompletion>;
+  /**
+   * Finishes the job against the version the record already serves, for a
+   * generation whose bytes are identical to that version's: marks the job
+   * `succeeded` under the same locks and the same re-checks as `complete`
+   * (lease, fence, deadline, both accounts' versions, record revision), and
+   * additionally re-reads the pointer's digest under those locks and only
+   * answers `unchanged` when it still matches the digest the pipeline
+   * produced. A pointer that moved in between answers `stale`, so stale
+   * bytes are never counted as a fresh publish. No version row, pointer move,
+   * retention mark or `publish_feed` audit happens: nothing about the record
+   * changes, only the job's own success.
+   */
+  completeUnchanged(
+    claim: FeedJobClaim,
+    contentSha256: string,
+  ): Promise<FeedJobUnchangedCompletion>;
   /**
    * Marks the job `failed` with the given reason, or with `deadline_exceeded`
    * when the deadline has passed. Fenced like `complete`: an attempt that lost

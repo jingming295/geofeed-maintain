@@ -1,0 +1,1 @@
+CREATE INDEX "user_asns_as_number_idx" ON "user_asns" USING btree ("as_number");

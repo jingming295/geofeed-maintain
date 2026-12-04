@@ -35,7 +35,10 @@ import type {
   PrefixLookup,
   PrefixOverview,
 } from "../../src/modules/publication/ports/generator";
-import type { FeedJobClaim, FeedJobQueue } from "../../src/modules/publication/ports/jobs";
+import type {
+  FeedJobClaim,
+  FeedJobQueue,
+} from "../../src/modules/publication/ports/jobs";
 import { catalogRows, testSchema } from "./catalog-fixture";
 
 const config = readPostgresConfig(process.env, "test");
@@ -758,9 +761,13 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
           );
           assert.deepEqual(
             (await dbSource.load(asnId)).rows.map((row) =>
-              [row.cidr, row.countryCode, row.region, row.city, row.postal].join(
-                ",",
-              ),
+              [
+                row.cidr,
+                row.countryCode,
+                row.region,
+                row.city,
+                row.postal,
+              ].join(","),
             ),
             [
               "198.51.100.0/24,AD,AD-07,Andorra la Vella,AD500",
@@ -1186,6 +1193,9 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
             renew: (claim) => queue.renew(claim),
             fail: (claim, code) => queue.fail(claim, code),
             committedVersion: (jobId) => queue.committedVersion(jobId),
+            currentContentSha: (asnId) => queue.currentContentSha(asnId),
+            completeUnchanged: (claim, sha) =>
+              queue.completeUnchanged(claim, sha),
             async complete(claim, version) {
               assert.equal(await queue.complete(claim, version), "ok");
               throw new Error("connection lost after commit");
@@ -1605,6 +1615,8 @@ test(
           complete: unused,
           sweep: unused,
           committedVersion: unused,
+          currentContentSha: async () => null,
+          completeUnchanged: unused,
           renew: async () => new Date(Date.now() + 12_000),
           // Slow, as a busy database is: the readers must already be stopped.
           async fail(_claim, code) {

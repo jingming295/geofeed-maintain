@@ -20,6 +20,7 @@ import type {
   FeedJobQueue,
   FeedJobRecord,
   FeedJobStore,
+  FeedJobUnchangedCompletion,
   FeedVersionRecord,
 } from "../../modules/publication/ports/jobs";
 
@@ -606,6 +607,141 @@ export class PostgresFeedQueue implements FeedJobQueue {
       );
       await client.query("COMMIT");
       return "ok";
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Lock-free read of the digest the record's pointer currently serves: the
+   * pipeline's cheap pre-check before generating and writing any file.
+   */
+  async currentContentSha(userAsnId: string): Promise<string | null> {
+    const result = await this.pool.query<{ content_sha256: string }>(
+      `SELECT v.content_sha256
+         FROM feed_pointers p JOIN feed_versions v ON v.id = p.version_id
+        WHERE p.user_asn_id = $1`,
+      [userAsnId],
+    );
+    return result.rows[0]?.content_sha256 ?? null;
+  }
+
+  /**
+   * The unchanged finish: the same locks, lock order and re-checks as
+   * `complete` (AD-7), plus one more — the pointer's digest is re-read under
+   * those locks and must still equal what the pipeline produced, so a pointer
+   * that moved between the lock-free pre-check and here answers `stale` and
+   * the job is failed rather than counted as a fresh publish of stale bytes.
+   */
+  async completeUnchanged(
+    claim: FeedJobClaim,
+    contentSha256: string,
+  ): Promise<FeedJobUnchangedCompletion> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Lock order and rationale exactly as in `complete` above.
+      const parties = (
+        await client.query<{ owner_id: string; requester_id: string }>(
+          `SELECT a.user_id AS owner_id, j.requested_by AS requester_id
+             FROM user_asns a CROSS JOIN feed_jobs j
+            WHERE a.id = $1 AND j.id = $2`,
+          [claim.userAsnId, claim.id],
+        )
+      ).rows[0];
+      if (parties)
+        await client.query(
+          `SELECT id FROM users WHERE id = ANY($1::uuid[])
+            ORDER BY id FOR KEY SHARE`,
+          [[parties.owner_id, parties.requester_id]],
+        );
+      const asn = await client.query<{
+        allowed: boolean;
+        revision: number;
+        user_id: string;
+        owner_auth_version: number;
+      }>(
+        `SELECT (${recordAuthority}) AS allowed, a.revision,
+                a.user_id, u.auth_version AS owner_auth_version
+           FROM user_asns a JOIN users u ON u.id = a.user_id
+          WHERE a.id = $1
+          FOR UPDATE OF a`,
+        [claim.userAsnId],
+      );
+      const asnRow = asn.rows[0];
+      const job = await client.query<JobRow>(
+        `SELECT ${columns()} FROM feed_jobs WHERE id = $1 FOR UPDATE`,
+        [claim.id],
+      );
+      const row = job.rows[0];
+      const now = (
+        await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")
+      ).rows[0].now;
+      if (
+        !asnRow ||
+        !row ||
+        row.state !== "running" ||
+        Number(row.attempts) !== claim.attempts ||
+        row.lease_until === null ||
+        row.lease_until.getTime() <= now.getTime() ||
+        row.deadline_at.getTime() <= now.getTime()
+      ) {
+        await client.query("ROLLBACK");
+        return "lost";
+      }
+      const requester = (
+        await client.query<{
+          auth_version: number;
+          status: string;
+          deleted_at: Date | null;
+        }>("SELECT auth_version, status, deleted_at FROM users WHERE id = $1", [
+          row.requested_by,
+        ])
+      ).rows[0];
+      if (
+        !asnRow.allowed ||
+        Number(asnRow.owner_auth_version) !== Number(row.owner_auth_version) ||
+        Number(asnRow.revision) !== Number(row.record_revision) ||
+        !requester ||
+        requester.status !== "active" ||
+        requester.deleted_at !== null ||
+        Number(requester.auth_version) !== Number(row.requester_auth_version)
+      ) {
+        await client.query("ROLLBACK");
+        return "stale";
+      }
+      // The deciding re-check: under the record lock, the pointer must still
+      // serve exactly the bytes the pipeline reproduced. Anything else — a
+      // publish, a restore, a moderator flip in between — makes this a `stale`
+      // finish so the unchanged shortcut can never hide a real change.
+      const current = await client.query<{
+        version_id: string;
+        content_sha256: string;
+      }>(
+        `SELECT p.version_id, v.content_sha256
+           FROM feed_pointers p JOIN feed_versions v ON v.id = p.version_id
+          WHERE p.user_asn_id = $1`,
+        [claim.userAsnId],
+      );
+      const served = current.rows[0];
+      if (!served || served.content_sha256 !== contentSha256) {
+        await client.query("ROLLBACK");
+        return "stale";
+      }
+      // Success against the served version: the job's own success is the only
+      // change — no version row, no pointer move, no retention mark, no audit
+      // (nothing about the record was published).
+      await client.query(
+        `UPDATE feed_jobs SET
+           state='succeeded', version_id=$2, finished_at=clock_timestamp(), lease_until=NULL
+         WHERE id = $1`,
+        [claim.id, served.version_id],
+      );
+      await client.query("COMMIT");
+      return "unchanged";
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;

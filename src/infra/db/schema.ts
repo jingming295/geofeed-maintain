@@ -632,6 +632,11 @@ export const userAsns = pgTable(
   },
   (t) => [
     unique("user_asns_owner_asn_unique").on(t.userId, t.asNumber),
+    // Red-team E1-F6: every legacy numeric feed address resolves the record
+    // by `as_number`; without this index each miss was two sequential scans of
+    // the whole table, a per-request amplification an anonymous reader could
+    // scale. One index turns the lookup into a point read.
+    index("user_asns_as_number_idx").on(t.asNumber),
     unique("user_asns_owner_id_unique").on(t.userId, t.id),
     unique("user_asns_public_id_unique").on(t.publicId),
     check("user_asns_range", sql`${t.asNumber} BETWEEN 1 AND 4294967295`),
