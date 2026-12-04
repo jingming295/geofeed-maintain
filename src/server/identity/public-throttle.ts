@@ -7,6 +7,7 @@
 // minutes). Health is deliberately outside this gate: it carries no data and
 // is the deploy's own probe, which must never be throttled.
 import "server-only";
+import { isIP } from "node:net";
 import {
   countBuckets,
   hashBucketPart,
@@ -14,11 +15,7 @@ import {
 } from "@/infra/db/rate-limit";
 import { logLine } from "@/infra/logging/redact";
 import { getPool } from "@/server/identity/runtime";
-import {
-  readSourceConfig,
-  requestSource,
-  rateLimitedResponse,
-} from "./password-http";
+import { readSourceConfig, rateLimitedResponse } from "./password-http";
 
 /**
  * Counts this anonymous read against the shared public budget. Returns `null`
@@ -30,7 +27,22 @@ import {
 export async function publicReadGate(
   request: Request,
 ): Promise<Response | null> {
-  const source = requestSource(request, readSourceConfig());
+  // The public read budget is per source, but an anonymous public read never
+  // refuses a caller for its source: a missing or malformed edge header (a
+  // direct loopback probe, a misconfigured hop) falls back to one shared
+  // bucket instead of a 403 — the dictionary and the feed are public, and the
+  // gate exists to stop floods, not to teach anyone the identity stack's
+  // source rules. This mirrors `requestSource`'s shape but never throws.
+  const config = readSourceConfig();
+  let source = "public-unknown-source";
+  if (config.mode === "trusted-ingress") {
+    const value = request.headers.get(config.header);
+    if (value && value === value.trim() && isIP(value))
+      source =
+        isIP(value) === 6
+          ? new URL(`http://[${value}]/`).hostname.toLowerCase()
+          : value;
+  }
   try {
     await countBuckets(getPool(), [
       { key: `public:read:${hashBucketPart(source)}`, limit: 600 },
