@@ -1,6 +1,7 @@
 import "server-only";
 import { isPublicFeedSegment } from "@/modules/publication/domain/feed";
 import { publicationHandlers } from "@/server/publication/http";
+import { publicReadGate } from "@/server/identity/public-throttle";
 import {
   legacyGeofeedResponse,
   type LegacyAddressGate,
@@ -32,13 +33,19 @@ const legacyVersion: LegacyVersionReader = (versionId) =>
 // `GET` is the only exported verb. Any write method answers 405 from the
 // framework, and there is no code path here that could write.
 export async function GET(
-  _req: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
 
   if (!isPublicFeedSegment(id))
     return legacyGeofeedResponse(id, legacyGate, legacyVersion);
+
+  // Red-team E1-F5: the public read budget, before the pointer query; the
+  // legacy branch above is deliberately outside it (its frozen answers carry
+  // no amplification worth throttling, and a digit probe stays cheap).
+  const gate = await publicReadGate(request);
+  if (gate) return gate;
 
   return handlers.read(id);
 }

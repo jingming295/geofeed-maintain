@@ -943,7 +943,7 @@ test(
             assert.deepEqual(await blocked.json(), {
               message: "CSV file not found, please build the geofeed first",
             });
-            assert.equal(blocked.headers.get("cache-control"), null);
+            assert.equal(blocked.headers.get("cache-control"), "no-store");
             await target.query(
               "UPDATE user_asns SET moderation_block = false, revision = revision + 1 WHERE id = $1",
               [record.id],

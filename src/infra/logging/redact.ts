@@ -198,6 +198,7 @@ export type LogScope =
   | "cutover"
   | "health"
   | "identity"
+  | "public"
   | "prefix-overviews";
 
 /**
@@ -265,6 +266,9 @@ const logFields: Record<LogScope, ReadonlySet<string>> = {
   health: new Set(["config", "db", "schema", "uptime", "error"]),
   // Only non-identifying rate-limit diagnostics: never email, raw IP or token.
   identity: new Set(["action", "buckets", "sourceHash", "retryAfterSeconds"]),
+  // The public read gate's own 429s: which buckets filled and how long the
+  // window has left. Never the source itself — the bucket names are hashes.
+  public: new Set(["endpoint", "buckets", "retryAfterSeconds"]),
 };
 
 /**

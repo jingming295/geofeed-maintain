@@ -558,7 +558,7 @@ test(
             assert.deepEqual(await miss.json(), {
               message: "CSV file not found, please build the geofeed first",
             });
-            assert.equal(miss.headers.get("cache-control"), null, asnumber);
+            assert.equal(miss.headers.get("cache-control"), "no-store", asnumber);
           }
 
           // A number PostgreSQL does manage is gated even before it publishes:
@@ -625,7 +625,7 @@ test(
           assert.deepEqual(await dark.json(), {
             message: "CSV file not found, please build the geofeed first",
           });
-          assert.equal(dark.headers.get("cache-control"), null);
+          assert.equal(dark.headers.get("cache-control"), "no-store");
           // The sibling keeps its own link and its own bytes; nothing was
           // republished, and the migrated record kept its pointer.
           assert.equal((await feeds.read(sibling.publicId)).status, 200);

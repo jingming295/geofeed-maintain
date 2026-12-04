@@ -168,7 +168,7 @@ test("both public address shapes are cacheable only with revalidation", async (t
     // the legacy 404 even with a file on disk, so no file tree is ever served.
     const unaliased = await legacy();
     assert.equal(unaliased.status, 404);
-    assert.equal(unaliased.headers.get("cache-control"), null);
+    assert.equal(unaliased.headers.get("cache-control"), "no-store");
 
     // FR22: once an import has aliased this number, the digit address serves that
     // record's pointer, with the header it has always published.

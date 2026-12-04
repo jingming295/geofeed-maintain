@@ -1299,12 +1299,15 @@ async function checkHttp(
     );
   } else {
     const result = await read(fixture.legacyUnpublished.url, timeoutMs);
+    // E1-F3 fix (2026-12-04): the digit miss now carries `no-store` itself —
+    // a shared cache must never keep an answer that can become a takedown —
+    // so that exact header is the verified shape, not a bare absence.
     legacyMissing =
-      result.ok && result.status === 404 && result.cache === null
+      result.ok && result.status === 404 && result.cache === "no-store"
         ? {
             state: "verified",
             blocking: false,
-            proved: `the digit address of an unaliased number with no file answers 404 with no cache header`,
+            proved: `the digit address of an unaliased number with no file answers 404 with cache-control no-store`,
             url: fixture.legacyUnpublished.url,
             status: result.status,
           }

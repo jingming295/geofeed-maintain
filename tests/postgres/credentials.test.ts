@@ -1200,10 +1200,7 @@ test(
           const call = (
             handlers: typeof trusted,
             action:
-              | "register"
-              | "login"
-              | "resend-verification"
-              | "request-reset",
+              "register" | "login" | "resend-verification" | "request-reset",
             body: Record<string, string>,
             ip: string,
           ) =>
@@ -1282,7 +1279,10 @@ test(
             pool!,
             store,
             { keys, origin },
-            { perClient: { register: 2, login: 15, mail: 4 }, loginAccount: 25 },
+            {
+              perClient: { register: 2, login: 15, mail: 4 },
+              loginAccount: 25,
+            },
           );
           const distTrusted = passwordHandlers(() => ({
             credentials: distCreds,
@@ -1313,35 +1313,42 @@ test(
                 401,
               );
           }
+          // Red-team E2-F5 (fix 2026-12-04): the account bucket no longer gates
+          // the pre-check and a successful sign-in clears it. The owner's real
+          // password gets in through a burned account budget, no 429 is logged
+          // on the way, and the next failure starts from a fresh budget.
           const fourthIp = await call(
             distTrusted,
             "login",
             { email: distTarget.mail, password },
             "198.51.100.54",
           );
-          assert.equal(fourthIp.status, 429);
-          assert.equal(distLogs.length, 1);
-          const distParsed = JSON.parse(distLogs[0]);
-          assert.equal(distParsed.scope, "identity");
-          assert.equal(distParsed.event, "rate_limited");
-          assert.equal(distParsed.action, "login");
-          assert.deepEqual(distParsed.buckets, ["login:account"]);
+          assert.equal(fourthIp.status, 200);
+          assert.equal(distLogs.length, 0);
+          const fifthIp = await call(
+            distTrusted,
+            "login",
+            { email: distTarget.mail, password: "wrong password" },
+            "198.51.100.54",
+          );
+          assert.equal(fifthIp.status, 401);
           assert.equal(
-            distParsed.sourceHash,
-            hashBucketPart("198.51.100.54").slice(0, 8),
+            (
+              await admin.query<{ attempts: number }>(
+                "SELECT attempts FROM identity_rate_counters WHERE bucket=$1",
+                [`login:account:${hashBucketPart(distTarget.mail)}`],
+              )
+            ).rows[0].attempts,
+            1,
           );
-          assert.ok(
-            Number.isInteger(distParsed.retryAfterSeconds) &&
-              distParsed.retryAfterSeconds >= 1,
-          );
-          assert.ok(!distLogs[0].includes("198.51.100.54"));
-          assert.ok(!distLogs[0].includes(distTarget.mail));
 
-          // 10th try fills `login:pair` (600 s left) while `login:account` is
-          // already at its limit (60 s left): `Retry-After` reflects 600 s.
+          // 10th try fills `login:pair` (600 s left): the pair bucket is a
+          // pre-check, so a full pair refuses even the real password with the
+          // pair's own wait — `Retry-After` reflects 600 s. The account bucket
+          // at its limit no longer plays a part in the answer (E2-F5 fix).
           await admin.query("DELETE FROM identity_rate_counters");
           await admin.query(
-            "INSERT INTO identity_rate_counters(bucket,attempts,expires_at) VALUES($1,25,clock_timestamp()+interval '60 seconds'),($2,9,clock_timestamp()+interval '600 seconds')",
+            "INSERT INTO identity_rate_counters(bucket,attempts,expires_at) VALUES($1,25,clock_timestamp()+interval '60 seconds'),($2,10,clock_timestamp()+interval '600 seconds')",
             [
               `login:account:${hashBucketPart(distTarget.mail)}`,
               `login:pair:${hashBucketPart(JSON.stringify(["198.51.100.55", distTarget.mail]))}`,

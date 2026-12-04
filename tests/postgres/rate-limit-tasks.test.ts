@@ -271,7 +271,10 @@ test(
           const first = await jobOf(await publish(asn.id, token, { key }));
           assert.equal(await attempts("publish", owner), 1);
           // The same key again: the same job, nothing counted.
-          assert.equal(await jobOf(await publish(asn.id, token, { key })), first);
+          assert.equal(
+            await jobOf(await publish(asn.id, token, { key })),
+            first,
+          );
           // A new key while that job is in flight joins it, nothing counted.
           for (let i = 0; i < 5; i++)
             assert.equal(await jobOf(await publish(asn.id, token)), first);
@@ -279,7 +282,10 @@ test(
           assert.equal(await attempts("publish", owner), 1);
           // After it finished, the same key still answers with it, uncounted.
           await finishJobs(asn.id);
-          assert.equal(await jobOf(await publish(asn.id, token, { key })), first);
+          assert.equal(
+            await jobOf(await publish(asn.id, token, { key })),
+            first,
+          );
           assert.equal(await attempts("publish", owner), 1);
           // A new key now starts new work, and is counted.
           assert.notEqual(await jobOf(await publish(asn.id, token)), first);
@@ -635,10 +641,7 @@ test(
           try {
             const failed = await sync(asn.id, token);
             assert.equal(failed.status, 503);
-            assert.equal(
-              (await failed.json()).code,
-              "upstream_unavailable",
-            );
+            assert.equal((await failed.json()).code, "upstream_unavailable");
           } finally {
             registry.failing = false;
           }
@@ -954,9 +957,12 @@ test(
               ],
             )
           ).rows.map((r) => Number(r.attempts));
-          // `login:pair` still commits on rejection (11), while the refused
-          // attempt stops before touching `login:account` (still 10).
-          assert.deepEqual(rows, [10, 11]);
+          // E2-F5 fix (2026-12-04): `throttle("login")` no longer counts or
+          // consults `login:account` — only failed sign-ins spend the account
+          // budget and a successful one clears it. The refused attempt here is
+          // still fully counted on `login:pair` (11), and `login:account`
+          // never got a row from the pre-check.
+          assert.deepEqual(rows, [11]);
         },
       );
     } finally {

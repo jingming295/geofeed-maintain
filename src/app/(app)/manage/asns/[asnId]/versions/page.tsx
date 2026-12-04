@@ -37,6 +37,9 @@ export default async function Page({
   const record = await loadOverview()
     .then((overview) => overview.asns.find((asn) => asn.id === asnId) ?? null)
     .catch(() => null);
+  // Red-team E3-F1: a foreign or unknown well-formed id answers 404 here too,
+  // never an empty shell that renders as if the record existed.
+  if (!record) notFound();
   return (
     <section>
       <RecordHeader

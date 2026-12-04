@@ -37,6 +37,11 @@ export default async function Page({
   const record = await loadOverview()
     .then((overview) => overview.asns.find((asn) => asn.id === asnId) ?? null)
     .catch(() => null);
+  // Red-team E3-F1: a well-formed id the account does not own answers 404,
+  // the same way a malformed one does — this page is one record's page, and an
+  // empty shell must not render as if the record existed. Foreign and unknown
+  // stay indistinguishable at the page layer, exactly like the API layer.
+  if (!record) notFound();
   return (
     <section>
       <RecordHeader

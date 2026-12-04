@@ -526,7 +526,7 @@ test(
           assert.deepEqual(await blocked.json(), {
             message: "CSV file not found, please build the geofeed first",
           });
-          assert.equal(blocked.headers.get("cache-control"), null);
+          assert.equal(blocked.headers.get("cache-control"), "no-store");
           // The sibling keeps its own link, and nothing moved.
           assert.equal((await feeds.read(theirs.publicId)).status, 200);
 

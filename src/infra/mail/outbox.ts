@@ -40,6 +40,45 @@ export class MailOutbox {
     await this.pool.query(
       "DELETE FROM identity_rate_counters WHERE expires_at<=clock_timestamp()",
     );
+    // Retention (red-team E6-F3/F6): terminal rows keep no value once their
+    // window has long passed, but nothing else ever removed them, so an
+    // attacker's low-rate writes accumulated without bound. Every deletion is
+    // batched and runs inside the worker's 30-second sweep, so the steady
+    // state costs one cheap indexed statement per table per sweep and a burst
+    // drains a few hundred rows at a time. Keep-times: sessions 30 days past
+    // their own expiry, tokens 30 days past consumption or expiry, outbox 30
+    // days past its terminal stamp, feed jobs 90 days past completion. Audit
+    // events are deliberately never swept here. Challenges go before sessions
+    // because they hold the sessions foreign key.
+    await this.pool.query(
+      `DELETE FROM mfa_challenges WHERE id IN (
+         SELECT id FROM mfa_challenges
+          WHERE expires_at <= clock_timestamp() - interval '30 days' LIMIT 500)`,
+    );
+    await this.pool.query(
+      `DELETE FROM sessions WHERE id IN (
+         SELECT id FROM sessions
+          WHERE expires_at <= clock_timestamp() - interval '30 days' LIMIT 500)`,
+    );
+    await this.pool.query(
+      `DELETE FROM mail_outbox WHERE id IN (
+         SELECT id FROM mail_outbox
+          WHERE state IN ('succeeded','failed','expired','cancelled')
+            AND finished_at <= clock_timestamp() - interval '30 days' LIMIT 500)`,
+    );
+    await this.pool.query(
+      `DELETE FROM identity_tokens WHERE id IN (
+         SELECT id FROM identity_tokens
+          WHERE (consumed_at IS NOT NULL AND consumed_at <= clock_timestamp() - interval '30 days')
+             OR expires_at <= clock_timestamp() - interval '30 days' LIMIT 500)`,
+    );
+    await this.pool.query(
+      `DELETE FROM feed_jobs WHERE id IN (
+         SELECT id FROM feed_jobs
+          WHERE state IN ('succeeded','failed')
+            AND finished_at IS NOT NULL
+            AND finished_at <= clock_timestamp() - interval '90 days' LIMIT 500)`,
+    );
   }
   async claim(): Promise<Claim | null> {
     await this.sweep();

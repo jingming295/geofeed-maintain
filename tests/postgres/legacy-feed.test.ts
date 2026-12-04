@@ -47,7 +47,15 @@ test("the legacy reader keeps its published answers and never reads the disk", a
       assert.deepEqual(await miss.json(), {
         message: "CSV file not found, please build the geofeed first",
       });
-      assert.equal(miss.headers.get("cache-control"), null, asnumber);
+      // Red-team E1-F3 (fix 2026-12-04): the miss body stays frozen, but the
+      // headers now keep shared caches from holding an answer that can become
+      // a takedown, and no sniffing of the JSON as content.
+      assert.equal(miss.headers.get("cache-control"), "no-store", asnumber);
+      assert.equal(
+        miss.headers.get("x-content-type-options"),
+        "nosniff",
+        asnumber,
+      );
       // A value outside the column's range costs no database round trip.
       if (asnumber === "0" || asnumber === "4294967296")
         assert.equal(asked, false, asnumber);
@@ -117,7 +125,8 @@ test("an aliased number serves its record's version, not the file", async () => 
     assert.deepEqual(await hidden.json(), {
       message: "CSV file not found, please build the geofeed first",
     });
-    assert.equal(hidden.headers.get("cache-control"), null);
+    // Same header hardening as every other miss (E1-F3 fix).
+    assert.equal(hidden.headers.get("cache-control"), "no-store");
 
     // A version whose bytes are gone, one whose length disagrees with its row,
     // and a gate that supplied no version reader at all are faults, not
@@ -174,7 +183,7 @@ test("an aliased number serves its record's version, not the file", async () => 
       assert.deepEqual(await dark.json(), {
         message: "CSV file not found, please build the geofeed first",
       });
-      assert.equal(dark.headers.get("cache-control"), null, kind);
+      assert.equal(dark.headers.get("cache-control"), "no-store", kind);
       assert.equal(read, false, kind);
     }
   } finally {

@@ -300,7 +300,13 @@ test(
             "src/app/api/locations/subdivisions/route.ts",
           ]) {
             const source = readFileSync(file, "utf8");
-            assert.match(source, /export\s+const\s+GET/);
+            // Either export shape serves a GET-only route: the plain handler
+            // reference or the public-read-budget wrapper around it.
+            assert.match(
+              source,
+              /export\s+(const\s+GET|async\s+function\s+GET)/,
+              file,
+            );
             assert.doesNotMatch(
               source,
               /export\s+(const|async\s+function)\s+(POST|PUT|PATCH|DELETE)/,

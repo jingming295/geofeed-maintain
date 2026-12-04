@@ -637,7 +637,7 @@ test(
           assert.deepEqual(await recordDark.json(), {
             message: "CSV file not found, please build the geofeed first",
           });
-          assert.equal(recordDark.headers.get("cache-control"), null);
+          assert.equal(recordDark.headers.get("cache-control"), "no-store");
           assert.equal((await feeds.read(sibling.publicId)).status, 200);
 
           assert.equal(
@@ -650,7 +650,7 @@ test(
           assert.deepEqual(await accountDark.json(), {
             message: "CSV file not found, please build the geofeed first",
           });
-          assert.equal(accountDark.headers.get("cache-control"), null);
+          assert.equal(accountDark.headers.get("cache-control"), "no-store");
 
           // Both aliases are still there and unmoved: the delete took the record
           // down through the shared gate, it did not delete the mapping.

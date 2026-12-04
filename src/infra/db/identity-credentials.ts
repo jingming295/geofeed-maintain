@@ -206,17 +206,12 @@ export class PostgresCredentials {
         });
       // Check source/pair/IP limits first so a single abusive IP cannot spend
       // the shared `login:account` budget and lock an account out globally.
-      const wait = await countBuckets(this.pool, sourceBuckets);
-      return countBuckets(
-        this.pool,
-        [
-          {
-            key: `login:account:${hash(account)}`,
-            limit: this.limits.loginAccount,
-          },
-        ],
-        wait,
-      );
+      // The account bucket itself is deliberately NOT counted here: a login
+      // try's account budget is charged only when the password fails, and a
+      // successful sign-in clears it (red-team E2-F5) — the lockout then only
+      // ever applies to failed tries, so knowing an address can never lock out
+      // a owner who still has the password.
+      return countBuckets(this.pool, sourceBuckets);
     }
     const buckets = [
       { key: `source:${hash(source)}`, limit: 1000 },
@@ -294,6 +289,12 @@ export class PostgresCredentials {
     const { email, wait } = await this.emailInput("register", source, input);
     const valid = validatePassword(password);
     await this.throttleMail("register", source, wait);
+    // Red-team E6-F1: a site-wide signup budget. The per-IP buckets fall when
+    // the edge trusts a forged header; this one has no source part, so header
+    // rotation cannot buy more of it. 200 new accounts per shared window is far
+    // above any legitimate single-operator signup use and one deny misses no
+    // honest request (retried keys join, and the window rolls every 15 min).
+    await countBuckets(this.pool, [{ key: "register:total", limit: 200 }]);
     const passwordHash = await hashPlainPassword(valid);
     await this.transaction(async (tx) => {
       const user = (
@@ -355,44 +356,79 @@ export class PostgresCredentials {
       !(await verifyPlainPassword(password, user)) ||
       user.deletedAt ||
       user.status === "disabled"
-    )
+    ) {
+      // Red-team E2-F5: only a failed try against a real account spends its
+      // account budget — the pre-check above no longer counts it, so a
+      // successful sign-in is what can clear it again.
+      await countBuckets(this.pool, [
+        {
+          key: `login:account:${hashBucketPart(email)}`,
+          limit: this.limits.loginAccount,
+        },
+      ]);
       throw new IdentityFailure("unauthenticated");
+    }
     // Expensive Argon2 work stays outside user locks; equality below proves the
     // exact credential just verified is still current before upgrading/issuing.
     const upgrade =
       user.credentialScheme !== "argon2id"
         ? await hashPlainPassword(password)
         : undefined;
-    return this.sessions.passwordSession(
-      user.id,
-      {
-        verify: async (context, tx) => {
-          const current = (
-            await tx.query<User>(`SELECT ${columns} FROM users WHERE id=$1`, [
-              context.userId,
-            ])
-          ).rows[0];
-          if (
-            !current ||
-            current.passwordHash !== user.passwordHash ||
-            current.credentialScheme !== user.credentialScheme ||
-            current.authVersion !== user.authVersion
-          )
-            throw new IdentityFailure("unauthenticated");
-          if (upgrade)
-            await tx.query(
-              "UPDATE users SET password_hash=$2,credential_scheme='argon2id',updated_at=clock_timestamp() WHERE id=$1",
-              [user.id, upgrade],
-            );
-          return {
-            passwordVerifiedAt: (
-              await tx.query("SELECT clock_timestamp() AS now")
-            ).rows[0].now as Date,
-          };
+    let issued;
+    try {
+      issued = await this.sessions.passwordSession(
+        user.id,
+        {
+          verify: async (context, tx) => {
+            const current = (
+              await tx.query<User>(`SELECT ${columns} FROM users WHERE id=$1`, [
+                context.userId,
+              ])
+            ).rows[0];
+            if (
+              !current ||
+              current.passwordHash !== user.passwordHash ||
+              current.credentialScheme !== user.credentialScheme ||
+              current.authVersion !== user.authVersion
+            )
+              throw new IdentityFailure("unauthenticated");
+            if (upgrade)
+              await tx.query(
+                "UPDATE users SET password_hash=$2,credential_scheme='argon2id',updated_at=clock_timestamp() WHERE id=$1",
+                [user.id, upgrade],
+              );
+            return {
+              passwordVerifiedAt: (
+                await tx.query("SELECT clock_timestamp() AS now")
+              ).rows[0].now as Date,
+            };
+          },
         },
-      },
-      deviceLabel,
+        deviceLabel,
+      );
+    } catch (error) {
+      // A race that failed after the password matched still counts as a
+      // failed try for the account budget; anything else (infrastructure)
+      // does not.
+      if (error instanceof IdentityFailure)
+        await countBuckets(this.pool, [
+          {
+            key: `login:account:${hashBucketPart(email)}`,
+            limit: this.limits.loginAccount,
+          },
+        ]);
+      throw error;
+    }
+    // Red-team E2-F5: a successful sign-in clears the account's login-failure
+    // budget. The `login:account` lockout then only ever applies to *failed*
+    // tries, so knowing an address cannot lock its owner out of a password
+    // they still have. The source/pair/IP buckets stay: one abusive source
+    // remains throttled even after the owner signs in.
+    await this.pool.query(
+      "DELETE FROM identity_rate_counters WHERE bucket=$1",
+      [`login:account:${hashBucketPart(email)}`],
     );
+    return issued;
   }
   private async tokenInput(
     action: PasswordAction,

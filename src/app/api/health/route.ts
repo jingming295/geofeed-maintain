@@ -43,8 +43,17 @@ export async function GET() {
     );
   } else if (report.event === "schema_behind") {
     console.error(
-      logLine("health", "schema_behind", { db: "up", schema: "behind", uptime }),
+      logLine("health", "schema_behind", {
+        db: "up",
+        schema: "behind",
+        uptime,
+      }),
     );
   }
-  return Response.json(report.body, { status: report.status });
+  return Response.json(report.body, {
+    status: report.status,
+    // Red-team E1-F2: every endpoint is uncacheable, the probe included — a
+    // cached "up" could mask an outage behind a proxy that kept the answer.
+    headers: { "cache-control": "no-store" },
+  });
 }

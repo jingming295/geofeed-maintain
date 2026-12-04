@@ -24,10 +24,17 @@ export type LegacyVersionReader = (
 // The one body this reader has always answered when a digit address has nothing
 // to serve, reused so a takedown and a number no record carries are
 // indistinguishable. It is the pre-migration contract and stays byte-for-byte.
+// Red-team E1-F3: the miss and fault answers carry no-store themselves — the
+// body is frozen, the headers are not part of that freeze, and a shared cache
+// must never keep an answer that can turn into a takedown.
+const missHeaders = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+};
 function notFound(): Response {
   return Response.json(
     { message: "CSV file not found, please build the geofeed first" },
-    { status: 404 },
+    { status: 404, headers: missHeaders },
   );
 }
 
@@ -37,7 +44,7 @@ function notFound(): Response {
 function unavailable(): Response {
   return Response.json(
     { message: "An error occurred while retrieving the CSV file." },
-    { status: 503 },
+    { status: 503, headers: missHeaders },
   );
 }
 
@@ -53,9 +60,12 @@ function describe(error: unknown): string {
 // The headers of a legacy 200. They are part of the published contract: the CSV
 // type and `public, max-age=0, must-revalidate` are what every third-party device
 // already read on the SQLite-era file, and the migrated answer keeps them.
+// Red-team E1-F3: nosniff rides along — an additive hardening header changes no
+// device's parsing, while a text sniff must never reinterpret the CSV.
 const hitHeaders = {
   "Content-Type": "application/geofeed+csv",
   "Cache-Control": "public, max-age=0, must-revalidate",
+  "X-Content-Type-Options": "nosniff",
 };
 
 /**
