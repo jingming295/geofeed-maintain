@@ -45,6 +45,9 @@ next-env.d.ts
 /backups
 /fixtures
 
+# 本机运行记录含演示凭据，绝不入库（防 clone 后暴露；原仅靠 .git/info/exclude 本地保护）
+Geofeed-Maintain-LOCAL-RUN.md
+
 # 允许提交示例配置
 !.env.example
 !.env.postgres.example
