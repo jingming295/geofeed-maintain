@@ -12,6 +12,8 @@ import {
   parseAsnId,
   parseCidr,
   cidrMaxLength,
+  defaultPrefixSort,
+  pageSort,
   parseListQuery,
   prefixLimitDefault,
   prefixLimitMax,
@@ -258,6 +260,7 @@ test(
             limit: prefixLimitDefault,
             after: null,
             q: null,
+            sort: "network",
           });
           assert.equal(query("?limit=1").limit, 1);
           assert.equal(query("?limit=0").limit, 1);
@@ -303,6 +306,83 @@ test(
             query(`?q=${"a".repeat(cidrMaxLength)}`).q,
             "a".repeat(cidrMaxLength),
           );
+        },
+      );
+
+      await t.test(
+        "sort is one known order, and a cursor belongs to its own order",
+        () => {
+          const query = (search: string) =>
+            parseListQuery(new URL(`https://catalog.example/x${search}`));
+          assert.equal(defaultPrefixSort, "network");
+          for (const sort of ["network", "-network", "location", "-location"])
+            assert.equal(query(`?sort=${sort}`).sort, sort);
+          const network = `192.0.2.0/24,${asnA}`;
+          // A network cursor reads the same under either network direction,
+          // with no country field at all.
+          for (const sort of ["", "&sort=network", "&sort=-network"])
+            assert.deepEqual(
+              query(`?after=${encodeURIComponent(network)}${sort}`).after,
+              { cidr: "192.0.2.0/24", id: asnA },
+              sort,
+            );
+          for (const sort of ["location", "-location"]) {
+            assert.deepEqual(
+              query(
+                `?sort=${sort}&after=${encodeURIComponent(`US,${network}`)}`,
+              ).after,
+              { cidr: "192.0.2.0/24", id: asnA, countryCode: "US" },
+            );
+            // An unlocated row's cursor has an empty code.
+            assert.deepEqual(
+              query(`?sort=${sort}&after=${encodeURIComponent(`,${network}`)}`)
+                .after,
+              { cidr: "192.0.2.0/24", id: asnA, countryCode: null },
+            );
+          }
+          for (const search of [
+            "?sort=country",
+            "?sort=",
+            "?sort=Location",
+            "?sort=%20location",
+            "?sort=location%20",
+            "?sort=--network",
+            "?sort=+network",
+            "?sort=network&sort=network",
+            "?sort=location&sort=-location",
+            // A cursor of the other order.
+            `?sort=location&after=${encodeURIComponent(network)}`,
+            `?sort=-location&after=${encodeURIComponent(network)}`,
+            `?after=${encodeURIComponent(`US,${network}`)}`,
+            `?sort=-network&after=${encodeURIComponent(`US,${network}`)}`,
+            `?after=${encodeURIComponent(`,${network}`)}`,
+            // A location cursor's own shape.
+            `?sort=location&after=${encodeURIComponent(`us,${network}`)}`,
+            `?sort=location&after=${encodeURIComponent(`USA,${network}`)}`,
+            `?sort=location&after=${encodeURIComponent(`U,${network}`)}`,
+            `?sort=location&after=${encodeURIComponent(`US,192.0.2.1/24,${asnA}`)}`,
+            `?sort=location&after=${encodeURIComponent(`US,,${asnA}`)}`,
+            `?sort=location&after=${encodeURIComponent(`US,192.0.2.0/24,notauuid`)}`,
+            `?sort=location&after=${encodeURIComponent(`US,US,${network}`)}`,
+            "?sort=location&after=",
+          ])
+            invalid(() => query(search));
+
+          // The page reads its own address leniently: anything else is the
+          // default order.
+          for (const sort of ["network", "-network", "location", "-location"])
+            assert.equal(pageSort(sort), sort);
+          for (const value of [
+            undefined,
+            "",
+            "junk",
+            "Location",
+            ["location"],
+            ["location", "-location"],
+            null,
+            42,
+          ])
+            assert.equal(pageSort(value), "network");
         },
       );
 
@@ -528,6 +608,218 @@ test(
             (
               await handlers.list(
                 get(undefined, `${path(target)}?q=a&q=b`),
+                target,
+              )
+            ).status,
+            401,
+          );
+        },
+      );
+
+      await t.test(
+        "the whole record sorts by network or by country or region name, both ways, across pages",
+        async () => {
+          const id = await user();
+          const session = await full(id);
+          const token = session.token;
+          const target = await asn(id, 64540);
+          // Names that byte order would get wrong: "Åland Islands" belongs with
+          // the A's and a lower-case "bahamas" with the B's (the database is
+          // C.UTF-8). Two countries share a name, so the code breaks the tie,
+          // and a retired one sorts by the name it keeps.
+          await admin.query(
+            `INSERT INTO countries (code, name) VALUES
+               ('AX', 'Åland Islands'), ('BS', 'bahamas'), ('DE', 'Germany'),
+               ('HK', 'Hong Kong'), ('JP', 'Japan'), ('SG', 'Singapore'),
+               ('QN', 'Testland'), ('QM', 'Testland'), ('US', 'United States')`,
+          );
+          await admin.query(
+            "INSERT INTO countries (code, name, retired_at) VALUES ('AN', 'Netherlands Antilles', clock_timestamp())",
+          );
+          // Location ascending, each group in network order; the unlocated
+          // group comes first. The network order of the cidrs disagrees with
+          // the countries' on purpose.
+          const groups: [string | null, string[]][] = [
+            [null, ["10.0.0.0/8", "192.0.2.0/24", "2001:db8:ff::/48"]],
+            ["AX", ["198.51.100.0/24"]],
+            ["BS", ["203.0.113.0/24"]],
+            ["DE", ["9.0.0.0/8", "2001:db8:1::/48"]],
+            ["HK", ["100.64.0.0/10"]],
+            ["JP", ["11.0.0.0/8", "172.16.0.0/12"]],
+            ["AN", ["12.0.0.0/8"]],
+            ["SG", ["8.0.0.0/8"]],
+            ["QM", ["13.0.0.0/8", "14.0.0.0/8"]],
+            ["QN", ["15.0.0.0/8"]],
+            ["US", ["1.0.0.0/8", "2001:db8:2::/48"]],
+          ];
+          // Inserted backwards, so neither insertion nor id order helps.
+          for (const [code, list] of [...groups].reverse())
+            for (const cidr of [...list].reverse())
+              await admin.query(
+                "INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, country_code) VALUES ($1,$2,$3::cidr,$4)",
+                [id, target, cidr, code],
+              );
+          const revisionBefore = (
+            await admin.query("SELECT revision FROM user_asns WHERE id=$1", [
+              target,
+            ])
+          ).rows[0].revision;
+          const ascending = groups.flatMap(([, list]) => list);
+          const descending = [...groups.slice(1).reverse(), groups[0]].flatMap(
+            ([, list]) => list,
+          );
+          const network = (
+            await admin.query(
+              "SELECT canonical_cidr::text AS cidr FROM prefixes WHERE user_asn_id=$1 ORDER BY canonical_cidr, id",
+              [target],
+            )
+          ).rows.map((row) => row.cidr as string);
+          assert.equal(network.length, ascending.length);
+          const expected: Record<string, string[]> = {
+            network,
+            "-network": [...network].reverse(),
+            location: ascending,
+            "-location": descending,
+          };
+
+          for (const [sort, order] of Object.entries(expected)) {
+            // One page holds everything.
+            const whole = await page(token, target, `?limit=200&sort=${sort}`);
+            assert.deepEqual(cidrs(whole.prefixes), order, sort);
+            assert.equal(whole.nextAfter, null);
+            // Two at a time to the end: every row once, the order intact.
+            const walked: string[] = [];
+            const ids: string[] = [];
+            let after: string | null = null;
+            let requests = 0;
+            do {
+              const data: Awaited<ReturnType<typeof page>> = await page(
+                token,
+                target,
+                `?limit=2&sort=${sort}${after ? `&after=${encodeURIComponent(after)}` : ""}`,
+              );
+              requests += 1;
+              assert.ok(requests <= order.length, "the walk must terminate");
+              assert.ok(data.prefixes.length <= 2);
+              walked.push(...cidrs(data.prefixes));
+              ids.push(...data.prefixes.map((row) => row.id));
+              after = data.nextAfter;
+              if (after !== null)
+                assert.match(
+                  after,
+                  sort.endsWith("location")
+                    ? /^([A-Z]{2})?,[^,]+,[0-9a-f-]{36}$/
+                    : /^[^,]+,[0-9a-f-]{36}$/,
+                  sort,
+                );
+            } while (after !== null);
+            assert.deepEqual(walked, order, `walk ${sort}`);
+            assert.equal(new Set(ids).size, ids.length);
+          }
+
+          // A location cursor carries the code of its row, empty when unlocated.
+          const first = await page(token, target, "?limit=2&sort=location");
+          assert.equal(
+            first.nextAfter,
+            `,${first.prefixes[1].cidr},${first.prefixes[1].id}`,
+          );
+          const fromUs = await page(token, target, "?limit=1&sort=-location");
+          assert.equal(
+            fromUs.nextAfter,
+            `US,1.0.0.0/8,${fromUs.prefixes[0].id}`,
+          );
+
+          // A search keeps the order and only the matches.
+          assert.deepEqual(
+            cidrs(
+              (await page(token, target, "?q=2001&sort=location")).prefixes,
+            ),
+            ["2001:db8:ff::/48", "2001:db8:1::/48", "2001:db8:2::/48"],
+          );
+          assert.deepEqual(
+            cidrs(
+              (await page(token, target, "?q=2001&sort=-location")).prefixes,
+            ),
+            ["2001:db8:2::/48", "2001:db8:1::/48", "2001:db8:ff::/48"],
+          );
+          const searched: string[] = [];
+          let after: string | null = null;
+          do {
+            const data: Awaited<ReturnType<typeof page>> = await page(
+              token,
+              target,
+              `?limit=1&q=.0.0.0%2F8&sort=-location${after ? `&after=${encodeURIComponent(after)}` : ""}`,
+            );
+            searched.push(...cidrs(data.prefixes));
+            after = data.nextAfter;
+            assert.ok(searched.length <= 20, "the walk must terminate");
+          } while (after !== null);
+          assert.deepEqual(
+            searched,
+            descending.filter((cidr) => cidr.endsWith(".0.0.0/8")),
+          );
+
+          // Without a sort the answer is the network order, byte for byte the
+          // same as asking for it, cursor included.
+          for (const search of ["?limit=3", "?limit=3&q=0"]) {
+            const plain = await handlers.list(
+              get(token, `${path(target)}${search}`),
+              target,
+            );
+            const explicit = await handlers.list(
+              get(token, `${path(target)}${search}&sort=network`),
+              target,
+            );
+            const text = await plain.text();
+            assert.equal(text, await explicit.text());
+            assert.match(
+              JSON.parse(text).data.nextAfter,
+              /^[0-9.]+\/[0-9]+,[0-9a-f-]{36}$/,
+            );
+          }
+
+          // Sorting never writes.
+          assert.equal(
+            (
+              await admin.query("SELECT revision FROM user_asns WHERE id=$1", [
+                target,
+              ])
+            ).rows[0].revision,
+            revisionBefore,
+          );
+
+          // A bad sort or a cursor of the other order is refused before any
+          // transaction: the dead pool would answer 503 otherwise.
+          const deadPool = createPostgresPool({ ...config, searchPath: name });
+          await deadPool.end();
+          const dead = prefixHandlers(() => ({
+            prefixes: new PostgresPrefixes(new PostgresIdentityStore(deadPool)),
+            origin,
+          }));
+          const networkCursor = encodeURIComponent(`1.0.0.0/8,${id}`);
+          const locationCursor = encodeURIComponent(`US,1.0.0.0/8,${id}`);
+          for (const search of [
+            "?sort=country",
+            "?sort=",
+            "?sort=network&sort=network",
+            `?sort=location&after=${networkCursor}`,
+            `?after=${locationCursor}`,
+            `?sort=-network&after=${locationCursor}`,
+          ])
+            for (const api of [handlers, dead]) {
+              const response = await api.list(
+                get(token, `${path(target)}${search}`),
+                target,
+              );
+              assert.equal(response.status, 400, search);
+              assert.equal(response.headers.get("cache-control"), "no-store");
+              assert.equal((await response.json()).code, "invalid_request");
+            }
+          // An anonymous caller still learns nothing about the sort.
+          assert.equal(
+            (
+              await handlers.list(
+                get(undefined, `${path(target)}?sort=country`),
                 target,
               )
             ).status,

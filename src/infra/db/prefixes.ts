@@ -3,6 +3,7 @@ import type { IdentityTransaction } from "../../modules/identity/ports/store";
 import { CatalogFailure } from "../../modules/catalog/domain/user-asn";
 import type {
   PrefixListQuery,
+  PrefixSort,
   PrefixListRecord,
   PrefixLocationRecord,
 } from "../../modules/catalog/domain/prefix";
@@ -93,6 +94,61 @@ const withRouteState = (row: ListedPrefixRow): PrefixListRecord => ({
   lastSeenAt: row.last_seen_at,
 });
 
+// The location key of a row: located or not, the country or region's name in
+// ICU root collation (letters, not bytes: the database is C.UTF-8, and "Åland
+// Islands" belongs near the A's, lower case beside upper case), then its code,
+// so two countries of the same name stay apart. A retired country or region
+// keeps its name and sorts by it.
+const locationKey = `(prefixes.country_code IS NOT NULL,
+    COALESCE(c.name, '') COLLATE "und-x-icu",
+    COALESCE(prefixes.country_code, ''))`;
+// The same key for the cursor's row, from the code it carries (`$5`, empty when
+// unlocated). The name is read now, so a rename between two pages moves rows
+// the way a registry insert does, never twice.
+const cursorLocationKey = `($5::text <> '',
+    COALESCE((SELECT name FROM countries WHERE code = $5::text), '') COLLATE "und-x-icu",
+    $5::text)`;
+const networkAfter =
+  "(prefixes.canonical_cidr, prefixes.id) > ($3::cidr, $4::uuid)";
+
+/**
+ * ORDER BY and keyset for one sort. Network order is the `(canonical_cidr, id)`
+ * keyset as it always was, or its mirror. Location order mixes directions —
+ * the countries may turn round, the networks inside one never do — so one row
+ * comparison cannot carry it: the key is split into the location part and the
+ * network part. The cursor binds `$3` cidr, `$4` id and, in location order,
+ * `$5` the country or region code.
+ */
+function listOrder(sort: PrefixSort): {
+  location: boolean;
+  orderBy: string;
+  keyset: string;
+} {
+  if (sort === "network")
+    return {
+      location: false,
+      orderBy: "prefixes.canonical_cidr, prefixes.id",
+      keyset: `(prefixes.canonical_cidr > $3::cidr
+               OR (prefixes.canonical_cidr = $3::cidr AND prefixes.id > $4))`,
+    };
+  if (sort === "-network")
+    return {
+      location: false,
+      orderBy: "prefixes.canonical_cidr DESC, prefixes.id DESC",
+      keyset: "(prefixes.canonical_cidr, prefixes.id) < ($3::cidr, $4::uuid)",
+    };
+  const desc = sort === "-location" ? " DESC" : "";
+  return {
+    location: true,
+    orderBy: `prefixes.country_code IS NOT NULL${desc},
+           COALESCE(c.name, '') COLLATE "und-x-icu"${desc},
+           COALESCE(prefixes.country_code, '')${desc},
+           prefixes.canonical_cidr, prefixes.id`,
+    keyset: `(${locationKey} ${desc ? "<" : ">"} ${cursorLocationKey}
+               OR (${locationKey} = ${cursorLocationKey} AND ${networkAfter}))`,
+  };
+}
+
 // Catalog adapter for prefixes under a user-owned ASN record. Ownership is
 // never accepted as input: every operation runs inside the identity store's
 // authorized transaction, which derives the actor from the opaque token and
@@ -109,25 +165,29 @@ export class PostgresPrefixes {
       const asn = await resolveOwnAsn(tx, actor.user.id, asnId);
       if (!asn.rows[0]) throw new CatalogFailure("not_found");
       const args: (string | number)[] = [actor.user.id, asnId];
+      const order = listOrder(query.sort);
       let keyset = "";
       if (query.after) {
         args.push(query.after.cidr, query.after.id);
-        keyset = `AND (canonical_cidr > $3::cidr
-               OR (canonical_cidr = $3::cidr AND id > $4))`;
+        if (order.location) args.push(query.after.countryCode ?? "");
+        keyset = `AND ${order.keyset}`;
       }
       let search = "";
       if (query.q) {
         // Search text is data, never a pattern: its wildcards match themselves.
         args.push(`%${query.q.replace(/[\\%_]/g, "\\$&")}%`);
-        search = `AND canonical_cidr::text ILIKE $${args.length} ESCAPE '\\'`;
+        search = `AND prefixes.canonical_cidr::text ILIKE $${args.length} ESCAPE '\\'`;
       }
       args.push(query.limit + 1);
+      // The countries join exists only for location order; network order reads
+      // exactly the statement it always did.
       const result = await tx.query<ListedPrefixRow>(
-        `SELECT id, canonical_cidr::text AS cidr, ${locationColumns},
-                route_active, last_seen_at
-         FROM prefixes
-         WHERE user_id = $1 AND user_asn_id = $2 ${keyset} ${search}
-         ORDER BY prefixes.canonical_cidr, prefixes.id
+        `SELECT prefixes.id, prefixes.canonical_cidr::text AS cidr,
+                ${locationColumns}, route_active, last_seen_at
+         FROM prefixes${order.location ? " LEFT JOIN countries c ON c.code = prefixes.country_code" : ""}
+         WHERE prefixes.user_id = $1 AND prefixes.user_asn_id = $2
+           ${keyset} ${search}
+         ORDER BY ${order.orderBy}
          LIMIT $${args.length}`,
         args,
       );
@@ -138,7 +198,9 @@ export class PostgresPrefixes {
         prefixes: page,
         nextAfter:
           result.rows.length > query.limit && last
-            ? `${last.cidr},${last.id}`
+            ? order.location
+              ? `${last.countryCode ?? ""},${last.cidr},${last.id}`
+              : `${last.cidr},${last.id}`
             : null,
       };
     });

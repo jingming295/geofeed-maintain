@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { PrefixManager } from "@/components/catalog/prefix-manager";
 import { RecordHeader } from "@/components/app/record-header";
 import { loadOverview } from "@/server/overview";
-import { parseAsnId } from "@/modules/catalog/domain/prefix";
+import { pageSort, parseAsnId } from "@/modules/catalog/domain/prefix";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import { requirePageIdentity } from "@/server/identity/page";
 
@@ -16,8 +16,10 @@ export const metadata: Metadata = {
 // own authorized transaction; this check never becomes durable authority.
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ asnId: string }>;
+  searchParams: Promise<{ sort?: string | string[] }>;
 }) {
   try {
     await requirePageIdentity("private_read");
@@ -26,6 +28,9 @@ export default async function Page({
     throw error;
   }
   const { asnId } = await params;
+  // The list's order lives in the address; one the page cannot read opens the
+  // default network order rather than an error.
+  const { sort } = await searchParams;
   // A malformed path id renders 404 here instead of a working-looking page
   // whose first fetch fails with unrelated validation copy. A well-formed id
   // is also what makes the client's URL interpolation safe.
@@ -53,7 +58,11 @@ export default async function Page({
       <div className="ledger-panel">
         {/* The retired count heads the list, above the rows it marks; a save's
             refresh reads it again with the sentence. */}
-        <PrefixManager asnId={asnId} retired={record?.retired ?? 0} />
+        <PrefixManager
+          asnId={asnId}
+          retired={record?.retired ?? 0}
+          initialSort={pageSort(sort)}
+        />
       </div>
     </section>
   );

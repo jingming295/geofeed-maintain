@@ -3,7 +3,13 @@
 // plus CHROMIUM_EXECUTABLE pointing at a browser:
 //   npx tsx tests/browser/prefix-search.ts
 // What only a real server and page can show: manual add answers 405 over HTTP and
-// writes nothing, and the search box behaves as the plan's matrix says.
+// writes nothing, the search box behaves as the plan's matrix says, and the
+// Network and Location headers sort the whole record (by click, Enter and
+// Space), keep the order in the address across a reload, back and forward,
+// continue it through Load more, a search and a deep link, open `?sort=junk`
+// as the default, and leave no horizontal scroll at 390px. The database's
+// public schema must be migrated; the five countries it needs are added when
+// missing.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -30,11 +36,35 @@ async function main() {
   const asNumber = 4_000_000_000 + Math.floor(Math.random() * 100_000_000);
   const record = await rows.record(user, asNumber);
   const empty = await rows.record(user, asNumber + 1);
+  // Five countries or regions, in name order; the first three networks have
+  // no location, the rest go round the five, so every group spans the page
+  // boundary somewhere.
+  const codes = ["DE", "HK", "JP", "SG", "US"];
+  const names = ["Germany", "Hong Kong", "Japan", "Singapore", "United States"];
+  await admin.query(
+    "INSERT INTO countries (code, name) SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT (code) DO NOTHING",
+    [codes, names],
+  );
+  assert.deepEqual(
+    (
+      await admin.query(
+        "SELECT name FROM countries WHERE code = ANY($1) ORDER BY code",
+        [codes],
+      )
+    ).rows.map((row) => row.name),
+    names,
+  );
+  const countryOf = (i: number) => (i < 3 ? null : codes[i % 5]);
   for (let i = 0; i < pageSize + 20; i++)
     await admin.query(
-      "INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, route_active) VALUES ($1, $2, $3::cidr, true)",
-      [user, record.id, `10.0.${i}.0/24`],
+      "INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, route_active, country_code) VALUES ($1, $2, $3::cidr, true, $4)",
+      [user, record.id, `10.0.${i}.0/24`, countryOf(i)],
     );
+  const all = Array.from({ length: pageSize + 20 }, (_, i) => i);
+  const inGroup = (code: string | null) =>
+    all.filter((i) => countryOf(i) === code).map((i) => `10.0.${i}.0/24`);
+  const byLocation = [null, ...codes].flatMap(inGroup);
+  const byLocationDesc = [...[...codes].reverse(), null].flatMap(inGroup);
   const token = await rows.full(user);
   const count = async () =>
     (
@@ -166,6 +196,241 @@ async function main() {
       (await cells().allTextContents()).join() === "10.0.2.0/24",
       await cells().allTextContents(),
     );
+
+    // Sorting. The headers are buttons inside the column headers.
+    await box.fill("");
+    await settle();
+    const header = (name: string) =>
+      page.locator("main thead th", {
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const sortButton = (name: string) =>
+      page.locator("main thead").getByRole("button", { name, exact: true });
+    const ariaSort = async () => [
+      await header("Network").getAttribute("aria-sort"),
+      await header("Location").getAttribute("aria-sort"),
+    ];
+    const sortParam = () => new URL(page.url()).searchParams.getAll("sort");
+    const locations = () =>
+      page.locator("main tbody tr td:nth-child(4)").allTextContents();
+    check(
+      "network ascending by default",
+      JSON.stringify(await ariaSort()) === JSON.stringify(["ascending", null]),
+      await ariaSort(),
+    );
+    check("no sort in the address", sortParam().length === 0, page.url());
+
+    await sortButton("Location").click();
+    await settle();
+    check(
+      "Location sorts the whole record, unlocated first",
+      (await cells().allTextContents()).join() ===
+        byLocation.slice(0, pageSize).join(),
+      await cells().allTextContents(),
+    );
+    const firstLocations: string[] = await locations();
+    check(
+      "the location column reads in name order",
+      firstLocations.slice(0, 3).every((text) => text === "No location") &&
+        firstLocations[3].includes("Germany"),
+      firstLocations.slice(0, 5),
+    );
+    check(
+      "aria-sort follows Location",
+      JSON.stringify(await ariaSort()) === JSON.stringify([null, "ascending"]),
+      await ariaSort(),
+    );
+    check(
+      "the address says location",
+      sortParam().join() === "location",
+      page.url(),
+    );
+    check(
+      "focus stays on the header",
+      await sortButton("Location").evaluate(
+        (e: Element) => e === document.activeElement,
+      ),
+    );
+
+    // The second click turns it round; the rows stay, without Loading, until
+    // the answer lands.
+    await page.route(
+      /[?&]sort=-location(&|$)/,
+      async (route: { continue(): void }) => {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        route.continue();
+      },
+    );
+    await sortButton("Location").click();
+    await page.waitForTimeout(250);
+    check(
+      "rows stay while the new order loads",
+      (await cells().count()) === pageSize &&
+        (await page.getByText("Loading…").count()) === 0 &&
+        (await cells().first().textContent()) === byLocation[0],
+    );
+    await page.waitForTimeout(900);
+    await page.unroute(/[?&]sort=-location(&|$)/);
+    check(
+      "the second click reverses the countries, unlocated last",
+      (await cells().allTextContents()).join() ===
+        byLocationDesc.slice(0, pageSize).join(),
+      await cells().allTextContents(),
+    );
+    check(
+      "aria-sort descending",
+      JSON.stringify(await ariaSort()) === JSON.stringify([null, "descending"]),
+      await ariaSort(),
+    );
+    check("the address says -location", sortParam().join() === "-location");
+
+    await page.reload();
+    await page.locator("main tbody tr").first().waitFor();
+    await settle();
+    check(
+      "a reload keeps the order",
+      JSON.stringify(await ariaSort()) ===
+        JSON.stringify([null, "descending"]) &&
+        (await cells().first().textContent()) === byLocationDesc[0],
+      await ariaSort(),
+    );
+
+    await page.getByRole("button", { name: "Load more" }).click();
+    await page
+      .getByRole("button", { name: "Load more" })
+      .waitFor({ state: "detached" });
+    await settle();
+    const loaded = await cells().allTextContents();
+    check(
+      "Load more continues the order to the end, every row once",
+      loaded.join() === byLocationDesc.join() &&
+        new Set(loaded).size === loaded.length,
+      loaded.length,
+    );
+
+    // Back and forward reopen the order the address holds.
+    await page.goto(`${origin}/manage/asns/${empty.id}`);
+    await page.getByText("Refresh from registry").last().waitFor();
+    await page.goBack();
+    await page.locator("main tbody tr").first().waitFor();
+    await settle();
+    check(
+      "back reopens the order",
+      sortParam().join() === "-location" &&
+        JSON.stringify(await ariaSort()) ===
+          JSON.stringify([null, "descending"]) &&
+        (await cells().first().textContent()) === byLocationDesc[0],
+      await ariaSort(),
+    );
+
+    // The keyboard: Enter on the other column starts it ascending, which is
+    // the default and leaves the address; Space turns it round.
+    await sortButton("Network").focus();
+    await page.keyboard.press("Enter");
+    await settle();
+    check(
+      "Enter sorts by network ascending",
+      JSON.stringify(await ariaSort()) ===
+        JSON.stringify(["ascending", null]) &&
+        (await cells().first().textContent()) === "10.0.0.0/24",
+      await ariaSort(),
+    );
+    check("the default leaves the address", sortParam().length === 0);
+    await page.keyboard.press("Space");
+    await settle();
+    check(
+      "Space reverses it",
+      JSON.stringify(await ariaSort()) ===
+        JSON.stringify(["descending", null]) &&
+        (await cells().first().textContent()) === `10.0.${pageSize + 19}.0/24`,
+      await ariaSort(),
+    );
+    const focused = sortButton("Network");
+    check(
+      "focus stays, with the solid ring",
+      (await focused.evaluate((e: Element) => e === document.activeElement)) &&
+        // The Button ring: an opaque 3px ring in the accent colour.
+        /rgb\(\d+, \d+, \d+\) 0px 0px 0px 3px/.test(
+          await focused.evaluate((e: Element) => getComputedStyle(e).boxShadow),
+        ),
+      await focused.evaluate((e: Element) => getComputedStyle(e).boxShadow),
+    );
+    check("the address says -network", sortParam().join() === "-network");
+
+    // A search keeps the order and the order keeps the search.
+    await sortButton("Location").click();
+    await settle();
+    await box.fill("10.0.6");
+    await settle();
+    const matches = (list: string[]) =>
+      list.filter((cidr) => cidr.includes("10.0.6"));
+    check(
+      "a search answers in the current order",
+      (await cells().allTextContents()).join() === matches(byLocation).join(),
+      await cells().allTextContents(),
+    );
+    await sortButton("Location").click();
+    await settle();
+    check(
+      "a new order keeps the search",
+      (await cells().allTextContents()).join() ===
+        matches(byLocationDesc).join(),
+      await cells().allTextContents(),
+    );
+    await box.fill("");
+    await settle();
+
+    // A deep link finds its row in any order and leaves the order in the
+    // address; 10.0.64.0/24 is past the first page in location order.
+    await page.goto(
+      `${origin}/manage/asns/${record.id}?sort=location&prefix=10.0.64.0%2F24`,
+    );
+    const marked = page.locator("main tbody tr.ring-2");
+    await marked.waitFor();
+    check(
+      "the deep link finds its row in location order",
+      (await marked.locator("td").first().textContent()) === "10.0.64.0/24",
+    );
+    check(
+      "only the deep link leaves the address",
+      sortParam().join() === "location" &&
+        !new URL(page.url()).searchParams.has("prefix"),
+      page.url(),
+    );
+
+    await page.goto(`${origin}/manage/asns/${record.id}?sort=junk`);
+    await page.locator("main tbody tr").first().waitFor();
+    await settle();
+    check(
+      "an unreadable order opens the default",
+      JSON.stringify(await ariaSort()) ===
+        JSON.stringify(["ascending", null]) &&
+        (await cells().first().textContent()) === "10.0.0.0/24" &&
+        (await page.getByText("could not be read").count()) === 0,
+      await ariaSort(),
+    );
+
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(`${origin}/manage/asns/${record.id}?sort=-location`);
+    await page.locator("main tbody tr").first().waitFor();
+    await settle();
+    check(
+      "no horizontal scroll at 390px",
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    );
+    check(
+      "both sort headers fit their table at 390px",
+      await page.evaluate(() => {
+        const table = document.querySelector("main table");
+        const wrap = table?.parentElement;
+        return !!wrap && wrap.scrollWidth <= wrap.clientWidth;
+      }),
+    );
+    await page.setViewportSize({ width: 1440, height: 800 });
 
     await page.goto(`${origin}/manage/asns/${empty.id}`);
     await page.getByText("Refresh from registry").last().waitFor();

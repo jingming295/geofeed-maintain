@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
-import { RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, RefreshCw } from "lucide-react";
 import {
   floatLine,
   ledgerCard,
@@ -24,7 +24,10 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   cidrMaxLength,
+  defaultPrefixSort,
+  pageSort,
   prefixLimitDefault,
+  type PrefixSort,
 } from "@/modules/catalog/domain/prefix";
 import {
   accountLimited,
@@ -354,11 +357,42 @@ function RetiredSubdivisionForm({
   );
 }
 
+// The two sortable columns. A click on the one in use turns its direction
+// round; a click on the other starts it ascending.
+type SortColumn = "network" | "location";
+
+function nextSort(current: PrefixSort, column: SortColumn): PrefixSort {
+  if (current === column) return `-${column}`;
+  return column;
+}
+
+// The address keeps the order, and drops it when it is the default, so a
+// plain link and a reload open the same list. Every other parameter stays;
+// no history entry is added.
+function writeSortToAddress(sort: PrefixSort) {
+  const url = new URL(window.location.href);
+  if (sort === defaultPrefixSort) url.searchParams.delete("sort");
+  else url.searchParams.set("sort", sort);
+  window.history.replaceState(
+    null,
+    "",
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+}
+
+function readSortFromAddress(): PrefixSort {
+  const values = new URLSearchParams(window.location.search).getAll("sort");
+  return pageSort(values.length === 1 ? values[0] : undefined);
+}
+
 export function PrefixManager({
   asnId,
   retired,
+  initialSort,
 }: {
   asnId: string;
+  /** The order the address asked for, as the server read it. */
+  initialSort: PrefixSort;
   /**
    * The record's prefixes on a code ISO 3166 no longer lists (epic 10, story
    * 3), as the server counted them for the page. A save's `router.refresh()`
@@ -381,6 +415,11 @@ export function PrefixManager({
   // continue the list its cursor came from.
   const wantedTerm = useRef("");
   const shownTerm = useRef("");
+  // The same pair for the order: the header shows the wanted one at once, and
+  // "Load more" and the deep-link chase continue the order of the rows shown.
+  const [sort, setSort] = useState<PrefixSort>(initialSort);
+  const wantedSort = useRef<PrefixSort>(initialSort);
+  const shownSort = useRef<PrefixSort>(initialSort);
   // Every replacement of the list takes a number and only the newest may commit,
   // so a slow answer can never overwrite a later one. Committing takes a number
   // too: a page still in flight was extending the rows that just went away.
@@ -461,9 +500,9 @@ export function PrefixManager({
   const locatedRow = useRef<HTMLTableRowElement | null>(null);
 
   const fetchPage = useCallback(
-    async (searchTerm: string, after?: string) => {
+    async (searchTerm: string, order: PrefixSort, after?: string) => {
       const { status, result } = await call(
-        `${api}?limit=${prefixLimitDefault}${searchTerm ? `&q=${encodeURIComponent(searchTerm)}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`,
+        `${api}?limit=${prefixLimitDefault}${searchTerm ? `&q=${encodeURIComponent(searchTerm)}` : ""}${order === defaultPrefixSort ? "" : `&sort=${order}`}${after ? `&after=${encodeURIComponent(after)}` : ""}`,
       );
       const data =
         status === 200 && result?.code === 0
@@ -474,36 +513,43 @@ export function PrefixManager({
     [api],
   );
 
-  const applyPage = useCallback((page: Page, searchTerm: string) => {
-    shownTerm.current = searchTerm;
-    // Fewer rows can shorten a scrolled page, and the browser would then pull the
-    // scroll position, and the toolbar with it, back up. While searching, the list
-    // area reaches at least to the bottom of the viewport so nothing moves.
-    const area = listArea.current;
-    if (area)
-      area.style.minHeight =
-        searchTerm && window.scrollY > 0
-          ? `${Math.max(0, window.innerHeight - area.getBoundingClientRect().top)}px`
-          : "";
-    setPrefixes(page.prefixes);
-    setNextAfter(page.nextAfter);
-    setMessage(
-      page.prefixes.length > 0
-        ? ""
-        : searchTerm
-          ? `No prefixes match “${searchTerm}”.`
-          : "No prefixes yet. Use Refresh from registry to read this record’s networks.",
-    );
-  }, []);
+  const applyPage = useCallback(
+    (page: Page, searchTerm: string, order: PrefixSort) => {
+      shownTerm.current = searchTerm;
+      shownSort.current = order;
+      // Fewer rows can shorten a scrolled page, and the browser would then pull the
+      // scroll position, and the toolbar with it, back up. While searching, the list
+      // area reaches at least to the bottom of the viewport so nothing moves.
+      const area = listArea.current;
+      if (area)
+        area.style.minHeight =
+          searchTerm && window.scrollY > 0
+            ? `${Math.max(0, window.innerHeight - area.getBoundingClientRect().top)}px`
+            : "";
+      setPrefixes(page.prefixes);
+      setNextAfter(page.nextAfter);
+      setMessage(
+        page.prefixes.length > 0
+          ? ""
+          : searchTerm
+            ? `No prefixes match “${searchTerm}”.`
+            : "No prefixes yet. Use Refresh from registry to read this record’s networks.",
+      );
+    },
+    [],
+  );
 
   const readFirstPage = useCallback(
     async (searchTerm: string): Promise<FirstPage> => {
       listRequest.current += 1;
       const request = listRequest.current;
       listPending.current = true;
+      // The order is taken now: a newer one asked for meanwhile starts its own
+      // request, which supersedes this one.
+      const order = wantedSort.current;
       let answer: Awaited<ReturnType<typeof fetchPage>>;
       try {
-        answer = await fetchPage(searchTerm);
+        answer = await fetchPage(searchTerm, order);
       } catch {
         if (request !== listRequest.current) return { outcome: "superseded" };
         listPending.current = false;
@@ -524,6 +570,7 @@ export function PrefixManager({
       applyPage(
         { prefixes: data.prefixes as PrefixView[], nextAfter: data.nextAfter },
         searchTerm,
+        order,
       );
       return { outcome: "applied" };
     },
@@ -543,8 +590,14 @@ export function PrefixManager({
   }, []);
 
   useEffect(() => {
-    /* eslint-disable-next-line react-hooks/set-state-in-effect -- every state
-       write in the read happens after its first await, never in this tick. */
+    // The address is the order's source of truth: back and forward may restore
+    // a page the router kept with the order it was first served with.
+    const order = readSortFromAddress();
+    if (order !== wantedSort.current) {
+      wantedSort.current = order;
+      setSort(order);
+    }
+    // Every state write in the read happens after its first await.
     void readFirstPage("").then(reportFirstPage);
     return () => {
       listRequest.current += 1;
@@ -639,7 +692,14 @@ export function PrefixManager({
     /* eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot
        external-input consumption; deferring it breaks under Strict Mode. */
     setLocate(cidr);
-    window.history.replaceState(null, "", window.location.pathname);
+    // Only the jump's own parameter goes: the order stays in the address.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("prefix");
+    window.history.replaceState(
+      null,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
   }, []);
 
   /*
@@ -703,7 +763,7 @@ export function PrefixManager({
           }
           chasePages.current += 1;
           if (!alive.current) return; // Page left: stop chasing quietly.
-          const { data } = await fetchPage("", after);
+          const { data } = await fetchPage("", shownSort.current, after);
           if (!alive.current) return;
           // A search or a reload replaced the list under the chase. The trigger
           // effect already ran and returned while this chase held it, so nothing
@@ -777,6 +837,7 @@ export function PrefixManager({
     try {
       const { status, result, data } = await fetchPage(
         shownTerm.current,
+        shownSort.current,
         nextAfter,
       );
       // A search replaced the rows this page was extending.
@@ -811,6 +872,51 @@ export function PrefixManager({
       setLoadingMore(false);
     }
   }
+
+  // A header click reorders the whole record, not the rows on screen: the list
+  // is read again from the first page in the new order. Like a search, the rows
+  // stay until the answer replaces them, whatever is in flight is dropped now,
+  // and a deep link's jump ends. The address keeps the order.
+  function sortBy(column: SortColumn) {
+    if (replaceBusy !== null) return;
+    const order = nextSort(sort, column);
+    wantedSort.current = order;
+    setSort(order);
+    setLocate(null);
+    writeSortToAddress(order);
+    listRequest.current += 1;
+    void readFirstPage(wantedTerm.current).then(reportFirstPage);
+  }
+
+  // The header of a sortable column: a button that says its column's name,
+  // with the direction drawn beside it; `aria-sort` on the cell says it.
+  function sortHeader(column: SortColumn, label: string) {
+    const active = sort === column || sort === `-${column}`;
+    const Arrow = !active ? ArrowUpDown : sort === column ? ArrowUp : ArrowDown;
+    return (
+      <button
+        type="button"
+        disabled={replaceBusy !== null}
+        onClick={() => sortBy(column)}
+        className="-mx-1 inline-flex items-center gap-1 rounded-md px-1 py-0.5 outline-none transition-[box-shadow,color] duration-150 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+      >
+        {label}
+        <Arrow
+          aria-hidden="true"
+          className={cn(
+            "size-3.5 shrink-0",
+            active ? "text-muted-foreground" : "text-ink-tertiary",
+          )}
+        />
+      </button>
+    );
+  }
+  const ariaSort = (column: SortColumn) =>
+    sort === column
+      ? ("ascending" as const)
+      : sort === `-${column}`
+        ? ("descending" as const)
+        : undefined;
 
   // One explicit refresh of this record's route state from the routing registry.
   // It never publishes, never removes a network and never touches an annotation:
@@ -1530,12 +1636,16 @@ export function PrefixManager({
           <Table className="ledger-settle">
             <TableHeader>
               <TableRow>
-                <TableHead>Network</TableHead>
+                <TableHead aria-sort={ariaSort("network")}>
+                  {sortHeader("network", "Network")}
+                </TableHead>
                 <TableHead className="hidden md:table-cell">State</TableHead>
                 <TableHead className="hidden md:table-cell">
                   Last seen
                 </TableHead>
-                <TableHead>Location</TableHead>
+                <TableHead aria-sort={ariaSort("location")}>
+                  {sortHeader("location", "Location")}
+                </TableHead>
                 <TableHead className="text-right">
                   <span className="sr-only">Actions</span>
                 </TableHead>
@@ -1676,11 +1786,7 @@ export function PrefixManager({
       </p>
 
       {nextAfter === null ? null : (
-        <Button
-          variant="outline"
-          onClick={loadMore}
-          disabled={replaceBlocked}
-        >
+        <Button variant="outline" onClick={loadMore} disabled={replaceBlocked}>
           {loadingMore ? <Spinner /> : null}
           {loadingMore ? "Loading…" : "Load more"}
         </Button>

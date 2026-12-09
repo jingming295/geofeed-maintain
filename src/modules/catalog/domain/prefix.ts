@@ -35,9 +35,44 @@ export type PrefixListRecord = PrefixLocationRecord & {
   lastSeenAt: Date | null;
 };
 
+/**
+ * The list orders the owner can ask for: by network, or by the name of the
+ * country or region (a `-` reverses it). Location order is the name, then the
+ * code, with the unlocated rows first; reversed, only the countries turn round
+ * and the unlocated rows go last. Inside one country or region it stays the
+ * network order, ascending.
+ */
+export const prefixSorts = [
+  "network",
+  "-network",
+  "location",
+  "-location",
+] as const;
+export type PrefixSort = (typeof prefixSorts)[number];
+export const defaultPrefixSort: PrefixSort = "network";
+
+const isPrefixSort = (value: unknown): value is PrefixSort =>
+  typeof value === "string" &&
+  (prefixSorts as readonly string[]).includes(value);
+
+/**
+ * The page's reading of its own `?sort=`: anything it cannot use — unknown,
+ * empty, repeated — opens the default order instead of an error.
+ */
+export function pageSort(value: unknown): PrefixSort {
+  return isPrefixSort(value) ? value : defaultPrefixSort;
+}
+
+/**
+ * Where the previous page ended. A location cursor also carries the country
+ * or region code of that row (`null` for an unlocated one): the code, not the
+ * name, because a name can hold a comma.
+ */
 export type PrefixCursor = {
   cidr: string;
   id: string;
+  /** Present exactly when the list is in location order. */
+  countryCode?: string | null;
 };
 
 export type PrefixListQuery = {
@@ -45,6 +80,7 @@ export type PrefixListQuery = {
   after: PrefixCursor | null;
   /** Trimmed search text matched against the CIDR text; `null` is no search. */
   q: string | null;
+  sort: PrefixSort;
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -191,7 +227,7 @@ export function parsePrefixId(value: unknown): string {
   return parseAsnId(value);
 }
 
-const queryFields: readonly string[] = ["limit", "after", "q"];
+const queryFields: readonly string[] = ["limit", "after", "q", "sort"];
 
 const stripQueryFields: readonly string[] = ["index"];
 
@@ -213,11 +249,14 @@ export function parseStripIndexQuery(url: URL): number {
 
 /**
  * Parses the list query string. `limit` is clamped into
- * `[1, prefixLimitMax]` (default `prefixLimitDefault`); `after` must be the
- * strict `<cidr>,<id>` cursor previously returned as `nextAfter`. `q` is search
- * text, not a network: it is trimmed, blank means no search, and it may not
- * outgrow the longest network it could match. A NUL cannot be in any CIDR and
- * PostgreSQL refuses to bind one, so it fails here instead of as a 503.
+ * `[1, prefixLimitMax]` (default `prefixLimitDefault`); `sort` is one of
+ * `prefixSorts` (absent is network order); `after` must be the strict cursor
+ * previously returned as `nextAfter` for the same sort: `<cidr>,<id>` in
+ * network order, `<country or region code, or nothing>,<cidr>,<id>` in
+ * location order. `q` is search text, not a network: it is trimmed, blank
+ * means no search, and it may not outgrow the longest network it could match.
+ * A NUL cannot be in any CIDR and PostgreSQL refuses to bind one, so it fails
+ * here instead of as a 503.
  */
 export function parseListQuery(url: URL): PrefixListQuery {
   for (const key of url.searchParams.keys())
@@ -225,8 +264,20 @@ export function parseListQuery(url: URL): PrefixListQuery {
   const limits = url.searchParams.getAll("limit");
   const afters = url.searchParams.getAll("after");
   const searches = url.searchParams.getAll("q");
-  if (limits.length > 1 || afters.length > 1 || searches.length > 1)
+  const sorts = url.searchParams.getAll("sort");
+  if (
+    limits.length > 1 ||
+    afters.length > 1 ||
+    searches.length > 1 ||
+    sorts.length > 1
+  )
     throw invalid();
+  let sort = defaultPrefixSort;
+  if (sorts.length === 1) {
+    if (!isPrefixSort(sorts[0])) throw invalid();
+    sort = sorts[0];
+  }
+  const byLocation = sort === "location" || sort === "-location";
   let limit = prefixLimitDefault;
   if (limits.length === 1) {
     const raw = limits[0];
@@ -238,11 +289,20 @@ export function parseListQuery(url: URL): PrefixListQuery {
   let after: PrefixCursor | null = null;
   if (afters.length === 1) {
     const parts = afters[0].split(",");
-    if (parts.length !== 2 || parts[0] === "" || !uuid.test(parts[1]))
+    // A cursor of the other order has the other number of parts, so it can
+    // never be read as this one's.
+    const code = byLocation ? parts.shift() : undefined;
+    if (
+      parts.length !== 2 ||
+      parts[0] === "" ||
+      !uuid.test(parts[1]) ||
+      (code !== undefined && code !== "" && !/^[A-Z]{2}$/.test(code))
+    )
       throw invalid();
     after = { cidr: parseCidr(parts[0]), id: parts[1] };
+    if (code !== undefined) after.countryCode = code || null;
   }
   const q = (searches[0] ?? "").trim();
   if (q.length > cidrMaxLength || q.includes("\0")) throw invalid();
-  return { limit, after, q: q || null };
+  return { limit, after, q: q || null, sort };
 }
