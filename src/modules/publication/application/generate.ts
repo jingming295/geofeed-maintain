@@ -80,10 +80,7 @@ export function networkBits(bits: bigint, mask: number, ipv6: boolean): bigint {
 
 /**
  * `child` lies inside `parent`; both must be the same family — an IPv4 prefix
- * never contains an IPv6 one or the reverse. The rule is the same for both
- * families on purpose: a parent annotation must never cover a more specific one
- * (AD-12), and it did for IPv6 for as long as this function answered `false` for
- * anything with a colon in it.
+ * never contains an IPv6 one or the reverse.
  */
 function isSubnet(child: string, parent: string): boolean {
   if (child.includes(":") !== parent.includes(":")) return false;
@@ -249,12 +246,12 @@ async function expand(
 }
 
 /**
- * Source rows to CSV lines. Only annotated rows take part, and a parent never
- * publishes a range a more specific row owns: for IPv4 the parent is expanded and
- * the child's own /24s are left to the child, so no line carries a location the
- * child contradicts. An IPv6 row is published verbatim and cannot be trimmed that
- * way, so there the parent gives way instead — a `/48` whose location is wrong for
- * the `/64` inside it is exactly the overlap AD-12 forbids. The order follows the
+ * Source rows to CSV lines. Only annotated rows take part: for IPv4 a parent is
+ * expanded to `/24`s and its children's `/24`s are left to the children, while
+ * `/25`+ exceptions stand alongside their covering `/24`. IPv6 rows are
+ * published verbatim (both parent and more specific child prefixes are kept),
+ * relying on RFC 8805 longest-prefix match so children override their own range
+ * without leaving the rest of the parent unannotated. The order follows the
  * source (PostgreSQL CIDR order) and no prefix is printed twice.
  */
 export async function buildFeedLines(
@@ -275,14 +272,14 @@ export async function buildFeedLines(
     signal.throwIfAborted();
     const ipv6 = row.cidr.includes(":");
     // IPv4: a row inside a wider one is emitted by that row's expansion, with
-    // this row's own location, so it is not a line of its own. IPv6: the child
-    // keeps its line and the wider row is dropped, because the child's annotation
-    // owns the overlap and the parent cannot exclude it from its own CIDR.
-    const superseded = ipv6
-      ? rows.some((other) => isSubnet(other.cidr, row.cidr))
-      : rows.some(
-          (other) => other.cidr !== row.cidr && isSubnet(row.cidr, other.cidr),
-        );
+    // this row's own location, so it is not a line of its own. IPv6: every
+    // annotated prefix is emitted verbatim (both parent and child), relying on
+    // RFC 8805 longest-prefix match so the parent still covers the unsplit rest.
+    const superseded =
+      !ipv6 &&
+      rows.some(
+        (other) => other.cidr !== row.cidr && isSubnet(row.cidr, other.cidr),
+      );
     if (superseded) continue;
     const splits = ipv6
       ? [{ prefix: row.cidr, sourcePrefix: row.cidr }]

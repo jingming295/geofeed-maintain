@@ -243,7 +243,7 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
     );
 
     await t.test(
-      "an IPv6 parent gives way to a more specific row, verbatim otherwise",
+      "IPv6 parent and more specific child both stand verbatim",
       async () => {
         const lookup = fakeLookup();
         const lines = await buildFeedLines(
@@ -259,11 +259,13 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
           lookup,
           never,
         );
-        // The /64 is inside the /48, so it owns the overlap: the parent cannot
-        // exclude it the way an IPv4 expansion excludes a child's /24, so its
-        // line is dropped instead of stating the parent's city for the child's
-        // range (AD-12).
-        assert.deepEqual(lines, ["2001:db8:0:1::/64,CA,CA-QC,Montreal,H2Y"]);
+        // Both the covering /48 and the nested /64 are published verbatim:
+        // RFC 8805 longest-prefix match gives the /64 precedence for its range
+        // while the /48 still covers the rest of the allocation.
+        assert.deepEqual(lines, [
+          "2001:db8::/48,US,US-CA,San Jose,95101",
+          "2001:db8:0:1::/64,CA,CA-QC,Montreal,H2Y",
+        ]);
         // No lookup is needed to keep IPv6 as it is.
         assert.deepEqual(lookup.asked, []);
 
@@ -646,6 +648,7 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
               "198.51.102.0/24,US,US-CA,LosAngelesGardens,90001\r\n" +
               "198.51.103.0/24,US,US-CA,LosAngelesGardens,90001\r\n" +
               "203.0.113.0/24,HK,HK-KKC,Kowloon City,999077\r\n" +
+              "2001:db8::/48,DE,,,\r\n" +
               "2001:db8::/64,DE,DE-BY,,\r\n" +
               "2001:db8:1::/48,US,,,\r\n",
           );
