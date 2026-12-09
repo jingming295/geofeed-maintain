@@ -13,7 +13,7 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+RUN npm run build && npm run build:worker
 
 # ---------- 运行 ----------
 FROM node:24-alpine AS runner
@@ -28,11 +28,12 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
     DATA_DIR=/app/data
 
-# standalone 产物 + 静态资源 + public（缺一不可，否则页面 404）
+# standalone 产物（含 worker/*.mjs）+ 静态资源 + public + PostgreSQL 迁移文件
 COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
 COPY --from=builder --chown=node:node /app/public ./public
-RUN mkdir -p /app/data && chown -R node:node /app/data
+COPY --from=builder --chown=node:node /app/drizzle ./drizzle
+RUN mkdir -p /app/data/feeds && chown -R node:node /app/data
 
 USER node
 EXPOSE 3000

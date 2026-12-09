@@ -1,33 +1,119 @@
+# 生产部署参考（PostgreSQL + Web + Worker）
+#
+# 使用前准备 `.env`（参考 `.env.example` 与 `.env.postgres.example`），
+# 至少配置：POSTGRES_USER、POSTGRES_PASSWORD、POSTGRES_DB、PG_DATABASE_URL、
+# SESSION_SECRET、IDENTITY_ORIGIN、IDENTITY_PASSKEY_RP_ID、
+# IDENTITY_MFA_KEY_ID、IDENTITY_MFA_KEYS、IDENTITY_MAIL_KEY_ID、IDENTITY_MAIL_KEYS、
+# 以及 IDENTITY_SMTP_*。
+#
+# 首次部署初始化（启动 postgres 后执行）：
+#   docker compose run --rm app node worker/pg-migrate.mjs
+#   docker compose run --rm app node worker/seed-locations.mjs
+#   docker compose run --rm app node worker/bootstrap-admin.mjs   # 一次性，完成后移除 BOOTSTRAP 环境变量
+#
+# 从旧 SQLite 迁移（将旧 data 目录只读挂载后执行）：
+#   docker compose run --rm -v /path/to/legacy-data:/legacy:ro \
+#     -e LEGACY_SQLITE_PATH=/legacy/database/database.sqlite \
+#     -e DATA_DIR=/legacy -e FEED_STORAGE_DIR=/app/data/feeds \
+#     app node worker/migration-preflight.mjs
+#   docker compose run --rm -v /path/to/legacy-data:/legacy:ro \
+#     -e LEGACY_SQLITE_PATH=/legacy/database/database.sqlite \
+#     -e DATA_DIR=/legacy -e FEED_STORAGE_DIR=/app/data/feeds \
+#     app node worker/migration-import.mjs
+
+x-app-common: &app-common
+  image: ming295/geofeed-maintain:next
+  build:
+    context: .
+  init: true
+  restart: unless-stopped
+  env_file:
+    - .env
+  environment:
+    NODE_ENV: production
+    TZ: Asia/Shanghai
+    DATA_DIR: /app/data
+    FEED_STORAGE_DIR: /app/data/feeds
+  volumes:
+    - geofeed_data:/app/data
+  depends_on:
+    postgres:
+      condition: service_healthy
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
 services:
-  app:
-    build:
-      context: .
-    image: geofeed-maintain:latest
-    container_name: geofeed-maintain
-    init: true
+  postgres:
+    image: postgres:17.11
+    container_name: geofeed-postgres
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-geofeed}
+      TZ: UTC
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  app:
+    <<: *app-common
+    container_name: geofeed-maintain
     environment:
       NODE_ENV: production
       TZ: Asia/Shanghai
       PORT: "3000"
       HOSTNAME: 0.0.0.0
       DATA_DIR: /app/data
+      FEED_STORAGE_DIR: /app/data/feeds
     ports:
-      # 只监听本机，由 nginx 对外
+      # 只监听本机，由反向代理（nginx / Traefik）对外提供 HTTPS
       - "127.0.0.1:3000:3000"
-    volumes:
-      - ./data:/app/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 20s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
     # 单实例约束：不要加 replicas / --scale
+
+  feed-worker:
+    <<: *app-common
+    container_name: geofeed-feed-worker
+    command: ["node", "worker/feed-worker.mjs", "--loop"]
+    healthcheck:
+      disable: true
+    stop_grace_period: 75s
+
+  mail-worker:
+    <<: *app-common
+    container_name: geofeed-mail-worker
+    command: ["sh", "-c", "while true; do node worker/mail-worker.mjs || true; sleep 30; done"]
+    healthcheck:
+      disable: true
+
+  feed-gc:
+    <<: *app-common
+    container_name: geofeed-feed-gc
+    command: ["sh", "-c", "while true; do sleep 86400; node worker/feed-gc.mjs || true; done"]
+    healthcheck:
+      disable: true
+
+volumes:
+  postgres_data:
+  geofeed_data:

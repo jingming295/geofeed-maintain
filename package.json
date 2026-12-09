@@ -26,7 +26,7 @@
     "test:mfa": "tsx --test tests/postgres/mfa.test.ts",
     "mail:worker": "tsx scripts/mail-worker.ts",
     "feed:worker": "tsx scripts/feed-worker.ts",
-    "build:worker": "esbuild scripts/feed-worker.ts scripts/feed-gc.ts scripts/mail-worker.ts scripts/backup-pg.ts scripts/ops-alert.ts --bundle --platform=node --target=node24 --format=esm --external:pg-native --external:@node-rs/argon2 --log-level=warning \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outdir=.next/standalone/worker --out-extension:.js=.mjs"
+    "build:worker": "esbuild scripts/feed-worker.ts scripts/feed-gc.ts scripts/mail-worker.ts scripts/backup-pg.ts scripts/ops-alert.ts scripts/pg-migrate.ts scripts/seed-locations.ts scripts/bootstrap-admin.ts scripts/migration-preflight.ts scripts/migration-import.ts scripts/cutover-check.ts --bundle --platform=node --target=node24 --format=esm --external:pg-native --external:@node-rs/argon2 --log-level=warning \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outdir=.next/standalone/worker --out-extension:.js=.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",

@@ -7,7 +7,16 @@ backups
 .env
 .env.*
 !.env.example
+!.env.postgres.example
+.agent
+.opencode
+.mcp.json
+.v6-v7-migration-backup-*
+_bmad
+_bmad-output
+Geofeed-Maintain-LOCAL-RUN.md
 docs
+tests
 *.log
 coverage
 .DS_Store
