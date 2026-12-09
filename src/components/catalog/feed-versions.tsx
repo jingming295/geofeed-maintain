@@ -52,6 +52,33 @@ function failureMessage(
   );
 }
 
+// The serving version's mark: a success dot and its words.
+function ServingNow({ className }: { className?: string }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 text-xs", className)}>
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+      Serving now
+    </span>
+  );
+}
+
+// A timestamp that may wrap only between its date and its time: a narrow
+// Created column shows the time under the date, never a date split at a hyphen.
+function Stamp({ text }: { text: string }) {
+  const [day, ...time] = text.split(" ");
+  return (
+    <>
+      <span className="whitespace-nowrap">{day}</span>
+      {time.length > 0 ? (
+        <>
+          {" "}
+          <span className="whitespace-nowrap">{time.join(" ")}</span>
+        </>
+      ) : null}
+    </>
+  );
+}
+
 // Server timestamps are shown in UTC, the zone every stored instant is in.
 function utc(createdAt: string): string {
   const at = new Date(createdAt);
@@ -187,16 +214,29 @@ export function FeedVersions({ asnId }: { asnId: string }) {
           <Spinner /> Loading…
         </p>
       ) : versions.length === 0 ? null : (
-        <Table className="ledger-settle">
+        // Fixed columns (DESIGN.md · Data table), each with room for v10000,
+        // 200,000 lines (the feed's limit) and a wider system font; the
+        // actions column fits "Restoring…" with its spinner, so a restore
+        // never moves a column. Five columns do not fit a table narrower than
+        // 34rem (a phone): there the line count stands under the version, the
+        // status rides in the actions cell, which the serving version leaves
+        // empty, and Created takes the rest, its time under its date.
+        <Table className="ledger-settle table-fixed">
           <TableHeader>
             <TableRow>
-              <TableHead>Version</TableHead>
-              <TableHead>Created</TableHead>
-              <TableHead className="text-right">Lines</TableHead>
-              <TableHead>
+              <TableHead className="w-[7rem] @min-[34rem]:w-[4.5rem]">
+                Version
+              </TableHead>
+              <TableHead className="@min-[34rem]:w-[10.25rem]">
+                Created
+              </TableHead>
+              <TableHead className="hidden w-[4.5rem] text-right @min-[34rem]:table-cell">
+                Lines
+              </TableHead>
+              <TableHead className="hidden @min-[34rem]:table-cell">
                 <span className="sr-only">Status</span>
               </TableHead>
-              <TableHead className="text-right">
+              <TableHead className="w-[8.25rem] text-right">
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -206,39 +246,49 @@ export function FeedVersions({ asnId }: { asnId: string }) {
               <TableRow key={version.id} className="h-11">
                 <TableCell className="font-mono text-[13px] font-semibold">
                   v{version.version}
+                  {/* In a narrow table the line count stands under the
+                      version, the Lines column hidden. */}
+                  <span className="block font-sans text-xs font-normal text-muted-foreground @min-[34rem]:hidden">
+                    <span className="font-mono">
+                      {version.lineCount.toLocaleString("en-US")}
+                    </span>{" "}
+                    {version.lineCount === 1 ? "line" : "lines"}
+                  </span>
                 </TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">
-                  {utc(version.createdAt)}
+                <TableCell className="whitespace-normal font-mono text-xs text-muted-foreground">
+                  <Stamp text={utc(version.createdAt)} />
                 </TableCell>
-                <TableCell className="text-right font-mono text-xs">
+                <TableCell className="hidden text-right font-mono text-xs @min-[34rem]:table-cell">
                   {version.lineCount.toLocaleString("en-US")}
                 </TableCell>
-                <TableCell>
+                <TableCell className="hidden @min-[34rem]:table-cell">
                   {version.current ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs">
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 rounded-full bg-success"
-                      />
-                      Serving now
-                    </span>
+                    <ServingNow />
                   ) : (
                     <span className="sr-only">Older</span>
                   )}
                 </TableCell>
                 <TableCell className="text-right">
-                  {/* The serving version has nothing to restore. */}
-                  {version.current ? null : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      type="button"
-                      disabled={busyId !== null}
-                      onClick={() => void restore(version)}
-                    >
-                      {busyId === version.id ? <Spinner /> : null}
-                      {busyId === version.id ? "Restoring…" : "Restore"}
-                    </Button>
+                  {/* The serving version has nothing to restore; in a narrow
+                      table its status stands here instead. */}
+                  {version.current ? (
+                    <ServingNow className="@min-[34rem]:hidden" />
+                  ) : (
+                    <>
+                      {/* The status cell is hidden in a narrow table; its
+                          words for a screen reader move here with it. */}
+                      <span className="sr-only @min-[34rem]:hidden">Older</span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        type="button"
+                        disabled={busyId !== null}
+                        onClick={() => void restore(version)}
+                      >
+                        {busyId === version.id ? <Spinner /> : null}
+                        {busyId === version.id ? "Restoring…" : "Restore"}
+                      </Button>
+                    </>
                   )}
                 </TableCell>
               </TableRow>

@@ -82,6 +82,13 @@ export type LocationPageData = {
   usage: LocationUsage;
 };
 
+// The country or region column of the city and zipcode tables: 7.25rem holds
+// its header on one line with room for a wider system font; in a table
+// narrower than 24rem it gives the city 1.75rem, the header taking two tight
+// lines inside the same 32px row.
+const countryHead =
+  "w-[5.5rem] whitespace-normal leading-tight @min-[24rem]:w-[7.25rem] @min-[24rem]:whitespace-nowrap";
+
 export function LocationManager({
   initial,
 }: {
@@ -512,13 +519,20 @@ export function LocationManager({
             </p>
           ) : cityList.length === 0 ? null : (
             <div className="ledger-settle mt-10">
-              <Table>
+              {/* Fixed columns (DESIGN.md · Data table); the city takes the
+                  rest and wraps. In a table narrower than 24rem (a phone, or
+                  a half-width column beside the open sidebar) the country or
+                  region column narrows, its header on two lines, so a city
+                  name has room. */}
+              <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
                     <TableHead>City</TableHead>
-                    <TableHead>Country or region</TableHead>
-                    <TableHead>Subdivision</TableHead>
-                    <TableHead>
+                    <TableHead className={countryHead}>
+                      Country or region
+                    </TableHead>
+                    <TableHead className="w-[5.25rem]">Subdivision</TableHead>
+                    <TableHead className="w-[5rem]">
                       <span className="sr-only">Actions</span>
                     </TableHead>
                   </TableRow>
@@ -526,11 +540,13 @@ export function LocationManager({
                 <TableBody>
                   {cityList.map((city) => (
                     <TableRow key={city.id}>
-                      <TableCell className="font-medium">{city.name}</TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="whitespace-normal break-words font-medium">
+                        {city.name}
+                      </TableCell>
+                      <TableCell className="whitespace-normal break-words text-muted-foreground">
                         {countryCell(city.countryCode)}
                       </TableCell>
-                      <TableCell className="font-mono text-xs text-muted-foreground">
+                      <TableCell className="whitespace-normal font-mono text-xs text-muted-foreground">
                         {subdivisionCell(city)}
                       </TableCell>
                       <TableCell className="text-right">
@@ -616,14 +632,25 @@ export function LocationManager({
             </p>
           ) : zipcodeList.length === 0 ? null : (
             <div className="ledger-settle mt-10">
-              <Table>
+              {/* Fixed columns (DESIGN.md · Data table); the city takes the
+                  rest and wraps. Five columns do not fit a table narrower
+                  than 27rem (a phone, or a half-width column beside the open
+                  sidebar): there the subdivision follows the country or
+                  region in its cell, as a prefix's location reads; below
+                  24rem the country or region column narrows as the city
+                  table's does. */}
+              <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Zipcode</TableHead>
-                    <TableHead>Country or region</TableHead>
-                    <TableHead>Subdivision</TableHead>
+                    <TableHead className="w-[5rem]">Zipcode</TableHead>
+                    <TableHead className={countryHead}>
+                      Country or region
+                    </TableHead>
+                    <TableHead className="hidden w-[5.25rem] @min-[27rem]:table-cell">
+                      Subdivision
+                    </TableHead>
                     <TableHead>City</TableHead>
-                    <TableHead>
+                    <TableHead className="w-[5rem]">
                       <span className="sr-only">Actions</span>
                     </TableHead>
                   </TableRow>
@@ -631,16 +658,24 @@ export function LocationManager({
                 <TableBody>
                   {zipcodeList.map((zipcode) => (
                     <TableRow key={zipcode.id}>
-                      <TableCell className="font-mono text-xs font-medium">
+                      <TableCell className="whitespace-normal break-words font-mono text-xs font-medium">
                         {zipcode.code}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="whitespace-normal break-words text-muted-foreground">
                         {countryCell(zipcode.countryCode)}
+                        {zipcode.subdivisionCode ? (
+                          <span className="@min-[27rem]:hidden">
+                            {" · "}
+                            <span className="font-mono text-xs">
+                              {subdivisionCell(zipcode)}
+                            </span>
+                          </span>
+                        ) : null}
                       </TableCell>
-                      <TableCell className="font-mono text-xs text-muted-foreground">
+                      <TableCell className="hidden whitespace-normal font-mono text-xs text-muted-foreground @min-[27rem]:table-cell">
                         {subdivisionCell(zipcode)}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="whitespace-normal break-words text-muted-foreground">
                         {cityList?.find((city) => city.id === zipcode.cityId)
                           ?.name ?? "—"}
                       </TableCell>

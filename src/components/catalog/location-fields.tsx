@@ -166,8 +166,11 @@ export function LocationFields({
       (zipcode.cityId ?? "") === value.cityId,
   );
 
+  // One shrinkable column on a phone, as the two are from sm: a long name
+  // is cut in its field instead of widening the form past its card or an
+  // edit row's fixed-width table.
   return (
-    <div className="grid gap-x-3 gap-y-3 sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
       <div className="space-y-1.5">
         <Label htmlFor={`${id}-country`}>Country or region</Label>
         <SelectField

@@ -4,11 +4,14 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
+// The wrapper is the table's own box and a size container, so a fixed-width
+// table (DESIGN.md · Data table) can rearrange a cell by the width it really
+// has — beside an open sidebar or in a half-width column — not the window's.
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      className="@container relative w-full overflow-x-auto"
     >
       <table
         data-slot="table"
@@ -91,6 +94,24 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
   )
 }
 
+/**
+ * A network in a fixed-width column (DESIGN.md · Data table): the only places
+ * it may wrap are after a run of colons and after the slash, so a long IPv6
+ * network breaks between its groups (`2001:db8:1234:5678:` / `9abc::/80`) and
+ * never inside one. Its cell has to allow wrapping (`whitespace-normal`); the
+ * break points are `<wbr>`, so the text, a copy of it and a search for it are
+ * the CIDR unchanged.
+ */
+function Cidr({ value }: { value: string }) {
+  const parts = value.match(/[^:/]*(?::+|\/)?/g)?.filter(Boolean) ?? [value]
+  return parts.map((part, index) => (
+    <React.Fragment key={index}>
+      {index > 0 ? <wbr /> : null}
+      {part}
+    </React.Fragment>
+  ))
+}
+
 function TableCaption({
   className,
   ...props
@@ -113,4 +134,5 @@ export {
   TableRow,
   TableCell,
   TableCaption,
+  Cidr,
 }

@@ -114,7 +114,7 @@
 - 城市表单：国家（必选）、行政区（可选，随国家加载）、城市名。
 - 邮编表单：国家（必选）、行政区（可选）、本人城市（可选，只列出与所选国家/行政区一致的本人城市）、邮编。
 - 两个表单的国家或地区与行政区选择器只列有效代码（故事 3）：新条目没有已存的值，作废的一个都不出现。过期标签页里选到刚被作废的代码时，提交得到作废那句文案（浮在表格上方，390px 下不超过两行），不写入。
-- 两个表格分别列出本人城市与邮编；作废的代码原地标出：Subdivision 列写 `NKT retired`，Country or region 列在作废的名字后同样标 "retired"（`ink-secondary` 12px，见 `DESIGN.md`「Components · Retired mark」）。状态文案区分 400 层级/输入错误、作废代码、409 已在列表里（"That city is already in your list as “Hong Kong”. Nothing changed." / "That zipcode is already in your list as “ab1 2cd”. Nothing changed."，按 `code` 选句，`existing` 只是填进句子的数据；没有它、或它不是不超过 120 字符的非空字符串（例如更早的服务端）时是原来那句 "That city is already in your list. Nothing changed." / "That zipcode is already in your list. Nothing changed."；与其他拒绝一样浮在表格上方的间隙里，列表不变）、404、401/403 登录失效与 503 不可用。
+- 两个表格分别列出本人城市与邮编，列宽固定（`DESIGN.md`「Components · Data table」）；作废的代码原地标出：Subdivision 列写 `NKT retired`（邮编表宽不足 27rem 时没有 Subdivision 列，地区接在国家或地区后面：`Hong Kong · NKT retired`），Country or region 列在作废的名字后同样标 "retired"（`ink-secondary` 12px，见 `DESIGN.md`「Components · Retired mark」）。状态文案区分 400 层级/输入错误、作废代码、409 已在列表里（"That city is already in your list as “Hong Kong”. Nothing changed." / "That zipcode is already in your list as “ab1 2cd”. Nothing changed."，按 `code` 选句，`existing` 只是填进句子的数据；没有它、或它不是不超过 120 字符的非空字符串（例如更早的服务端）时是原来那句 "That city is already in your list. Nothing changed." / "That zipcode is already in your list. Nothing changed."；与其他拒绝一样浮在表格上方的间隙里，列表不变）、404、401/403 登录失效与 503 不可用。
 - 每行有可用键盘到达的 Delete，确认弹窗说明不可恢复。页面服务端读取时已带上每个条目的 prefix 引用数（`locations.usage`，只是提示，删除时仍在锁内重新统计），所以仍被使用的条目一打开弹窗就说明原因，删除按钮变灰，不发请求。成功后该行从列表和选择框消失，标题计数更新，无需刷新；失败时该行保留，弹窗显示服务端文案（如引用数量）。
 - 左侧导航的「Locations」提供前往 `/manage/locations` 的入口。
 

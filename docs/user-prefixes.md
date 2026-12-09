@@ -71,6 +71,8 @@ Network 与 Location 两个表头是排序按钮（State、Last seen 不可排�
 
 表格的 State / Last seen 两列（`Active` 与 `Inactive`、注册表最后可见时间 UTC）与「Location」列见 [刷新 Prefix 路由状态](prefix-sync.md) 与 [Prefix 位置标注](prefix-locations.md)；工具栏上的 **Refresh from registry** 与零活跃时的确认横幅（条数、倒计时、确认/取消）同样见 [刷新 Prefix 路由状态](prefix-sync.md)。
 
+列宽固定（DESIGN.md · Data table，`table-fixed`）：换排序、搜索、Load more、展开或收起编辑行时，表头与每一列的左边缘都不动。Network 约 20 个等宽字符宽，`2404:c140:2300::/40` 一行放得下，更长的网络只在 `:` 或 `/` 后折行（`components/ui/table.tsx` 的 `Cidr` 在这些位置插 `<wbr>`，文字与复制出来的内容不变）；Location 吃剩余宽度、放不下就折行。表宽不足 24rem（手机）时 Edit 与 Clear 上下叠放；md 起表格能用的宽度不足 632px（768px 开着侧栏）时，表格保持 632px，在自己的框里横向滚动，不把 Location 挤没。管理员的前缀表同样如此。
+
 ## 验证
 
 ```bash
@@ -85,3 +87,5 @@ PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_loc
 - 路由状态同步与零活跃确认见 [刷新 Prefix 路由状态](prefix-sync.md)；公开 Feed 生成见 Epic 3，位置标注见 [Prefix 位置标注](prefix-locations.md)。
 
 `tests/browser/prefix-search.ts` 用真实服务与浏览器覆盖手动添加的 405 零写入、搜索框行为与表头排序（点击、Enter、Space、`aria-sort`、网址、刷新、后退、Load more、搜索、深链接、`?sort=junk`、390px 无横向滚动），用法见文件头。它启动 `.next/standalone/server.js`：先 `npm run build`，再把 `.next/static` 拷到 `.next/standalone/.next/static`；`PG_TEST_DATABASE_URL` 要指向 public schema 已迁移的 `geofeed_test_*` 库（`geofeed_test_local` 的 public 是空的，可另建一个库再用 `scripts/pg-migrate.ts` 迁移）。
+
+`tests/browser/table-columns.ts` 用同一套方式（同样要先构建、拷 static、public schema 已迁移的 `geofeed_test_*` 库）覆盖全应用数据表的固定列宽：1280px 与开着侧栏的 1024px 下，记录页前缀表在四种排序（含 IPv6 与一条 /80）、搜索与清空、Load more、编辑行展开与收起之后，版本表在还原进行中，城市与邮编表读到更长的行之后，管理员的用户表在搜索、Load more、清空之后与资源表在编辑行展开收起之后，每个表头的左边缘与宽度逐像素不变；/80 只在 `:` 或 `/` 后折行、`2404:c140:2300::/40` 不折行；每个宽度（390px 时编辑行展开）下页面与表格都不横向滚动、单元格内容不出内容框（右对齐的格子向左溢出也算）、`retired` 标记不被裁掉，正文字体加宽 8% 后同样如此；版本表在每个宽度下放得下 `v10000` 与 `200,000` 行（窄表里行数在版本号下面）。

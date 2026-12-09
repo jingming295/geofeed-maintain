@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  Cidr,
   Table,
   TableBody,
   TableCell,
@@ -1057,15 +1058,25 @@ export function AdminUsers() {
           <Spinner /> Loading…
         </p>
       ) : users.length === 0 ? null : (
-        <Table className="ledger-settle">
+        // Fixed columns (DESIGN.md · Data table), with room for a wider system
+        // font: a search or Load more never moves them. Email takes the rest
+        // and wraps; below 600px from md (768px beside the open sidebar) the
+        // table scrolls in its own box rather than squeeze it to nothing.
+        <Table className="ledger-settle table-fixed md:min-w-[37.5rem]">
           <TableHeader>
             <TableRow>
               <TableHead>Email</TableHead>
-              <TableHead className="hidden md:table-cell">Role</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead className="hidden md:table-cell">Verified</TableHead>
-              <TableHead className="hidden md:table-cell">Created</TableHead>
-              <TableHead className="text-right">
+              <TableHead className="hidden w-[6.5rem] md:table-cell">
+                Role
+              </TableHead>
+              <TableHead className="w-[4.75rem]">Status</TableHead>
+              <TableHead className="hidden w-[6rem] md:table-cell">
+                Verified
+              </TableHead>
+              <TableHead className="hidden w-[5.75rem] md:table-cell">
+                Created
+              </TableHead>
+              <TableHead className="w-[5.25rem] text-right">
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -1078,7 +1089,7 @@ export function AdminUsers() {
                   selected?.id === user.id ? "bg-hover-wash" : undefined
                 }
               >
-                <TableCell className="break-all font-medium">
+                <TableCell className="whitespace-normal break-words font-medium">
                   {user.email}
                 </TableCell>
                 <TableCell className="hidden md:table-cell">
@@ -1221,18 +1232,21 @@ export function AdminUsers() {
                 {resources.asns.length === 0 ? (
                   <p className={noteText}>This account has no ASN records.</p>
                 ) : (
-                  <Table>
+                  // Fixed columns (DESIGN.md · Data table). The public id
+                  // takes the rest from md, the status below it; Block and
+                  // Delete stack in a table narrower than 24rem (a phone).
+                  <Table className="table-fixed md:min-w-[38.5rem]">
                     <TableHeader>
                       <TableRow>
-                        <TableHead>ASN</TableHead>
+                        <TableHead className="w-[7rem]">ASN</TableHead>
                         <TableHead className="hidden md:table-cell">
                           Public id
                         </TableHead>
-                        <TableHead className="hidden md:table-cell">
+                        <TableHead className="hidden w-[4rem] md:table-cell">
                           Revision
                         </TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">
+                        <TableHead className="md:w-[7.75rem]">Status</TableHead>
+                        <TableHead className="w-[6rem] text-right @min-[24rem]:w-[10.25rem]">
                           <span className="sr-only">Actions</span>
                         </TableHead>
                       </TableRow>
@@ -1243,13 +1257,13 @@ export function AdminUsers() {
                           <TableCell className="font-mono text-xs">
                             AS{asn.asNumber}
                           </TableCell>
-                          <TableCell className="hidden md:table-cell font-mono text-xs break-all">
+                          <TableCell className="hidden whitespace-normal font-mono text-xs break-all md:table-cell">
                             {asn.publicId}
                           </TableCell>
                           <TableCell className="hidden md:table-cell">
                             {asn.revision}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="whitespace-normal">
                             {asn.status}
                             {asn.deletedAt ? (
                               <span className="block text-xs text-muted-foreground">
@@ -1264,7 +1278,7 @@ export function AdminUsers() {
                           </TableCell>
                           <TableCell className="text-right">
                             {asn.deletedAt ? null : (
-                              <div className="flex justify-end gap-2">
+                              <div className="flex flex-col items-end gap-1 @min-[24rem]:flex-row @min-[24rem]:justify-end @min-[24rem]:gap-2">
                                 <Button
                                   size="sm"
                                   variant="outline"
@@ -1321,16 +1335,28 @@ export function AdminUsers() {
                 {resources.prefixes.length === 0 ? (
                   <p className={noteText}>This account has no prefixes.</p>
                 ) : (
-                  <div className="max-h-[520px] overflow-y-auto">
-                    <Table>
+                  // The gutter is held even before the box scrolls, so an edit
+                  // row that adds a scrollbar never moves a column.
+                  <div className="max-h-[520px] overflow-y-auto [scrollbar-gutter:stable]">
+                    {/* Fixed columns, as the owner's list has them. */}
+                    <Table className="table-fixed md:min-w-[31.5rem]">
+                      {/* The edit row spans four columns; below md only
+                          three are shown, so the one it would add is held at
+                          no width and Location keeps its room. */}
+                      <colgroup>
+                        <col />
+                        <col />
+                        <col />
+                        <col className="w-0 md:w-auto" />
+                      </colgroup>
                       <TableHeader>
                         <TableRow>
-                          <TableHead>Network</TableHead>
-                          <TableHead className="hidden md:table-cell">
+                          <TableHead className="w-[11rem]">Network</TableHead>
+                          <TableHead className="hidden w-[6.5rem] md:table-cell">
                             ASN
                           </TableHead>
                           <TableHead>Location</TableHead>
-                          <TableHead className="text-right">
+                          <TableHead className="w-[4.75rem] text-right @min-[24rem]:w-[7.75rem]">
                             <span className="sr-only">Actions</span>
                           </TableHead>
                         </TableRow>
@@ -1341,13 +1367,13 @@ export function AdminUsers() {
                           return (
                             <Fragment key={prefix.id}>
                               <TableRow>
-                                <TableCell className="font-mono text-xs">
-                                  {prefix.cidr}
+                                <TableCell className="whitespace-normal font-mono text-xs">
+                                  <Cidr value={prefix.cidr} />
                                 </TableCell>
                                 <TableCell className="hidden md:table-cell font-mono text-xs">
                                   {number === null ? "—" : `AS${number}`}
                                 </TableCell>
-                                <TableCell className="whitespace-normal md:whitespace-nowrap">
+                                <TableCell className="whitespace-normal break-words">
                                   {describeLocation(prefix, {
                                     countries,
                                     cities: resources.cities,
@@ -1359,7 +1385,7 @@ export function AdminUsers() {
                                   )}
                                 </TableCell>
                                 <TableCell className="text-right">
-                                  <div className="flex justify-end gap-1">
+                                  <div className="flex flex-col items-end gap-1 @min-[24rem]:flex-row @min-[24rem]:justify-end">
                                     <Button
                                       size="sm"
                                       variant="ghost"

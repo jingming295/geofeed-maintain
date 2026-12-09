@@ -56,6 +56,7 @@ import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select-field";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  Cidr,
   Table,
   TableBody,
   TableCell,
@@ -1637,20 +1638,44 @@ export function PrefixManager({
             <Spinner /> Loading…
           </p>
         ) : prefixes.length === 0 ? null : (
-          <Table className="ledger-settle">
+          // Fixed columns (DESIGN.md · Data table): a sort, a search, Load
+          // more or an edit row never moves them. Network holds about 20
+          // monospace characters and Location takes the rest, wrapping; the
+          // others keep room for a wider system font. Below 632px from md
+          // (768px beside the open sidebar) the table scrolls in its own box
+          // rather than squeeze Location to nothing.
+          <Table className="ledger-settle table-fixed md:min-w-[39.5rem]">
+            {/* The edit row spans all five columns; below md only three
+                are shown, so the two it would add are held at no width and
+                Location keeps its room. */}
+            <colgroup>
+              <col />
+              <col />
+              <col />
+              <col className="w-0 md:w-auto" />
+              <col className="w-0 md:w-auto" />
+            </colgroup>
             <TableHeader>
               <TableRow>
-                <TableHead aria-sort={ariaSort("network")}>
+                <TableHead
+                  aria-sort={ariaSort("network")}
+                  className="w-[11rem]"
+                >
                   {sortHeader("network", "Network")}
                 </TableHead>
-                <TableHead className="hidden md:table-cell">State</TableHead>
-                <TableHead className="hidden md:table-cell">
+                <TableHead className="hidden w-[4.5rem] md:table-cell">
+                  State
+                </TableHead>
+                <TableHead className="hidden w-[9.75rem] md:table-cell">
                   Last seen
                 </TableHead>
                 <TableHead aria-sort={ariaSort("location")}>
                   {sortHeader("location", "Location")}
                 </TableHead>
-                <TableHead className="text-right">
+                {/* Edit and Clear side by side; in a table narrower than
+                    24rem (a phone) they stack, so Location keeps room to wrap
+                    beside a 20-character network. */}
+                <TableHead className="w-[4.75rem] text-right @min-[24rem]:w-[7.75rem]">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
@@ -1673,8 +1698,8 @@ export function PrefixManager({
                         : undefined
                     }
                   >
-                    <TableCell className="font-mono text-xs">
-                      {prefix.cidr}
+                    <TableCell className="whitespace-normal font-mono text-xs">
+                      <Cidr value={prefix.cidr} />
                     </TableCell>
                     <TableCell className="hidden md:table-cell">
                       {prefix.routeActive ? (
@@ -1686,7 +1711,7 @@ export function PrefixManager({
                     <TableCell className="hidden md:table-cell text-xs text-muted-foreground">
                       {lastSeenText(prefix.lastSeenAt)}
                     </TableCell>
-                    <TableCell className="whitespace-normal md:whitespace-nowrap">
+                    <TableCell className="whitespace-normal break-words">
                       {prefix.routeActive ? null : (
                         <span className="block text-xs text-muted-foreground md:hidden">
                           Inactive
@@ -1703,7 +1728,7 @@ export function PrefixManager({
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <div className="flex justify-end gap-1">
+                      <div className="flex flex-col items-end gap-1 @min-[24rem]:flex-row @min-[24rem]:justify-end">
                         <Button
                           size="sm"
                           variant="ghost"
@@ -1790,11 +1815,7 @@ export function PrefixManager({
       </p>
 
       {nextAfter === null ? null : (
-        <Button
-          variant="outline"
-          onClick={loadMore}
-          disabled={replaceBlocked}
-        >
+        <Button variant="outline" onClick={loadMore} disabled={replaceBlocked}>
           {loadingMore ? <Spinner /> : null}
           {loadingMore ? "Loading…" : "Load more"}
         </Button>
