@@ -515,15 +515,19 @@ export function PrefixManager({
 
   const applyPage = useCallback(
     (page: Page, searchTerm: string, order: PrefixSort) => {
+      // A new order replaces loaded pages with the first one, like a search.
+      const reordered =
+        order !== shownSort.current || order !== defaultPrefixSort;
       shownTerm.current = searchTerm;
       shownSort.current = order;
       // Fewer rows can shorten a scrolled page, and the browser would then pull the
-      // scroll position, and the toolbar with it, back up. While searching, the list
-      // area reaches at least to the bottom of the viewport so nothing moves.
+      // scroll position, and the toolbar with it, back up. While searching or
+      // sorting, the list area reaches at least to the bottom of the viewport so
+      // nothing moves.
       const area = listArea.current;
       if (area)
         area.style.minHeight =
-          searchTerm && window.scrollY > 0
+          (searchTerm || reordered) && window.scrollY > 0
             ? `${Math.max(0, window.innerHeight - area.getBoundingClientRect().top)}px`
             : "";
       setPrefixes(page.prefixes);
@@ -1786,7 +1790,11 @@ export function PrefixManager({
       </p>
 
       {nextAfter === null ? null : (
-        <Button variant="outline" onClick={loadMore} disabled={replaceBlocked}>
+        <Button
+          variant="outline"
+          onClick={loadMore}
+          disabled={replaceBlocked}
+        >
           {loadingMore ? <Spinner /> : null}
           {loadingMore ? "Loading…" : "Load more"}
         </Button>
