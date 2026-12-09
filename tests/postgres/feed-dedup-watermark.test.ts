@@ -133,6 +133,29 @@ test(
         assert.equal(second.versionId, undefined);
         assert.equal(await versionCount(), 1);
         assert.equal(await pointerVersion(), servedBefore);
+
+        // Even when input_revision drifted (e.g. migration-imported NULL or a
+        // revert back to identical bytes), an unchanged publish catches up
+        // `feed_versions.input_revision` so the record leaves the draft state.
+        await admin.query(
+          "UPDATE user_asns SET input_revision = input_revision + 1 WHERE id = $1",
+          [asnId],
+        );
+        const third = await publish();
+        assert.equal(third.state, "succeeded");
+        assert.equal(third.versionId, undefined);
+        assert.equal(await versionCount(), 1);
+        const revs = (
+          await admin.query(
+            `SELECT a.input_revision AS asn_rev, v.input_revision AS ver_rev
+               FROM user_asns a
+               JOIN feed_pointers p ON p.user_asn_id = a.id
+               JOIN feed_versions v ON v.id = p.version_id
+              WHERE a.id = $1`,
+            [asnId],
+          )
+        ).rows[0] as { asn_rev: number; ver_rev: number };
+        assert.equal(Number(revs.ver_rev), Number(revs.asn_rev));
       });
 
       await t.test("changed bytes still publish a fresh version", async () => {

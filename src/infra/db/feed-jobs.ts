@@ -731,9 +731,18 @@ export class PostgresFeedQueue implements FeedJobQueue {
         await client.query("ROLLBACK");
         return "stale";
       }
-      // Success against the served version: the job's own success is the only
-      // change — no version row, no pointer move, no retention mark, no audit
-      // (nothing about the record was published).
+      // Success against the served version: no new version row, no pointer move,
+      // no retention mark and no audit (nothing public changed), but the served
+      // version's `input_revision` catches up to the record's current revision so
+      // a migrated v1 (NULL input_revision) or a revert back to published bytes
+      // clears the stale `draft` indicator instead of staying stuck forever.
+      await client.query(
+        `UPDATE feed_versions
+            SET input_revision = (SELECT input_revision FROM user_asns WHERE id = $2)
+          WHERE id = $1
+            AND input_revision IS DISTINCT FROM (SELECT input_revision FROM user_asns WHERE id = $2)`,
+        [served.version_id, claim.userAsnId],
+      );
       await client.query(
         `UPDATE feed_jobs SET
            state='succeeded', version_id=$2, finished_at=clock_timestamp(), lease_until=NULL
