@@ -404,6 +404,9 @@ export function AddressStrip({
       clearTimeout(closeTimer.current);
       closeTimer.current = null;
     }
+    // The cancelled close would have let go of the focus handoff too; without
+    // this, pinning the same index again would never hand focus to the card.
+    focusedPin.current = null;
     fetched.current.clear();
     /* eslint-disable-next-line react-hooks/set-state-in-effect -- a new
        arrangement invalidates the index-based pin state; resetting during

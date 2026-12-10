@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useEffect,
   useRef,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -24,6 +25,18 @@ const STRIP_ORDER_EVENT = "ledger:strip-order";
 
 // One year, the cookie's whole life; Address is the absence of the cookie.
 const ONE_YEAR = 60 * 60 * 24 * 365;
+
+// Location for a year from this write, or Address by deleting the cookie.
+function writeOrder(order: StripOrder) {
+  try {
+    document.cookie =
+      order === "location"
+        ? `${stripOrderCookie}=location; Path=/; Max-Age=${ONE_YEAR}; SameSite=Lax`
+        : `${stripOrderCookie}=; Path=/; Max-Age=0; SameSite=Lax`;
+  } catch {
+    // A document that refuses cookies keeps the order it has.
+  }
+}
 
 /*
  * The preference store, shaped like the shell's `sidebarPref`: the custom
@@ -57,14 +70,7 @@ const stripOrderPref = {
     }
   },
   set(next: StripOrder) {
-    try {
-      document.cookie =
-        next === "location"
-          ? `${stripOrderCookie}=location; Path=/; Max-Age=${ONE_YEAR}; SameSite=Lax`
-          : `${stripOrderCookie}=; Path=/; Max-Age=0; SameSite=Lax`;
-    } catch {
-      // A document that refuses cookies keeps the order it has.
-    }
+    writeOrder(next);
     window.dispatchEvent(new Event(STRIP_ORDER_EVENT));
     try {
       const channel = new BroadcastChannel(STRIP_ORDER_EVENT);
@@ -86,6 +92,20 @@ export function useStripOrder(initial: StripOrder): StripOrder {
     stripOrderPref.get,
     () => initial,
   );
+}
+
+/**
+ * Renews a remembered Location for another year on each Overview view (owner
+ * 2026-12-10): WebKit, so Safari and every browser on iPhone and iPad, keeps a
+ * cookie written by script 7 days at most, and without this the choice would
+ * quietly fall back to Address after a week there. The Overview mounts it
+ * once, whether or not the toggle shows; Address has no cookie to renew.
+ */
+export function StripOrderRenewal() {
+  useEffect(() => {
+    if (stripOrderPref.get() === "location") writeOrder("location");
+  }, []);
+  return null;
 }
 
 const options: { value: StripOrder; label: string }[] = [

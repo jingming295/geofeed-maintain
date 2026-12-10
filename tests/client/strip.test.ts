@@ -352,7 +352,7 @@ test("arrangeRuns breaks only where the country or region changes", () => {
       runOf("DE", "Germany", "Berlin", 0, 1),
       runOf("HK", "Hong Kong", "Kwai Chung", 1, 1),
       runOf("DE", "Germany", "", 2, 2),
-      runOf("HK", "Hong Kong", "Tsuen Wan", 3, 1),
+      runOf("HK", "Hong Kong", "Tsuen Wan", 4, 1),
     ],
     "location",
     page,
@@ -363,7 +363,7 @@ test("arrangeRuns breaks only where the country or region changes", () => {
   );
   assert.deepEqual(drawn(arranged), [
     "HK Kwai Chung 0+1 [1+1]",
-    "HK Tsuen Wan 1+1 [3+1]",
+    "HK Tsuen Wan 1+1 [4+1]",
     "‖ DE Germany 2+2 [2+2]",
     "DE Berlin 4+1 [0+1]",
   ]);

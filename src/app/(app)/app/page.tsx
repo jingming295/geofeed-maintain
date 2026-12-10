@@ -13,7 +13,10 @@ import { PendingDiffCard } from "@/components/app/pending-diff-card";
 import { OperatorLog } from "@/components/app/operator-log";
 import { overviewHint } from "@/components/app/record-hints";
 import { RowSync } from "@/components/app/row-sync";
-import { StripOrderToggle } from "@/components/app/strip-order";
+import {
+  StripOrderRenewal,
+  StripOrderToggle,
+} from "@/components/app/strip-order";
 import {
   parseStripOrder,
   stripOrderCookie,
@@ -98,6 +101,8 @@ export default async function Page({
   ]);
   return (
     <section className="space-y-12">
+      {/* Once per view, toggle or not: a remembered Location lives on. */}
+      <StripOrderRenewal />
       {ready ? (
         <OverviewBody draft={draft} order={order} />
       ) : (

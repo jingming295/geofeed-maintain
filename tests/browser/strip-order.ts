@@ -15,12 +15,14 @@
 // indexes, and "#k of N in Place" counts inside the place; the raw HTML of a
 // reload is already in location order with Location checked, and the hydrated
 // page agrees; Tab lands on the checked item, the arrows check and focus the
-// other one, close a pinned card and delete the cookie on Address; bad cookies
-// read as Address; an owner whose strips draw the same in both orders gets no
-// toggle; at 390px the heading and the toggle share a line, the legend wraps
-// under and nothing scrolls sideways; the thumb slides in 120ms, at once under
-// reduced motion. The database's public schema must be migrated; the rows the
-// walk needs are added with fresh accounts.
+// other one, close a pinned card and delete the cookie on Address, and the
+// strip then hands focus to Copy line again; bad cookies read as Address; a
+// view writes no cookie without one and renews a remembered Location for a
+// year, with the toggle or without it; an owner whose strips draw the same in
+// both orders gets no toggle; at 390px the heading and the toggle share a
+// line, the legend wraps under and nothing scrolls sideways; the thumb slides
+// in 120ms, at once under reduced motion. The database's public schema must be
+// migrated; the rows the walk needs are added with fresh accounts.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -248,7 +250,13 @@ async function main() {
     const context = async (
       token: string,
       width: number,
-      options: { order?: string; reducedMotion?: "reduce" } = {},
+      options: {
+        order?: string;
+        // When the order cookie expires, in seconds since the epoch; a
+        // session cookie without it.
+        expires?: number;
+        reducedMotion?: "reduce";
+      } = {},
     ) => {
       const made = await browser.newContext({
         viewport: { width, height: width < 768 ? 844 : 900 },
@@ -259,7 +267,16 @@ async function main() {
       await made.addCookies([
         { name: "geofeed_pg_session", value: token, url: origin },
         ...(options.order !== undefined
-          ? [{ name: cookieName, value: options.order, url: origin }]
+          ? [
+              {
+                name: cookieName,
+                value: options.order,
+                url: origin,
+                ...(options.expires !== undefined
+                  ? { expires: options.expires }
+                  : {}),
+              },
+            ]
           : []),
       ]);
       return made;
@@ -374,6 +391,16 @@ async function main() {
         .map((text) => text.slice(0, text.length / 2));
     const stored = async (made: Context) =>
       (await made.cookies()).find((cookie) => cookie.name === cookieName);
+    // Seconds until a remembered Location expires, null without one, and
+    // whether that is within five minutes of a target.
+    const lifeLeft = async (made: Context) => {
+      const cookie = await stored(made);
+      return cookie?.value === "location"
+        ? Math.round(cookie.expires - Date.now() / 1000)
+        : null;
+    };
+    const near = (seconds: number | null, target: number) =>
+      seconds !== null && Math.abs(seconds - target) < 300;
     // The pinned card's prefix, its line and its dense reading.
     const card = async (strip: Locator, cidr: string) => {
       await strip.locator(`p[title^="${cidr},"]`).waitFor();
@@ -389,6 +416,20 @@ async function main() {
     };
     const copyLine = (strip: Locator) =>
       strip.getByRole("button", { name: "Copy line" });
+    // Whether focus lands on `target`: the card hands it over in an effect
+    // once its buttons are there, so it gets a moment.
+    const focusLands = async (target: Locator) => {
+      for (let tries = 0; tries < 40; tries++) {
+        if (
+          await target.evaluate(
+            (element: HTMLElement) => element === document.activeElement,
+          )
+        )
+          return true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    };
     const sparseBlock = (page: Page, index: number) =>
       sparseOf(page).locator(":scope > div.h-8 > div > span").nth(index);
 
@@ -401,6 +442,10 @@ async function main() {
       "Tab stops on the checked item only",
       (await radio(page, "Address").getAttribute("tabindex")) === "0" &&
         (await radio(page, "Location").getAttribute("tabindex")) === "-1",
+    );
+    check(
+      "with no cookie, a view writes none",
+      (await stored(owned)) === undefined,
     );
     await drawn(
       "address, sparse",
@@ -599,6 +644,16 @@ async function main() {
         (await focused()) === "AddressAddress" &&
         (await stored(owned)) === undefined,
     );
+    // The card pinned before the switches sat at index 0 and took focus. The
+    // switches closed it; pinning index 0 again hands focus over again.
+    await sparse.focus();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Enter");
+    await card(sparse, "10.10.0.0/24");
+    check(
+      "after a keyboard switch, Home then Enter focuses Copy line",
+      await focusLands(copyLine(sparse)),
+    );
     await owned.close();
 
     // 6. Bad cookies read as Address, on the server and after the hydration.
@@ -626,13 +681,39 @@ async function main() {
       await bad.close();
     }
 
-    // 7. Another owner whose strips draw the same in both orders: no toggle,
+    // 7. Each view renews a remembered Location for a year, with the toggle
+    // or without it: WebKit keeps a cookie a script wrote 7 days at most.
+    // Another owner whose strips draw the same in both orders gets no toggle,
     // whatever the cookie says.
-    const same = await context(otherToken, 1280, { order: "location" });
+    const inAnHour = () => Math.floor(Date.now() / 1000) + 3600;
+    const renewing = await context(ownerToken, 1280, {
+      order: "location",
+      expires: inAnHour(),
+    });
+    const renewingLeft = await lifeLeft(renewing);
+    await open(renewing);
+    const renewedLeft = await lifeLeft(renewing);
+    check(
+      "with the toggle, an hour left becomes a year after one view",
+      near(renewingLeft, 3600) && near(renewedLeft, oneYear),
+      { before: renewingLeft, after: renewedLeft },
+    );
+    await renewing.close();
+    const same = await context(otherToken, 1280, {
+      order: "location",
+      expires: inAnHour(),
+    });
+    const sameLeft = await lifeLeft(same);
     const samePage = await open(same);
     check(
       "no toggle for strips that draw the same",
       (await toggle(samePage).count()) === 0,
+    );
+    const sameRenewed = await lifeLeft(same);
+    check(
+      "without the toggle, an hour left becomes a year after one view",
+      near(sameLeft, 3600) && near(sameRenewed, oneYear),
+      { before: sameLeft, after: sameRenewed },
     );
     await drawn(
       "the other owner",
