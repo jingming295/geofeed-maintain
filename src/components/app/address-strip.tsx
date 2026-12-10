@@ -14,6 +14,7 @@ import type { OverviewStrips } from "@/infra/db/overview";
 import type { StripChange } from "@/infra/db/pending-diff";
 import type { StripPrefixView } from "@/infra/db/strip-prefix";
 import { IntentLink } from "@/components/app/intent-link";
+import { useStripOrder } from "@/components/app/strip-order";
 import { call, MarkedCode } from "@/components/catalog/location-fields";
 import { retiredWord } from "@/components/catalog/location-view";
 import { genericMessage } from "@/modules/catalog/messages";
@@ -36,6 +37,12 @@ import { cn } from "@/lib/utils";
  * totals as raw counts. The Top3+Other tone ranking is computed here in the
  * client, never assigned server-side, and the legend shares it so a swatch
  * and its blocks can never disagree.
+ *
+ * The strip draws its runs in the order the page's toggle chose (DESIGN.md
+ * "Components · Strip order"): Address as they arrive, or Location, each place
+ * gathered into one run. Every index below — the pin, the hover, the keys, the
+ * cells and the card's "#k of N" — counts in the drawn order; only the dense
+ * card's read translates it back to the server's address order.
  */
 
 /*
@@ -56,11 +63,16 @@ type StripData = OverviewStrips;
  */
 export type { CountryCount } from "@/lib/client/strip";
 import {
+  arrangeRuns,
   byCount,
+  placeOf,
   rankTones,
   runIndexAt,
   runIndexAtX,
+  sourceIndexAt,
+  type ArrangedRun,
   type CountryCount,
+  type StripOrder,
 } from "@/lib/client/strip";
 
 /*
@@ -177,9 +189,6 @@ const toneBg = {
   3: "bg-geo-3",
 } as const;
 
-/** The place a run is named by: its city, or its country when city-level. */
-const placeOf = (run: StripRun): string => run.city || run.countryName;
-
 /*
  * A retired country or region is marked wherever the strip names it (DESIGN.md
  * "Retired mark"): a place named by the country, and the country code. A city
@@ -201,6 +210,7 @@ export function AddressStrip({
   strip,
   countries,
   changes,
+  initialOrder,
 }: {
   asn: string;
   /** The record id: the inspector card's endpoint and Edit location target. */
@@ -209,8 +219,14 @@ export function AddressStrip({
   countries: CountryCount[];
   /** Per-CIDR draft marks, wired from the card target's pending diff. */
   changes?: Record<string, StripChange>;
+  /** The server's read of the order cookie, which the hydration starts from. */
+  initialOrder: StripOrder;
 }) {
-  const runs = strip.runs;
+  const order = useStripOrder(initialOrder);
+  const runs = useMemo(
+    () => arrangeRuns(strip.runs, order, countries),
+    [strip.runs, order, countries],
+  );
   const tones = useMemo(() => rankTones(countries), [countries]);
 
   const wrap = useRef<HTMLDivElement | null>(null);
@@ -229,13 +245,20 @@ export function AddressStrip({
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
-  // The index whose annotation the card fetches. It follows the pin, but on
-  // its own clock: an explicit pin (Enter/click) sets it at once, a keyboard
-  // pin only after the debounce — and never while a different index is
-  // pinned, so a stale debounced index can never fetch.
-  const [fetchAt, setFetchAt] = useState<number | null>(null);
+  // The pin whose annotation the card fetches. It follows the pin, but on its
+  // own clock: an explicit pin (Enter/click) sets it at once, a keyboard pin
+  // only after the debounce — and never while a different index is pinned, so
+  // a stale debounced index can never fetch. `source` is the prefix's address
+  // order index, the server's coordinate, fixed when it was pinned: the read
+  // never depends on the drawn order, so switching it can never send the old
+  // order's index before the pin resets.
+  const [fetchAt, setFetchAt] = useState<{
+    index: number;
+    source: number;
+  } | null>(null);
   const [detail, setDetail] = useState<StripDetail | null>(null);
-  // Dense answers already read, so pinning the same prefix again costs nothing.
+  // Dense answers already read, by address order index, so pinning the same
+  // prefix again costs nothing.
   const fetched = useRef(new Map<number, StripPrefixPayload>());
   const [copied, setCopied] = useState(false);
   // Where the active prefix sits inside the strip — measured in handlers, so
@@ -265,6 +288,21 @@ export function AddressStrip({
   const dense = !runs.some((run) => run.cidrs);
   const total = runs.reduce((count, run) => count + run.length, 0);
   const fine = total > fineBlocksAbove;
+
+  /*
+   * One column per run, shared by the strip and the ruler so the two rows stay
+   * column-identical: the run's share of the width, and before a new country
+   * or region (Location order only) 3px more than the row's 3px gap, because
+   * the third tone repeats (Germany and Other share it). The key carries the
+   * order, so switching it mounts every segment anew and each fades in as on
+   * the first load.
+   */
+  const columnOf = (run: ArrangedRun): CSSProperties => ({
+    flex: `${run.length} 1 0`,
+    ...(run.breakBefore ? { marginLeft: 3 } : {}),
+  });
+  const keyOf = (run: ArrangedRun) =>
+    `${order}-${run.country}-${run.city}-${run.start}`;
 
   const track = useCallback(
     (index: number | null) => {
@@ -322,10 +360,11 @@ export function AddressStrip({
    * from the page's own payload while the card loads.
    */
   useEffect(() => {
-    if (fetchAt === null || pinned !== fetchAt) return;
+    if (fetchAt === null || pinned !== fetchAt.index) return;
+    const { source } = fetchAt;
     const controller = new AbortController();
     let active = true;
-    void call(`/api/manage/asns/${asnId}/strip-prefix?index=${fetchAt}`, {
+    void call(`/api/manage/asns/${asnId}/strip-prefix?index=${source}`, {
       signal: controller.signal,
     })
       .then(({ status, result }) => {
@@ -336,7 +375,7 @@ export function AddressStrip({
                 (result.data as { prefix?: unknown } | undefined)?.prefix,
               )
             : null;
-        if (payload) fetched.current.set(fetchAt, payload);
+        if (payload) fetched.current.set(source, payload);
         setDetail(
           payload ? { state: "ok", prefix: payload } : { state: "failed" },
         );
@@ -351,10 +390,10 @@ export function AddressStrip({
   }, [fetchAt, pinned, asnId]);
 
   /*
-   * A new strip payload is a new coordinate system: the runs↔index mapping
-   * the pin, its detail and the copied mark were built on is gone, so all
-   * three reset together instead of pointing at whatever now lives at the
-   * old index.
+   * A new strip payload, or the other order, is a new coordinate system: the
+   * runs↔index mapping the pin, its detail, the copied mark and the hover were
+   * built on is gone, so they reset together instead of pointing at whatever
+   * now lives at the old index. A pinned card closes.
    */
   useEffect(() => {
     if (fetchTimer.current) {
@@ -366,15 +405,16 @@ export function AddressStrip({
       closeTimer.current = null;
     }
     fetched.current.clear();
-    /* eslint-disable-next-line react-hooks/set-state-in-effect -- a prop
-       change invalidates the index-based pin state; resetting during render
-       would read the stale mapping, and deferring it leaves a dead pin
+    /* eslint-disable-next-line react-hooks/set-state-in-effect -- a new
+       arrangement invalidates the index-based pin state; resetting during
+       render would read the stale mapping, and deferring it leaves a dead pin
        visible for a frame. */
     setPinned(null);
     setClosing(false);
     setDetail(null);
     setCopied(false);
-  }, [strip]);
+    setHover(null);
+  }, [runs]);
 
   // The card waits for its annotation so that it arrives whole, rather than
   // flashing "Loading…" and growing when the line and the buttons land; only a
@@ -484,13 +524,15 @@ export function AddressStrip({
     }
     setClosing(false);
     setPinned(index);
-    // What the page brought or an earlier pin read needs no request.
+    // What the page brought or an earlier pin read needs no request. A read
+    // is asked for, and remembered, by the prefix's address order index.
     const run = index === null ? null : runs[runIndexAt(runs, index)];
+    const source = index === null ? null : sourceIndexAt(runs, index);
     const known =
-      index === null
+      index === null || source === null
         ? undefined
         : (run?.details?.[index - (run?.start ?? 0)] ??
-          fetched.current.get(index));
+          fetched.current.get(source));
     // The card's read state is part of the pin, not a side effect of it: a
     // new pin starts ready or loading, no pin carries no detail. The focus
     // handoff marker resets with the pin so re-pinning the same block still
@@ -512,7 +554,7 @@ export function AddressStrip({
       clearTimeout(fetchTimer.current);
       fetchTimer.current = null;
     }
-    if (index === null) {
+    if (index === null || source === null) {
       focusedPin.current = null;
       setFetchAt(null);
       track(hover);
@@ -521,18 +563,24 @@ export function AddressStrip({
     // Arrowing between pins browses, so focus stays on the strip: the card's
     // answer can arrive at once now, and must not take the next key press.
     if (!immediate) focusedPin.current = index;
+    // The same pin again keeps its target, so a read already in flight for it
+    // carries on instead of starting over.
+    const target = (current: { index: number; source: number } | null) =>
+      current?.index === index && current.source === source
+        ? current
+        : { index, source };
     if (known) {
       setFetchAt(null);
     } else if (immediate) {
       // Enter and a click are intent: fetch this block now, no debounce.
-      setFetchAt(index);
+      setFetchAt(target);
     } else {
       // A keyboard pin browses: the fetch trails the keys by a beat so
       // repeats coalesce into one request, while the highlight and the
       // card's loading state follow at once.
       fetchTimer.current = setTimeout(() => {
         fetchTimer.current = null;
-        setFetchAt(index);
+        setFetchAt(target);
       }, 180);
     }
     track(index);
@@ -718,7 +766,7 @@ export function AddressStrip({
           const enter = delay(Math.min(runIndex, 8) * 40);
           return dense ? (
             <div
-              key={`${run.country}-${run.city}-${run.start}`}
+              key={keyOf(run)}
               ref={(el) => {
                 runEls.current[runIndex] = el;
               }}
@@ -741,17 +789,17 @@ export function AddressStrip({
                 runEdge,
                 dimmed,
               )}
-              style={{ flex: `${run.length} 1 0`, ...enter }}
+              style={{ ...columnOf(run), ...enter }}
             />
           ) : (
             <div
-              key={`${run.country}-${run.city}-${run.start}`}
+              key={keyOf(run)}
               className={cn(
                 "ledger-fade flex min-w-0 transition-opacity duration-[120ms]",
                 fine ? cn("overflow-hidden rounded-[2px]", runEdge) : "gap-px",
                 dimmed,
               )}
-              style={{ flex: `${run.length} 1 0`, ...enter }}
+              style={{ ...columnOf(run), ...enter }}
             >
               {(run.cidrs ?? []).map((cidr, k) => {
                 const index = run.start + k;
@@ -974,11 +1022,11 @@ export function AddressStrip({
           );
           return (
             <div
-              key={`${run.country}-${run.city}-${run.start}`}
+              key={keyOf(run)}
               title={`${spokenPlaceOf(run)} · ${run.length}`}
               onMouseEnter={() => hoverAt(run.start)}
               className="min-w-0"
-              style={{ flex: `${run.length} 1 0` }}
+              style={columnOf(run)}
             >
               {/* Padding and border live inside, so this column is exactly as
                   wide as its strip segment above. */}

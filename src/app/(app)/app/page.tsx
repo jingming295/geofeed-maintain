@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import Link from "next/link";
 import { Suspense, ViewTransition } from "react";
 import {
@@ -12,6 +13,13 @@ import { PendingDiffCard } from "@/components/app/pending-diff-card";
 import { OperatorLog } from "@/components/app/operator-log";
 import { overviewHint } from "@/components/app/record-hints";
 import { RowSync } from "@/components/app/row-sync";
+import { StripOrderToggle } from "@/components/app/strip-order";
+import {
+  parseStripOrder,
+  stripOrderCookie,
+  stripOrderMatters,
+  type StripOrder,
+} from "@/lib/client/strip";
 import { cn } from "@/lib/utils";
 import { publicFeedPath } from "@/modules/publication/domain/feed";
 import { requireAppPage } from "@/server/identity/app-page";
@@ -77,6 +85,9 @@ export default async function Page({
 }) {
   await requireAppPage();
   const { draft } = await searchParams;
+  // The strip order this browser remembered (DESIGN.md "Components · Strip
+  // order"): the strips render in it here, so the other order never flashes.
+  const order = parseStripOrder((await cookies()).get(stripOrderCookie)?.value);
   const ready = await Promise.race([
     Promise.allSettled([loadOverviewWithStrips(draft), loadOperatorLog()]).then(
       () => true,
@@ -88,7 +99,7 @@ export default async function Page({
   return (
     <section className="space-y-12">
       {ready ? (
-        <OverviewBody draft={draft} />
+        <OverviewBody draft={draft} order={order} />
       ) : (
         <Suspense
           fallback={
@@ -98,7 +109,7 @@ export default async function Page({
           }
         >
           <ViewTransition enter="ledger-reveal" default="none">
-            <OverviewBody draft={draft} />
+            <OverviewBody draft={draft} order={order} />
           </ViewTransition>
         </Suspense>
       )}
@@ -106,7 +117,13 @@ export default async function Page({
   );
 }
 
-async function OverviewBody({ draft }: { draft?: string }) {
+async function OverviewBody({
+  draft,
+  order,
+}: {
+  draft?: string;
+  order: StripOrder;
+}) {
   let overview;
   try {
     overview = await loadOverviewWithStrips(draft);
@@ -168,6 +185,13 @@ async function OverviewBody({ draft }: { draft?: string }) {
   }
   const countries = [...countriesByCode.values()];
 
+  // The order toggle is offered only when the two orders draw some strip on
+  // the page differently; otherwise both draw every strip the same.
+  const orderMatters = overview.asns.some(
+    (asn) =>
+      asn.strips !== null && stripOrderMatters(asn.strips.runs, countries),
+  );
+
   // The public link's authority is the configured origin (Design Notes), read
   // once per page — never reassembled from `window.location` on the client.
   const origin = readIdentityRuntimeConfig().origin;
@@ -226,8 +250,19 @@ async function OverviewBody({ draft }: { draft?: string }) {
       </h1>
 
       <div>
+        {/* Heading, toggle and legend share one wrapping line. The toggle sits
+            12px from the heading (the 24px gap less the heading's margin), and
+            its auto margin keeps the legend at the right of the line; a legend
+            that does not fit wraps under them, from the left. */}
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
-          <h2 className="text-[13px] font-semibold">Address space</h2>
+          <h2
+            className={cn("text-[13px] font-semibold", orderMatters && "-mr-3")}
+          >
+            Address space
+          </h2>
+          {orderMatters ? (
+            <StripOrderToggle initial={order} className="mr-auto" />
+          ) : null}
           <AddressLegend countries={countries} showDraft={hasMarkedBlock} />
         </div>
         <div className="mt-3 border-b border-border">
@@ -278,6 +313,7 @@ async function OverviewBody({ draft }: { draft?: string }) {
                     asnId={asn.id}
                     strip={asn.strips}
                     countries={countries}
+                    initialOrder={order}
                     changes={
                       asn.id === overview.pending.asnId
                         ? stripChanges
