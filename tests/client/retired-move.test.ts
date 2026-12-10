@@ -65,50 +65,130 @@ test("Replace… offers each retired subdivision the rows use, once, by code", (
   ]);
 });
 
-test("a move's result line says what moved and what kept the code", () => {
-  // The matrix: Replace, Clear, Some kept and None movable.
+test("a move's result line says what moved, where else, and what merged", () => {
+  const line = (
+    counts: Partial<Parameters<typeof retiredMoveResultMessage>[0]>,
+    target: string | null = "Kwai Tsing (KI)",
+  ) =>
+    retiredMoveResultMessage(
+      {
+        moved: 0,
+        cities: 0,
+        zipcodes: 0,
+        elsewhere: 0,
+        elsewhereRecords: 0,
+        merged: [],
+        ...counts,
+      },
+      target,
+    );
+  // Bare prefixes: the line is what it always was.
+  assert.equal(line({ moved: 9 }), "Moved 9 prefixes to Kwai Tsing (KI).");
   assert.equal(
-    retiredMoveResultMessage({ moved: 9, kept: 0 }, "Kwai Tsing (KI)"),
-    "Moved 9 prefixes to Kwai Tsing (KI).",
-  );
-  assert.equal(
-    retiredMoveResultMessage({ moved: 9, kept: 0 }, null),
+    line({ moved: 9 }, null),
     "Removed the subdivision from 9 prefixes.",
   );
   assert.equal(
-    retiredMoveResultMessage({ moved: 7, kept: 2 }, "Kwai Tsing (KI)"),
-    "Moved 7 prefixes to Kwai Tsing (KI). 2 keep the code: their city or zipcode is in it.",
-  );
-  assert.equal(
-    retiredMoveResultMessage({ moved: 0, kept: 2 }, "Kwai Tsing (KI)"),
-    "No prefix moved: each one's city or zipcode is in that subdivision.",
-  );
-  // The singulars, a clear that keeps some, and a code with nothing on it
-  // any more (another tab moved them first).
-  assert.equal(
-    retiredMoveResultMessage({ moved: 1, kept: 1 }, "Kwai Tsing (KI)"),
-    "Moved 1 prefix to Kwai Tsing (KI). 1 keeps the code: its city or zipcode is in it.",
-  );
-  assert.equal(
-    retiredMoveResultMessage({ moved: 1, kept: 0 }, null),
+    line({ moved: 1 }, null),
     "Removed the subdivision from 1 prefix.",
   );
+  // AC1: production's record, its 42 prefixes on one private city, cleared.
   assert.equal(
-    retiredMoveResultMessage({ moved: 3, kept: 2 }, null),
-    "Removed the subdivision from 3 prefixes. 2 keep the code: their city or zipcode is in it.",
+    line({ moved: 42, cities: 1 }, null),
+    "Removed the subdivision from 42 prefixes and 1 city.",
   );
   assert.equal(
-    retiredMoveResultMessage({ moved: 0, kept: 1 }, null),
-    "No prefix moved: its city or zipcode is in that subdivision.",
+    line({ moved: 42, cities: 1 }),
+    "Moved 42 prefixes and 1 city to Kwai Tsing (KI).",
+  );
+  // AC2 and AC3: a city and a zipcode, or a zipcode alone.
+  assert.equal(
+    line({ moved: 42, cities: 1, zipcodes: 1 }),
+    "Moved 42 prefixes, 1 city and 1 zipcode to Kwai Tsing (KI).",
   );
   assert.equal(
-    retiredMoveResultMessage({ moved: 0, kept: 0 }, "Kwai Tsing (KI)"),
+    line({ moved: 42, zipcodes: 1 }, null),
+    "Removed the subdivision from 42 prefixes and 1 zipcode.",
+  );
+  assert.equal(
+    line({ moved: 2, cities: 2, zipcodes: 3 }),
+    "Moved 2 prefixes, 2 cities and 3 zipcodes to Kwai Tsing (KI).",
+  );
+  // AC4: some of the prefixes are in the owner's other records.
+  assert.equal(
+    line({ moved: 45, cities: 1, elsewhere: 3, elsewhereRecords: 2 }),
+    "Moved 45 prefixes and 1 city to Kwai Tsing (KI). 3 of the prefixes are in other records, which now have a pending change too.",
+  );
+  assert.equal(
+    line({ moved: 45, cities: 1, elsewhere: 3, elsewhereRecords: 1 }, null),
+    "Removed the subdivision from 45 prefixes and 1 city. 3 of the prefixes are in another record, which now has a pending change too.",
+  );
+  assert.equal(
+    line({ moved: 43, cities: 1, elsewhere: 1, elsewhereRecords: 1 }),
+    "Moved 43 prefixes and 1 city to Kwai Tsing (KI). 1 of the prefixes is in another record, which now has a pending change too.",
+  );
+  // AC5: merged into an existing same-named city or same-code zipcode.
+  assert.equal(
+    line({ moved: 42, cities: 1, merged: ["Ha Kwai Chung"] }),
+    "Moved 42 prefixes and 1 city to Kwai Tsing (KI). Ha Kwai Chung was merged into the existing one.",
+  );
+  assert.equal(
+    line({ moved: 2, cities: 1, zipcodes: 1, merged: ["Tsing Yi", "999077"] }),
+    "Moved 2 prefixes, 1 city and 1 zipcode to Kwai Tsing (KI). Tsing Yi and 999077 were merged into the existing ones.",
+  );
+  assert.equal(
+    line(
+      { moved: 3, cities: 3, merged: ["Kwai Chung", "Kwai Fong", "Tsing Yi"] },
+      null,
+    ),
+    "Removed the subdivision from 3 prefixes and 3 cities. Kwai Chung, Kwai Fong and Tsing Yi were merged into the existing ones.",
+  );
+  assert.equal(
+    line({
+      moved: 5,
+      cities: 5,
+      merged: [
+        "Kwai Chung",
+        "Kwai Fong",
+        "Lai King",
+        "Tsing Yi",
+        "Ha Kwai Chung",
+      ],
+    }),
+    "Moved 5 prefixes and 5 cities to Kwai Tsing (KI). Kwai Chung, Kwai Fong, Lai King and 2 more were merged into the existing ones.",
+  );
+  // Everything at once, the sentences in their order.
+  assert.equal(
+    line({
+      moved: 45,
+      cities: 1,
+      zipcodes: 1,
+      elsewhere: 3,
+      elsewhereRecords: 2,
+      merged: ["Ha Kwai Chung"],
+    }),
+    "Moved 45 prefixes, 1 city and 1 zipcode to Kwai Tsing (KI). 3 of the prefixes are in other records, which now have a pending change too. Ha Kwai Chung was merged into the existing one.",
+  );
+  // AC7: nothing on the code any more (another tab moved them first).
+  assert.equal(
+    line({ moved: 0 }),
+    "No prefix is on that subdivision any more. Nothing changed.",
+  );
+  assert.equal(
+    line({ moved: 0 }, null),
     "No prefix is on that subdivision any more. Nothing changed.",
   );
   // Thousands, as every count on the page.
   assert.equal(
-    retiredMoveResultMessage({ moved: 1234, kept: 1500 }, "Kwai Tsing (KI)"),
-    "Moved 1,234 prefixes to Kwai Tsing (KI). 1,500 keep the code: their city or zipcode is in it.",
+    line({
+      moved: 1234,
+      cities: 1,
+      zipcodes: 1500,
+      elsewhere: 1001,
+      elsewhereRecords: 3,
+      merged: Array.from({ length: 1203 }, (_, index) => `Z${index}`),
+    }),
+    "Moved 1,234 prefixes, 1 city and 1,500 zipcodes to Kwai Tsing (KI). 1,001 of the prefixes are in other records, which now have a pending change too. Z0, Z1, Z2 and 1,200 more were merged into the existing ones.",
   );
 });
 

@@ -710,7 +710,15 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
             asn.id,
             { countryCode: "HK", from: "NKT", to: "KI" },
           ),
-          { moved: 10, kept: 0 },
+          {
+            moved: 10,
+            kept: 0,
+            cities: 0,
+            zipcodes: 0,
+            elsewhere: 0,
+            elsewhereRecords: 0,
+            merged: [],
+          },
         );
         // No retired hint for the record, and a draft is waiting.
         assert.equal((await overview())?.retired, 0);
@@ -727,6 +735,108 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
           view.additions,
           nine.map((cidr) => `${cidr},HK,HK-KI,,`),
         );
+      },
+    );
+
+    await t.test(
+      "Replace… moves a private city and zipcode with their prefixes: the drafts print them in the new subdivision",
+      async () => {
+        // The owner's decision (2026-12-09), AC2 and AC4: a city and its
+        // zipcode registered in HK-NKT move with the prefixes that use them,
+        // in this record and in the owner's other record, and both drafts
+        // print the new region beside the same city and zipcode.
+        const u = await user();
+        const token = await full(u);
+        const asn = await record(u, 64552);
+        const other = await record(u, 64553);
+        await admin.query(
+          `INSERT INTO subdivisions (country_code, code, name)
+           VALUES ('HK','NKT','Kwai Tsing District'), ('HK','KI','Kwai Tsing')
+           ON CONFLICT DO NOTHING`,
+        );
+        // Made while NKT was valid; a sync has retired it since.
+        const city = (
+          await admin.query(
+            `INSERT INTO cities (user_id, country_code, subdivision_code, name)
+             VALUES ($1, 'HK', 'NKT', 'Ha Kwai Chung') RETURNING id`,
+            [u],
+          )
+        ).rows[0].id as string;
+        const zipcode = (
+          await admin.query(
+            `INSERT INTO zipcodes (user_id, country_code, subdivision_code, city_id, code)
+             VALUES ($1, 'HK', 'NKT', $2, '999077') RETURNING id`,
+            [u, city],
+          )
+        ).rows[0].id as string;
+        await admin.query(
+          `UPDATE subdivisions
+              SET retired_at = CASE WHEN code = 'NKT'
+                                    THEN coalesce(retired_at, clock_timestamp()) END
+            WHERE country_code = 'HK' AND code IN ('NKT', 'KI')`,
+        );
+        const located = (asnId: string, cidr: string, withZipcode: boolean) =>
+          admin.query(
+            `INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, route_active,
+                                   country_code, subdivision_code, city_id, zipcode_id)
+             VALUES ($1, $2, $3::cidr, true, 'HK', 'NKT', $4, $5)`,
+            [u, asnId, cidr, city, withZipcode ? zipcode : null],
+          );
+        await located(asn.id, "198.18.30.0/24", true);
+        await located(asn.id, "198.18.31.0/24", false);
+        await located(other.id, "198.18.40.0/24", true);
+        // Published while NKT was retired: the region is empty, the city and
+        // zipcode print.
+        await seedPublish(
+          u,
+          asn.id,
+          1,
+          1,
+          "198.18.30.0/24,HK,,Ha Kwai Chung,999077\r\n198.18.31.0/24,HK,,Ha Kwai Chung,\r\n",
+        );
+        await seedPublish(
+          u,
+          other.id,
+          1,
+          1,
+          "198.18.40.0/24,HK,,Ha Kwai Chung,999077\r\n",
+        );
+        assert.equal((await diff.get(token, asn.id)).totalAdded, 0);
+        assert.equal((await diff.get(token, other.id)).totalAdded, 0);
+
+        assert.deepEqual(
+          await new PostgresPrefixes(store).replaceRetiredSubdivision(
+            token,
+            asn.id,
+            { countryCode: "HK", from: "NKT", to: "KI" },
+          ),
+          {
+            moved: 3,
+            kept: 0,
+            cities: 1,
+            zipcodes: 1,
+            elsewhere: 1,
+            elsewhereRecords: 1,
+            merged: [],
+          },
+        );
+        const view = await diff.get(token, asn.id);
+        assert.deepEqual(view.removals, [
+          "198.18.30.0/24,HK,,Ha Kwai Chung,999077",
+          "198.18.31.0/24,HK,,Ha Kwai Chung,",
+        ]);
+        assert.deepEqual(view.additions, [
+          "198.18.30.0/24,HK,HK-KI,Ha Kwai Chung,999077",
+          "198.18.31.0/24,HK,HK-KI,Ha Kwai Chung,",
+        ]);
+        // The other record has a pending change too.
+        const elsewhere = await diff.get(token, other.id);
+        assert.deepEqual(elsewhere.removals, [
+          "198.18.40.0/24,HK,,Ha Kwai Chung,999077",
+        ]);
+        assert.deepEqual(elsewhere.additions, [
+          "198.18.40.0/24,HK,HK-KI,Ha Kwai Chung,999077",
+        ]);
       },
     );
   } finally {

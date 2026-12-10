@@ -290,9 +290,10 @@ export function prefixHandlers(
       }
     },
     // Replace… (A13): every prefix of one owned record on a retired subdivision
-    // moves to a current one, or to none, in one write. The order is the
-    // location write's — Origin, cookie, body, path — and the answer is how
-    // many moved and how many kept the code: `{moved, kept}`.
+    // moves to a current one, or to none, in one write, with the cities and
+    // zipcodes it uses. The order is the location write's — Origin, cookie,
+    // body, path — and the answer is the store's counts as they are:
+    // `{moved, kept, cities, zipcodes, elsewhere, elsewhereRecords, merged}`.
     async replaceRetiredSubdivision(
       request: Request,
       asnIdParam: string,

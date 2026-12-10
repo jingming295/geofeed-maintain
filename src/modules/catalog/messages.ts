@@ -2,7 +2,10 @@
 // keeps the ASN and prefix surfaces from drifting after any range or status
 // change, and keeps the step-up guidance identical on both.
 import { tryAgainIn } from "../shared/retry-after";
-import { locationTextMaxLength } from "./domain/location";
+import {
+  locationTextMaxLength,
+  type RetiredMoveResult,
+} from "./domain/location";
 import type { CatalogFailure, CatalogFailureReason } from "./domain/user-asn";
 
 export const asnRangeMessage = "Enter a whole ASN between 1 and 4294967295.";
@@ -166,9 +169,10 @@ export const locationInUseMessage = (
 /*
  * Replace… on the record page (review finding A13): one save moves every
  * prefix of the record on a retired subdivision to a current one of the same
- * country or region, or to none. The result line says how many moved and how
- * many kept the code because their city or zipcode is in it; every failure
- * says what happened to the record. Status text, never red.
+ * country or region, or to none, with the cities and zipcodes it uses. The
+ * result line says what moved, how many of the prefixes are in other records,
+ * and which entries were merged; every failure says what happened to the
+ * record. Status text, never red.
  */
 // The API's 400 for a move it cannot read. The page shows `retiredMoveFailedMessage`.
 export const retiredMoveInvalidMessage =
@@ -190,32 +194,64 @@ export const retiredMoveSubdivisionsFailedMessage =
 export const listReloadFailedMessage =
   "The list could not be reloaded; reload the page to see it.";
 
+// "A", "A and B", "A, B and C": the owner's lists have no serial comma.
+const andList = (parts: string[]): string =>
+  parts.length < 2
+    ? parts.join("")
+    : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
 /**
- * The result line of one move. `target` is the new subdivision as its picker
- * names it ("Kwai Tsing (KI)"), `null` for no subdivision.
+ * The result line of one move (owner's copy, 2026-12-09). `target` is the new
+ * subdivision as its picker names it ("Kwai Tsing (KI)"), `null` for no
+ * subdivision. The first sentence counts the prefixes, then the cities and
+ * zipcodes that moved with them; the next says how many of those prefixes are
+ * in the owner's other records, which now wait in a draft too; the last names
+ * the entries a same-named one in the target took in, three at most. With no
+ * city or zipcode it is the first sentence alone.
  */
 export function retiredMoveResultMessage(
-  result: { moved: number; kept: number },
+  result: RetiredMoveResult,
   target: string | null,
 ): string {
-  if (result.moved === 0) {
-    if (result.kept === 0)
-      return "No prefix is on that subdivision any more. Nothing changed.";
-    return result.kept === 1
-      ? "No prefix moved: its city or zipcode is in that subdivision."
-      : "No prefix moved: each one's city or zipcode is in that subdivision.";
-  }
-  const prefixes = usageCount(result.moved, "prefix", "prefixes");
-  const moved =
+  if (result.moved === 0)
+    return "No prefix is on that subdivision any more. Nothing changed.";
+  const what = andList(
+    [
+      usageCount(result.moved, "prefix", "prefixes"),
+      result.cities > 0 ? usageCount(result.cities, "city", "cities") : "",
+      result.zipcodes > 0
+        ? usageCount(result.zipcodes, "zipcode", "zipcodes")
+        : "",
+    ].filter(Boolean),
+  );
+  const sentences = [
     target === null
-      ? `Removed the subdivision from ${prefixes}.`
-      : `Moved ${prefixes} to ${target}.`;
-  if (result.kept === 0) return moved;
-  const kept =
-    result.kept === 1
-      ? "1 keeps the code: its city or zipcode is in it."
-      : `${result.kept.toLocaleString("en-US")} keep the code: their city or zipcode is in it.`;
-  return `${moved} ${kept}`;
+      ? `Removed the subdivision from ${what}.`
+      : `Moved ${what} to ${target}.`,
+  ];
+  if (result.elsewhere > 0) {
+    const count = result.elsewhere.toLocaleString("en-US");
+    sentences.push(
+      result.elsewhere === 1
+        ? "1 of the prefixes is in another record, which now has a pending change too."
+        : result.elsewhereRecords === 1
+          ? `${count} of the prefixes are in another record, which now has a pending change too.`
+          : `${count} of the prefixes are in other records, which now have a pending change too.`,
+    );
+  }
+  const merged = result.merged;
+  if (merged.length > 0) {
+    const names =
+      merged.length <= 3
+        ? andList(merged)
+        : `${merged.slice(0, 3).join(", ")} and ${(merged.length - 3).toLocaleString("en-US")} more`;
+    sentences.push(
+      merged.length === 1
+        ? `${names} was merged into the existing one.`
+        : `${names} were merged into the existing ones.`,
+    );
+  }
+  return sentences.join(" ");
 }
 
 /**

@@ -29,6 +29,7 @@ import {
   prefixLimitDefault,
   type PrefixSort,
 } from "@/modules/catalog/domain/prefix";
+import type { RetiredMoveResult } from "@/modules/catalog/domain/location";
 import {
   accountLimited,
   candidateExpiredMessage,
@@ -246,14 +247,55 @@ export function syncFailureMessage(
   return statusMessage(status, errorCode(result?.code), "list", invalidMessage);
 }
 
-// A move's answer (Replace…, A13): how many prefixes left the code and how
-// many kept it. Anything else is an answer the page cannot read.
-function retiredMoved(value: unknown): { moved: number; kept: number } | null {
+// A move's answer (Replace…, A13): how many prefixes left the code, how many
+// cities and zipcodes went with them, how many of the prefixes are in other
+// records and in how many, and the entries merged into existing ones. `kept`
+// is always 0 now and is not read. Anything else is an answer the page cannot
+// read.
+function retiredMoved(value: unknown): RetiredMoveResult | null {
   if (!value || typeof value !== "object") return null;
-  const { moved, kept } = value as Record<string, unknown>;
+  const { moved, cities, zipcodes, elsewhere, elsewhereRecords, merged } =
+    value as Record<string, unknown>;
   const count = (n: unknown): n is number =>
     typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-  return count(moved) && count(kept) ? { moved, kept } : null;
+  if (
+    !count(moved) ||
+    !count(cities) ||
+    !count(zipcodes) ||
+    !count(elsewhere) ||
+    !count(elsewhereRecords) ||
+    !Array.isArray(merged) ||
+    !merged.every((name) => typeof name === "string" && name.length > 0)
+  )
+    return null;
+  return {
+    moved,
+    cities,
+    zipcodes,
+    elsewhere,
+    elsewhereRecords,
+    merged: merged as string[],
+  };
+}
+
+// The owner's cities and zipcodes, read again after a Replace… that moved
+// some: the moved entries have new ids, and the rows read next point at them.
+// `null` when either list could not be read.
+async function readOwnEntries(): Promise<{
+  cities: CityView[];
+  zipcodes: ZipcodeView[];
+} | null> {
+  try {
+    const [cityCall, zipcodeCall] = await Promise.all([
+      call("/api/manage/cities"),
+      call("/api/manage/zipcodes"),
+    ]);
+    const cities = listed<CityView>(cityCall, "cities");
+    const zipcodes = listed<ZipcodeView>(zipcodeCall, "zipcodes");
+    return cities && zipcodes ? { cities, zipcodes } : null;
+  } catch {
+    return null;
+  }
 }
 
 /*
@@ -1301,12 +1343,13 @@ export function PrefixManager({
 
   /*
    * One save of Replace… (A13): every prefix of this record on the retired
-   * subdivision moves to `to` (none when `null`), routed or not, except those
-   * whose city or zipcode is in it. Only the server's answer counts: on
-   * success the panel closes, the result line says what moved, and the
-   * sentence, the count and the list are read again; a refusal keeps the panel
-   * open and says why, and an answer that is lost or unreadable cannot promise
-   * either.
+   * subdivision moves to `to` (none when `null`), routed or not, with the
+   * cities and zipcodes it uses, and the owner's prefixes in other records on
+   * those move too. Only the server's answer counts: on success the panel
+   * closes, the result line says what moved, and the sentence, the count and
+   * the list are read again (the cities and zipcodes first, when some moved);
+   * a refusal keeps the panel open and says why, and an answer that is lost or
+   * unreadable cannot promise either.
    */
   async function replaceRetired(
     entry: RetiredSubdivisionInUse,
@@ -1362,10 +1405,23 @@ export function PrefixManager({
       // The sentence, the retired count and the sidebar's draft mark read the
       // server; the rows' codes and marks come back with the first page.
       router.refresh();
-      const first = await readFirstPage(wantedTerm.current);
-      if (first.outcome === "failed") {
+      // Moved cities and zipcodes have new ids. They are read before the rows
+      // and shown with them, so no row is drawn without its names; when they
+      // cannot be read, the list is not read either, and the rows on screen
+      // keep the names they were drawn with.
+      const entries =
+        counts.cities > 0 || counts.zipcodes > 0
+          ? await readOwnEntries()
+          : undefined;
+      const reloaded =
+        entries !== null &&
+        (await readFirstPage(wantedTerm.current)).outcome !== "failed";
+      if (!reloaded) {
         setPrefixes((current) => current ?? []);
         setReplaceMessage(`${done} ${listReloadFailedMessage}`);
+      } else if (entries) {
+        setCities(entries.cities);
+        setZipcodes(entries.zipcodes);
       }
       refocusAfterMove.current = { kind: "after_success" };
     } catch {
@@ -1588,8 +1644,8 @@ export function PrefixManager({
                 <div className={cn(ledgerCard, "mt-2 space-y-4 p-4")}>
                   <p className={noteText}>
                     Every prefix on the retired subdivision moves, routed or
-                    not. A prefix whose city or zipcode is in it keeps it; edit
-                    those one at a time.
+                    not, with the cities and zipcodes it uses. Prefixes in your
+                    other records on those cities and zipcodes move too.
                   </p>
                   {retiredGroups.map((entry) => {
                     const key = `${entry.countryCode}-${entry.code}`;

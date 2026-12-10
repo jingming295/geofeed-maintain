@@ -933,6 +933,29 @@ test(
               redactAuditMetadata({ before: { secret: faultSecrets.token } }),
             (error: unknown) => error instanceof RedactionError,
           );
+          // A list only under the keys that hold ids (Replace…'s deleted
+          // entries), only of strings, and scrubbed like any other text.
+          for (const metadata of [
+            { asnId: ["a"] },
+            { before: ["a"] },
+            { cityIds: [{ secret: faultSecrets.token }] },
+            { zipcodeIds: [7] },
+          ])
+            assert.throws(
+              () => redactAuditMetadata(metadata),
+              (error: unknown) => error instanceof RedactionError,
+              JSON.stringify(metadata),
+            );
+          assert.deepEqual(
+            redactAuditMetadata({
+              cityIds: ["c0a80101-0000-4000-8000-000000000001"],
+              zipcodeIds: [faultSecrets.token],
+            }),
+            {
+              cityIds: ["c0a80101-0000-4000-8000-000000000001"],
+              zipcodeIds: ["[redacted]"],
+            },
+          );
 
           const target = await user();
           await observer.query(

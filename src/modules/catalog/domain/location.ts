@@ -243,10 +243,27 @@ export type RetiredSubdivisionMove = {
 };
 
 /**
- * What one move did: how many prefixes left the code, and how many stayed on
- * it because their city or zipcode is in it.
+ * What one move did. `moved` counts every prefix that left the code, this
+ * record's and the owner's other live records' alike; `elsewhere` is how many
+ * of them are in other records, and `elsewhereRecords` how many records those
+ * are. `cities` and `zipcodes` count the owner's entries that moved with them,
+ * and `merged` names the ones a same-named city or same-code zipcode already
+ * in the target took in, as they were stored: cities first, then zipcodes,
+ * each sorted. `kept` is always 0 now that a city or zipcode moves too; it
+ * stays in the answer so a page opened before the change still reads it.
  */
-export type RetiredSubdivisionMoved = { moved: number; kept: number };
+export type RetiredSubdivisionMoved = {
+  moved: number;
+  kept: number;
+  cities: number;
+  zipcodes: number;
+  elsewhere: number;
+  elsewhereRecords: number;
+  merged: string[];
+};
+
+/** What the result line reads: the answer without `kept`. */
+export type RetiredMoveResult = Omit<RetiredSubdivisionMoved, "kept">;
 
 const retiredMoveFields: readonly string[] = ["countryCode", "from", "to"];
 

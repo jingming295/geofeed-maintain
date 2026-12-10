@@ -15,15 +15,19 @@
 // city form offering valid codes only and refusing a code retired behind its back; the
 // administrator's list and editor; no horizontal scroll. Then, nothing retired: no mark,
 // no hint, the pickers as before. Last, Replace… (review finding A13) at 1280px and
-// 390px, with ISO's HK-KI beside the retired HK-NKT and the record as production has it
-// (its nine routed prefixes on HK-NKT with no city or zipcode, the inactive one too): the
-// toggle on the retired line, Cancel, one picker opening on HK-NKT marked, Save waiting
-// for another choice; replacing with Kwai Tsing (KI), then clearing, each moving all ten
-// in one save (read back from the database), focus on the result line once the toggle has
-// gone, the count, its line and the marks gone, and the Overview's hint without the
-// retired fact; after the replace its draft prints HK-KI. A clear's draft cannot tell
-// the two apart (a retired subdivision already prints an empty region), so the stored
-// codes are what that walk checks. Finally, with Hong Kong itself retired (review
+// 390px, with ISO's HK-KI beside the retired HK-NKT and the record's nine routed prefixes
+// on HK-NKT (the first on the private city Kwai Chung and its zipcode 999077, both made in
+// HK-NKT), the inactive one too: the toggle on the retired line, Cancel, one picker
+// opening on HK-NKT marked, Save waiting for another choice; replacing with Kwai Tsing
+// (KI), then clearing, each moving all ten with the city and the zipcode in one save
+// (read back from the database: the old city and zipcode gone, new ones in the chosen
+// subdivision), the line naming the prefixes, the city and the zipcode, focus on it once
+// the toggle has gone, the count, its line and the marks gone, the first prefix still in
+// Kwai Chung and 999077, the Locations tables without a mark, and the Overview's hint
+// without the retired fact; after the replace its draft prints HK-KI beside the city and
+// zipcode. A clear's draft cannot tell the two apart (a retired subdivision already prints
+// an empty region), so the stored codes are what that walk checks. Finally, with Hong Kong
+// itself retired (review
 // findings A4 and A8), at 1280px, 1024px and 390px: the Overview's legend reads "Hong
 // Kong retired" with its count, the draft prints the first prefix with no location
 // at all, and the inspector card pinned from the keyboard titles it "Kwai Chung, Hong
@@ -146,17 +150,23 @@ let next, server, browser;
       [member.id],
     )
   ).rows[0].id;
-  // A city and a zipcode the member made while HK-NKT was valid.
-  const kwaiChung = (
-    await pool.query(
-      "INSERT INTO cities (user_id, country_code, subdivision_code, name) VALUES ($1, 'HK', 'NKT', 'Kwai Chung') RETURNING id",
-      [member.id],
-    )
-  ).rows[0].id;
-  await pool.query(
-    "INSERT INTO zipcodes (user_id, country_code, subdivision_code, city_id, code) VALUES ($1, 'HK', 'NKT', $2, '999077')",
-    [member.id, kwaiChung],
-  );
+  // A city and a zipcode the member made while HK-NKT was valid, made again by
+  // every reset: Replace… moves them to new rows and deletes these.
+  let kwaiChung, kwaiChungZip;
+  async function madeInNkt() {
+    kwaiChung = (
+      await pool.query(
+        "INSERT INTO cities (user_id, country_code, subdivision_code, name) VALUES ($1, 'HK', 'NKT', 'Kwai Chung') RETURNING id",
+        [member.id],
+      )
+    ).rows[0].id;
+    kwaiChungZip = (
+      await pool.query(
+        "INSERT INTO zipcodes (user_id, country_code, subdivision_code, city_id, code) VALUES ($1, 'HK', 'NKT', $2, '999077') RETURNING id",
+        [member.id, kwaiChung],
+      )
+    ).rows[0].id;
+  }
   // Nine live prefixes on HK-NKT (the first in Kwai Chung), as production's HK
   // record has, an inactive one and one on a valid code.
   async function prefix(cidr, active, subdivision) {
@@ -184,7 +194,8 @@ let next, server, browser;
       [member.id, recordId, `198.18.${index}.0/24`],
     );
   // What each walk starts from: HK-NKT and HK-NIS retired (NIS stored
-  // nowhere), Antarctica retired, the prefixes as seeded.
+  // nowhere), Antarctica retired, the prefixes as seeded, and the member's
+  // only city and zipcode Kwai Chung and 999077 in HK-NKT.
   async function reset() {
     await pool.query("UPDATE subdivisions SET retired_at = NULL");
     await pool.query("UPDATE countries SET retired_at = NULL");
@@ -195,15 +206,18 @@ let next, server, browser;
       "UPDATE countries SET retired_at = clock_timestamp() WHERE code = 'AQ'",
     );
     await pool.query(
+      "UPDATE prefixes SET city_id = NULL, zipcode_id = NULL WHERE user_id = $1",
+      [member.id],
+    );
+    await pool.query("DELETE FROM zipcodes WHERE user_id = $1", [member.id]);
+    await pool.query("DELETE FROM cities WHERE user_id = $1", [member.id]);
+    await madeInNkt();
+    await pool.query(
       `UPDATE prefixes SET country_code = 'HK', subdivision_code = 'NKT',
-              city_id = CASE WHEN id = $1 THEN $2::uuid END, zipcode_id = NULL
+              city_id = CASE WHEN id = $1 THEN $2::uuid END
         WHERE id = ANY($3::uuid[])`,
       [nkt[0], kwaiChung, [...nkt, inactive]],
     );
-    await pool.query("DELETE FROM cities WHERE user_id = $1 AND id <> $2", [
-      member.id,
-      kwaiChung,
-    ]);
   }
 
   next = require("next")({
@@ -697,21 +711,25 @@ let next, server, browser;
   assert.deepEqual(retiredOnes(allOffered), []);
 
   // Replace… (review finding A13): one save moves every prefix of the record
-  // on HK-NKT. ISO's Kwai Tsing (KI) sits beside the retired GeoNames code, as
-  // production has it after 4.20.1, and the record is production's: its nine
-  // routed prefixes on HK-NKT have no city or zipcode, so the first one's city
-  // comes off; the inactive one on HK-NKT moves too, but prints no line.
+  // on HK-NKT, with the private city and zipcode they use. ISO's Kwai Tsing
+  // (KI) sits beside the retired GeoNames code, as production has it after
+  // 4.20.1. The first prefix is on Kwai Chung and its zipcode 999077, both
+  // made in HK-NKT, as production's record is on its private city; the
+  // inactive one on HK-NKT moves too, but prints no line.
   await pool.query(
     "INSERT INTO subdivisions (country_code, code, name) VALUES ('HK', 'KI', 'Kwai Tsing')",
   );
   async function productionLike() {
     await reset();
-    await pool.query("UPDATE prefixes SET city_id = NULL WHERE id = $1", [
+    await pool.query("UPDATE prefixes SET zipcode_id = $2 WHERE id = $1", [
       nkt[0],
+      kwaiChungZip,
     ]);
   }
-  // `stored` is the subdivision every moved prefix must hold afterwards, read
-  // from the database; `line` a draft line only the move can print, if any.
+  // `stored` is the subdivision every moved prefix, the city and the zipcode
+  // must hold afterwards, read from the database; `location` how the list
+  // shows a moved prefix with neither; `line` a draft line only the move can
+  // print, if any.
   async function replaceWalk(width, choice, result, location, stored, line) {
     await page.setViewportSize({ width, height: width < 768 ? 844 : 900 });
     await page.goto(origin + "/manage/asns/" + recordId);
@@ -777,6 +795,44 @@ let next, server, browser;
       ).rows,
       [{ country_code: "HK", subdivision_code: stored }],
     );
+    // The city and the zipcode moved with them: new rows in the chosen
+    // subdivision, under the first prefix still, and the old ones gone.
+    assert.deepEqual(
+      (
+        await pool.query(
+          `SELECT c.name, c.subdivision_code AS city_subdivision,
+                  z.code, z.subdivision_code AS zipcode_subdivision,
+                  z.city_id = c.id AS zipcode_in_city,
+                  c.id = $2 AS old_city, z.id = $3 AS old_zipcode
+             FROM prefixes p
+             JOIN cities c ON c.id = p.city_id
+             JOIN zipcodes z ON z.id = p.zipcode_id
+            WHERE p.id = $1`,
+          [nkt[0], kwaiChung, kwaiChungZip],
+        )
+      ).rows,
+      [
+        {
+          name: "Kwai Chung",
+          city_subdivision: stored,
+          code: "999077",
+          zipcode_subdivision: stored,
+          zipcode_in_city: true,
+          old_city: false,
+          old_zipcode: false,
+        },
+      ],
+    );
+    assert.deepEqual(
+      (
+        await pool.query(
+          `SELECT (SELECT count(*)::int FROM cities WHERE user_id = $1) AS cities,
+                  (SELECT count(*)::int FROM zipcodes WHERE user_id = $1) AS zipcodes`,
+          [member.id],
+        )
+      ).rows[0],
+      { cities: 1, zipcodes: 1 },
+    );
     // The panel folds, the count and its line go, and the list reads again
     // without a mark: every prefix on the code moved, the inactive one too.
     await picker.waitFor({ state: "detached" });
@@ -792,9 +848,38 @@ let next, server, browser;
       (text) => document.activeElement?.textContent?.trim() === text,
       result,
     );
-    for (const cidr of ["198.18.1.0/24", "198.18.9.0/24", "198.18.10.0/24"])
+    // The first prefix keeps its city and zipcode, read again under their
+    // new ids.
+    assert.equal(
+      await locationOf("198.18.1.0/24"),
+      `${location} · Kwai Chung · 999077`,
+    );
+    for (const cidr of ["198.18.9.0/24", "198.18.10.0/24"])
       assert.equal(await locationOf(cidr), location, cidr);
     assert.equal(await locationOf("198.18.11.0/24"), "Hong Kong · KKC");
+    assert.equal(await page.getByText(/retired/).count(), 0);
+    await noSideScroll();
+    // Locations lists the city and the zipcode once each, in the chosen
+    // subdivision ("—" after a clear) and without a mark, the zipcode still
+    // under the city.
+    await page.goto(origin + "/manage/locations");
+    const cityRow = row("Kwai Chung").filter({ hasNotText: "999077" });
+    await cityRow.waitFor();
+    assert.equal(await cityRow.count(), 1);
+    assert.equal(
+      (await cityRow.locator("td").nth(2).innerText()).trim(),
+      stored ?? "—",
+    );
+    const zipcodeRow = row("999077");
+    assert.equal(await zipcodeRow.count(), 1);
+    assert.equal(
+      (await zipcodeRow.locator("td").nth(2).innerText()).trim(),
+      stored ?? "—",
+    );
+    assert.equal(
+      (await zipcodeRow.locator("td").nth(3).innerText()).trim(),
+      "Kwai Chung",
+    );
     assert.equal(await page.getByText(/retired/).count(), 0);
     await noSideScroll();
     // The Overview: the record's hint keeps its unlocated prefixes only, and
@@ -812,17 +897,17 @@ let next, server, browser;
     await replaceWalk(
       width,
       "Kwai Tsing (KI)",
-      "Moved 10 prefixes to Kwai Tsing (KI).",
+      "Moved 10 prefixes, 1 city and 1 zipcode to Kwai Tsing (KI).",
       "Hong Kong · KI",
       "KI",
-      "198.18.1.0/24,HK,HK-KI,,",
+      "198.18.1.0/24,HK,HK-KI,Kwai Chung,999077",
     );
     await productionLike();
     // Cleared, the draft prints what HK-NKT printed while retired.
     await replaceWalk(
       width,
       "No subdivision",
-      "Removed the subdivision from 10 prefixes.",
+      "Removed the subdivision from 10 prefixes, 1 city and 1 zipcode.",
       "Hong Kong",
       null,
       null,
@@ -925,7 +1010,7 @@ let next, server, browser;
   for (const width of [1280, 1024, 390]) await countryWalk(width);
 
   console.log(
-    "PASS: retired codes at 1280px, 1024px with the sidebar open, and 390px on the production server (the record sentence at 27px at 768px beside the open sidebar, 30px at 1024px): the Overview's hint (12 unlocated and 9 retired, then 13 and 7), the record's sentence keeping only its unlocated clause and draft tail while the retired count (9, 8, 7) heads the prefix list above its marked rows in ink-secondary 12px, a 106px masthead at 1280px and 1024px, the marks in the owner's list (inactive rows too) in ink-secondary 12px, the editor keeping the stored HK-NKT selected and marked with no other retired code or country offered, re-picking the country, the subdivision (by mouse and by Enter) and the city clearing nothing below, a change and a clear taking the count down, a save keeping HK-NKT while the city changes, the city and zipcode tables' marks, the city form offering valid codes only and refusing a code retired behind its back with its own sentence, the administrator's list and editor (keep and save), no horizontal scroll; then nothing retired: no mark, no hint, every district offered; then Replace… at 1280px and 390px: the toggle and Cancel, one picker opening on HK-NKT marked, Save waiting for a choice, Kwai Tsing (KI) and then No subdivision each moving all ten prefixes in one save (the inactive one too; the stored codes read back from the database) with the result line in ink-secondary and focused once the toggle has gone, the count, its line and every mark gone, the Overview's hint without the retired fact, and after the replace its draft printing HK-KI; then Hong Kong retired at 1280px, 1024px and 390px: the legend's \"Hong Kong retired 10\", the draft and the inspector card's line printing 198.18.1.0/24,,,, and the card titled \"Kwai Chung, Hong Kong retired\" with the mark in ink-secondary 12px, the ruler's \"Hong Kong retired\", the chip's \"HK retired\", and the strip's label and live region speaking \"retired\" after Hong Kong and HK; real server libraries and isolated PostgreSQL",
+    "PASS: retired codes at 1280px, 1024px with the sidebar open, and 390px on the production server (the record sentence at 27px at 768px beside the open sidebar, 30px at 1024px): the Overview's hint (12 unlocated and 9 retired, then 13 and 7), the record's sentence keeping only its unlocated clause and draft tail while the retired count (9, 8, 7) heads the prefix list above its marked rows in ink-secondary 12px, a 106px masthead at 1280px and 1024px, the marks in the owner's list (inactive rows too) in ink-secondary 12px, the editor keeping the stored HK-NKT selected and marked with no other retired code or country offered, re-picking the country, the subdivision (by mouse and by Enter) and the city clearing nothing below, a change and a clear taking the count down, a save keeping HK-NKT while the city changes, the city and zipcode tables' marks, the city form offering valid codes only and refusing a code retired behind its back with its own sentence, the administrator's list and editor (keep and save), no horizontal scroll; then nothing retired: no mark, no hint, every district offered; then Replace… at 1280px and 390px: the toggle and Cancel, one picker opening on HK-NKT marked, Save waiting for a choice, Kwai Tsing (KI) and then No subdivision each moving all ten prefixes with the private city Kwai Chung and its zipcode 999077 in one save (the inactive one too; the stored codes read back from the database, the old city and zipcode gone) with the result line naming the prefixes, the city and the zipcode in ink-secondary and focused once the toggle has gone, the count, its line and every mark gone, the first prefix still in Kwai Chung and 999077, the Locations tables listing each once without a mark, the Overview's hint without the retired fact, and after the replace its draft printing HK-KI beside the city and zipcode; then Hong Kong retired at 1280px, 1024px and 390px: the legend's \"Hong Kong retired 10\", the draft and the inspector card's line printing 198.18.1.0/24,,,, and the card titled \"Kwai Chung, Hong Kong retired\" with the mark in ink-secondary 12px, the ruler's \"Hong Kong retired\", the chip's \"HK retired\", and the strip's label and live region speaking \"retired\" after Hong Kong and HK; real server libraries and isolated PostgreSQL",
   );
 })()
   .catch((error) => {

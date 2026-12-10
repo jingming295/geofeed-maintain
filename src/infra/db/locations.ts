@@ -532,8 +532,9 @@ function refuseWhileUsed(
 }
 
 // `legacy_id_map.target_id` has no foreign key, and a row left behind would make
-// a rerun of the import reuse an id that no longer exists.
-async function removeEntry(
+// a rerun of the import reuse an id that no longer exists. Replace… removes the
+// entries it moved away from with it too.
+export async function removeEntry(
   tx: IdentityTransaction,
   table: "cities" | "zipcodes",
   legacyTable: "Cities" | "Zipcodes",

@@ -11,6 +11,7 @@ import { PostgresPrefixes } from "../../src/infra/db/prefixes";
 import {
   parsePrefixLocationInput,
   parseRetiredSubdivisionMove,
+  type RetiredSubdivisionMoved,
 } from "../../src/modules/catalog/domain/location";
 import {
   parseAsnId,
@@ -1114,10 +1115,12 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
 
     /*
      * Replace… (review finding A13): one save moves every prefix of a record
-     * off a retired subdivision. HK as production has it after 4.20.1, cut
-     * down: GeoNames' NKT retired beside ISO's KI, NIS retired too and stored
-     * nowhere, KKC valid. Every case builds its own record, so each one's
-     * counters and rows are its own.
+     * off a retired subdivision, with the private cities and zipcodes it uses
+     * (owner's decisions, 2026-12-09 and 2026-12-10). HK as production has it
+     * after 4.20.1, cut down: GeoNames' NKT retired beside ISO's KI, NIS
+     * retired too and stored nowhere, KKC valid. Every case builds its own
+     * record, and the cases about cities and zipcodes their own account, so
+     * each one's counters and rows are its own.
      */
     async function retiredHongKong() {
       await admin.query(
@@ -1164,8 +1167,8 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
       );
       return id;
     }
-    // Everything a refused move must leave alone: each prefix row of the record,
-    // its write time included, and both of the record's counters.
+    // One record as a move leaves it: each prefix row, its write time
+    // included, and both counters. A refused move is held to `everything`.
     const snapshot = async (asnId: string) => ({
       prefixes: (
         await admin.query(
@@ -1183,6 +1186,110 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
       ).rows[0] as { revision: number; input_revision: number },
     });
     const toKwaiTsing = { countryCode: "HK", from: "NKT", to: "KI" };
+    const clearNkt = { countryCode: "HK", from: "NKT", to: null };
+    // A move's whole answer, from the counts that are not 0. `kept` is always
+    // 0: a city or zipcode moves with its prefixes.
+    const answer = (counts: Partial<RetiredSubdivisionMoved> = {}) => ({
+      moved: 0,
+      kept: 0,
+      cities: 0,
+      zipcodes: 0,
+      elsewhere: 0,
+      elsewhereRecords: 0,
+      merged: [],
+      ...counts,
+    });
+    // A new account with a session that may write, for the cases that compare
+    // every row of the owner.
+    async function owner(): Promise<{ id: string; token: string }> {
+      const id = await user();
+      return { id, token: (await full(id)).token };
+    }
+    // Everything of one owner a move may write: every prefix, city and
+    // zipcode, every record's counters, the legacy map and the audit trail.
+    const everything = async (userId: string) => {
+      const rows = async (sql: string) =>
+        (await admin.query(sql, [userId])).rows;
+      return {
+        prefixes: await rows(
+          `SELECT id, user_asn_id, country_code, subdivision_code, city_id,
+                  zipcode_id, route_active, updated_at::text AS updated_at
+             FROM prefixes WHERE user_id = $1 ORDER BY id`,
+        ),
+        cities: await rows(
+          `SELECT id, country_code, subdivision_code, name,
+                  updated_at::text AS updated_at
+             FROM cities WHERE user_id = $1 ORDER BY id`,
+        ),
+        zipcodes: await rows(
+          `SELECT id, country_code, subdivision_code, city_id, code,
+                  updated_at::text AS updated_at
+             FROM zipcodes WHERE user_id = $1 ORDER BY id`,
+        ),
+        records: await rows(
+          `SELECT id, revision, input_revision FROM user_asns
+            WHERE user_id = $1 ORDER BY id`,
+        ),
+        legacy: await rows(
+          `SELECT legacy_table, legacy_id::text AS legacy_id, target_id
+             FROM legacy_id_map WHERE user_id = $1
+            ORDER BY legacy_table, legacy_id`,
+        ),
+        audits: await rows(
+          `SELECT action, metadata FROM identity_audit_events
+            WHERE target_user_id = $1 ORDER BY created_at, id`,
+        ),
+      };
+    };
+    type Everything = Awaited<ReturnType<typeof everything>>;
+    // The records' counters after a move, from the snapshot before it: each
+    // record in `bumped` once more, every other one as it was.
+    const bumpedOnce = (before: Everything, bumped: string[]) =>
+      before.records.map((row) =>
+        bumped.includes(row.id)
+          ? {
+              id: row.id,
+              revision: row.revision + 1,
+              input_revision: row.input_revision + 1,
+            }
+          : row,
+      );
+    // The audit rows a step added.
+    const auditsSince = (before: Everything, after: Everything) =>
+      after.audits.slice(before.audits.length);
+    // Where an entry is and what it is called, without its id.
+    const place = (row: Record<string, unknown>) => ({
+      country: row.country_code,
+      subdivision: row.subdivision_code,
+      ...("name" in row ? { name: row.name } : { code: row.code }),
+    });
+    // A refused move leaves the owner's cities, zipcodes and other records
+    // alone too: this gives `record` one more prefix on HK-NKT, on a private
+    // city made while NKT was valid and its zipcode, and puts a prefix of
+    // another live record (`asNumber`) on the same city, as production's
+    // records have them. The city's name is the AS number's, since a city is
+    // unique per place.
+    async function withEntries(
+      userId: string,
+      record: string,
+      asNumber: number,
+    ): Promise<void> {
+      const elsewhere = await asn(userId, asNumber);
+      const cityId = await city(
+        userId,
+        "HK",
+        "NKT",
+        `Ha Kwai Chung ${asNumber}`,
+      );
+      const zipcodeId = await zipcode(userId, "HK", "NKT", cityId, "999077");
+      await inHongKong(userId, record, "100.99.1.0/24", true, "NKT", {
+        cityId,
+        zipcodeId,
+      });
+      await inHongKong(userId, elsewhere, "100.99.2.0/24", true, "NKT", {
+        cityId,
+      });
+    }
 
     await t.test(
       "a move names the country or region, the retired code and its target",
@@ -1253,10 +1360,11 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         });
         assert.equal(response.status, 200);
         noStore(response);
+        // Bare prefixes: no city or zipcode moves, and no other record.
         assert.deepEqual(await response.json(), {
           code: 0,
           message: "Prefixes moved.",
-          data: { moved: 9, kept: 0 },
+          data: answer({ moved: 9 }),
         });
         for (const id of nine)
           assert.deepEqual(await stored(id), {
@@ -1302,7 +1410,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
           token: sessionA.token,
         });
         assert.equal(again.status, 200);
-        assert.deepEqual((await again.json()).data, { moved: 0, kept: 0 });
+        assert.deepEqual((await again.json()).data, answer());
         assert.deepEqual(await snapshot(record), after);
       },
     );
@@ -1324,7 +1432,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
           { token: sessionA.token },
         );
         assert.equal(response.status, 200);
-        assert.deepEqual((await response.json()).data, { moved: 9, kept: 0 });
+        assert.deepEqual((await response.json()).data, answer({ moved: 9 }));
         for (const id of nine)
           assert.deepEqual(await stored(id), {
             countryCode: "HK",
@@ -1340,88 +1448,623 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
     );
 
     await t.test(
-      "Some kept: a prefix whose city or zipcode is in the code keeps it",
+      "City, cleared: the prefixes and their private city lose the subdivision (AC1)",
       async () => {
         await retiredHongKong();
-        const record = await asn(a, 64533);
-        // A city, its zipcode and a city-less zipcode, made while NKT was valid.
-        // Its own name: the account already holds a Kwai Chung in NKT from an
-        // earlier test, and a city is unique per place.
-        const kwaiChung = await city(a, "HK", "NKT", "Kwai Chung Estate");
-        const kwaiChungZip = await zipcode(a, "HK", "NKT", kwaiChung, "999077");
-        const looseZip = await zipcode(a, "HK", "NKT", null, "999078");
-        const seven: string[] = [];
-        for (let index = 1; index <= 7; index += 1)
-          seven.push(
-            await inHongKong(a, record, `100.67.${index}.0/24`, true, "NKT"),
+        const o = await owner();
+        const record = await asn(o.id, 64560);
+        // Production's record: 42 prefixes on HK-NKT, every one on the
+        // private city "Ha Kwai Chung", registered in HK-NKT, no zipcode. The
+        // city came from the legacy import, so its map row goes with it.
+        const haKwaiChung = await city(o.id, "HK", "NKT", "Ha Kwai Chung");
+        const run = (
+          await admin.query(
+            "INSERT INTO migration_runs (source_sha256) VALUES (repeat('b', 64)) RETURNING id",
+          )
+        ).rows[0].id as string;
+        await admin.query(
+          `INSERT INTO legacy_id_map (legacy_table, legacy_id, user_id, target_id, run_id)
+           VALUES ('Cities', 7, $1, $2, $3)`,
+          [o.id, haKwaiChung, run],
+        );
+        const all: string[] = [];
+        for (let index = 1; index <= 42; index += 1)
+          all.push(
+            await inHongKong(
+              o.id,
+              record,
+              `100.80.${index}.0/24`,
+              index <= 40,
+              "NKT",
+              { cityId: haKwaiChung },
+            ),
           );
-        const withCity = await inHongKong(
-          a,
-          record,
-          "100.67.8.0/24",
-          true,
-          "NKT",
-          { cityId: kwaiChung, zipcodeId: kwaiChungZip },
-        );
-        const withZipcode = await inHongKong(
-          a,
-          record,
-          "100.67.9.0/24",
-          false,
-          "NKT",
-          { zipcodeId: looseZip },
-        );
-        const before = await snapshot(record);
-        const response = await move(record, toKwaiTsing, {
-          token: sessionA.token,
-        });
+        const before = await everything(o.id);
+        const response = await move(record, clearNkt, { token: o.token });
         assert.equal(response.status, 200);
-        assert.deepEqual((await response.json()).data, { moved: 7, kept: 2 });
-        for (const id of seven)
-          assert.equal((await stored(id)).subdivisionCode, "KI");
-        // The two stay exactly as they were, code, city and zipcode.
-        const kept = (await snapshot(record)).prefixes.filter((row) =>
-          [withCity, withZipcode].includes(row.id),
-        );
-        assert.deepEqual(
-          kept,
-          before.prefixes.filter((row) =>
-            [withCity, withZipcode].includes(row.id),
-          ),
-        );
-        assert.deepEqual(await stored(withCity), {
-          countryCode: "HK",
-          subdivisionCode: "NKT",
-          cityId: kwaiChung,
-          zipcodeId: kwaiChungZip,
+        noStore(response);
+        assert.deepEqual(await response.json(), {
+          code: 0,
+          message: "Prefixes moved.",
+          data: answer({ moved: 42, cities: 1 }),
         });
-        assert.equal(
-          (await snapshot(record)).counters.revision,
-          before.counters.revision + 1,
-        );
+        const after = await everything(o.id);
+        // One city, as it was stored, in Hong Kong with no subdivision: a new
+        // row, the old one and its map row gone.
+        assert.equal(after.cities.length, 1);
+        const [moved] = after.cities;
+        assert.notEqual(moved.id, haKwaiChung);
+        assert.deepEqual(place(moved), {
+          country: "HK",
+          subdivision: null,
+          name: "Ha Kwai Chung",
+        });
+        assert.deepEqual(after.legacy, []);
+        assert.deepEqual(after.zipcodes, []);
+        for (const id of all)
+          assert.deepEqual(await stored(id), {
+            countryCode: "HK",
+            subdivisionCode: null,
+            cityId: moved.id,
+            zipcodeId: null,
+          });
+        // The route state stays; every one of the 42 was written; the record
+        // is bumped once.
+        for (const [index, row] of after.prefixes.entries()) {
+          const was = before.prefixes[index];
+          assert.equal(row.id, was.id);
+          assert.equal(row.route_active, was.route_active);
+          assert.ok(row.updated_at > was.updated_at, row.id);
+        }
+        assert.deepEqual(after.records, bumpedOnce(before, [record]));
+        // One audit for the deleted city, by id only.
+        assert.deepEqual(auditsSince(before, after), [
+          {
+            action: "replace_delete_locations",
+            metadata: { asnId: record, cityIds: [haKwaiChung], zipcodeIds: [] },
+          },
+        ]);
+        // No mark is left on the record.
+        const listed = (
+          await (
+            await handlers.list(get(o.token, listPath(record)), record)
+          ).json()
+        ).data.prefixes as { subdivisionRetired: boolean }[];
+        assert.equal(listed.length, 42);
+        assert.ok(listed.every((row) => !row.subdivisionRetired));
+        // Nothing is on the code any more (AC7): a second save moves nothing,
+        // bumps nothing and writes nothing, the audit trail included.
+        const again = await move(record, clearNkt, { token: o.token });
+        assert.equal(again.status, 200);
+        assert.deepEqual((await again.json()).data, answer());
+        assert.deepEqual(await everything(o.id), after);
       },
     );
 
     await t.test(
-      "None movable: nothing moves and the record is not bumped",
+      "City and zipcode to KI: the entries move with their prefixes (AC2, AC3)",
       async () => {
         await retiredHongKong();
-        const record = await asn(a, 64534);
-        const tsingYi = await city(a, "HK", "NKT", "Tsing Yi");
-        const tsingYiZip = await zipcode(a, "HK", "NKT", null, "999079");
-        await inHongKong(a, record, "100.68.1.0/24", true, "NKT", {
-          cityId: tsingYi,
-        });
-        await inHongKong(a, record, "100.68.2.0/24", true, "NKT", {
-          zipcodeId: tsingYiZip,
-        });
-        const before = await snapshot(record);
-        const response = await move(record, toKwaiTsing, {
-          token: sessionA.token,
-        });
+        const o = await owner();
+        const record = await asn(o.id, 64561);
+        const haKwaiChung = await city(o.id, "HK", "NKT", "Ha Kwai Chung");
+        const inCity = await zipcode(o.id, "HK", "NKT", haKwaiChung, "999077");
+        const loose = await zipcode(o.id, "HK", "NKT", null, "999078");
+        const withBoth = await inHongKong(
+          o.id,
+          record,
+          "100.81.1.0/24",
+          true,
+          "NKT",
+          { cityId: haKwaiChung, zipcodeId: inCity },
+        );
+        const withZipcode = await inHongKong(
+          o.id,
+          record,
+          "100.81.2.0/24",
+          false,
+          "NKT",
+          { zipcodeId: loose },
+        );
+        const bare = await inHongKong(
+          o.id,
+          record,
+          "100.81.3.0/24",
+          true,
+          "NKT",
+        );
+        const before = await everything(o.id);
+        const response = await move(record, toKwaiTsing, { token: o.token });
         assert.equal(response.status, 200);
-        assert.deepEqual((await response.json()).data, { moved: 0, kept: 2 });
-        assert.deepEqual(await snapshot(record), before);
+        assert.deepEqual(
+          (await response.json()).data,
+          answer({ moved: 3, cities: 1, zipcodes: 2 }),
+        );
+        const after = await everything(o.id);
+        // Each entry is a new row in KI, spelled as it was; the old ones are
+        // gone. Nothing is written with the retired code.
+        assert.deepEqual(after.cities.map(place), [
+          { country: "HK", subdivision: "KI", name: "Ha Kwai Chung" },
+        ]);
+        const newCity = after.cities[0].id as string;
+        const zips = Object.fromEntries(
+          after.zipcodes.map((row) => [row.code as string, row]),
+        );
+        assert.deepEqual(Object.keys(zips).sort(), ["999077", "999078"]);
+        assert.deepEqual(place(zips["999077"]), {
+          country: "HK",
+          subdivision: "KI",
+          code: "999077",
+        });
+        assert.equal(zips["999077"].city_id, newCity);
+        assert.deepEqual(place(zips["999078"]), {
+          country: "HK",
+          subdivision: "KI",
+          code: "999078",
+        });
+        assert.equal(zips["999078"].city_id, null);
+        for (const old of [haKwaiChung, inCity, loose])
+          assert.ok(
+            ![newCity, zips["999077"].id, zips["999078"].id].includes(old),
+          );
+        assert.deepEqual(await stored(withBoth), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: newCity,
+          zipcodeId: zips["999077"].id,
+        });
+        assert.deepEqual(await stored(withZipcode), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: null,
+          zipcodeId: zips["999078"].id,
+        });
+        assert.deepEqual(await stored(bare), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: null,
+          zipcodeId: null,
+        });
+        assert.deepEqual(after.records, bumpedOnce(before, [record]));
+        assert.deepEqual(auditsSince(before, after), [
+          {
+            action: "replace_delete_locations",
+            metadata: {
+              asnId: record,
+              cityIds: [haKwaiChung],
+              zipcodeIds: [inCity, loose].sort(),
+            },
+          },
+        ]);
+      },
+    );
+
+    await t.test(
+      "Other records: the owner's prefixes on the moving entries move too, each record bumped once (AC4)",
+      async () => {
+        await retiredHongKong();
+        const o = await owner();
+        const record = await asn(o.id, 64562);
+        const second = await asn(o.id, 64563);
+        const third = await asn(o.id, 64564);
+        const untouched = await asn(o.id, 64565);
+        const haKwaiChung = await city(o.id, "HK", "NKT", "Ha Kwai Chung");
+        const inCity = await zipcode(o.id, "HK", "NKT", haKwaiChung, "999077");
+        const loose = await zipcode(o.id, "HK", "NKT", null, "999078");
+        // This record: one on the city, one on the city-less zipcode.
+        const mine = [
+          await inHongKong(o.id, record, "100.82.1.0/24", true, "NKT", {
+            cityId: haKwaiChung,
+          }),
+          await inHongKong(o.id, record, "100.82.2.0/24", true, "NKT", {
+            zipcodeId: loose,
+          }),
+        ];
+        // The second record: one on the city with its zipcode, one on the
+        // city, one on the city-less zipcode; the third: one on the city.
+        const onCity = await inHongKong(
+          o.id,
+          second,
+          "100.82.10.0/24",
+          true,
+          "NKT",
+          { cityId: haKwaiChung, zipcodeId: inCity },
+        );
+        const onLoose = await inHongKong(
+          o.id,
+          second,
+          "100.82.12.0/24",
+          true,
+          "NKT",
+          { zipcodeId: loose },
+        );
+        const elsewhere = [
+          onCity,
+          await inHongKong(o.id, second, "100.82.11.0/24", false, "NKT", {
+            cityId: haKwaiChung,
+          }),
+          onLoose,
+          await inHongKong(o.id, third, "100.82.20.0/24", true, "NKT", {
+            cityId: haKwaiChung,
+          }),
+        ];
+        // They stay: a bare prefix of the second record on the code, and the
+        // untouched record's on the code and on KKC.
+        const stays = [
+          await inHongKong(o.id, second, "100.82.13.0/24", true, "NKT"),
+          await inHongKong(o.id, untouched, "100.82.30.0/24", true, "NKT"),
+          await inHongKong(o.id, untouched, "100.82.31.0/24", true, "KKC"),
+        ];
+        // Another account's same-named city and zipcode, on the same code.
+        const other = await owner();
+        const otherRecord = await asn(other.id, 64562);
+        const theirCity = await city(other.id, "HK", "NKT", "Ha Kwai Chung");
+        const theirZip = await zipcode(
+          other.id,
+          "HK",
+          "NKT",
+          theirCity,
+          "999077",
+        );
+        await inHongKong(other.id, otherRecord, "100.82.1.0/24", true, "NKT", {
+          cityId: theirCity,
+          zipcodeId: theirZip,
+        });
+        const before = await everything(o.id);
+        const theirsBefore = await everything(other.id);
+
+        const response = await move(record, toKwaiTsing, { token: o.token });
+        assert.equal(response.status, 200);
+        assert.deepEqual(
+          (await response.json()).data,
+          answer({
+            moved: 6,
+            cities: 1,
+            zipcodes: 2,
+            elsewhere: 4,
+            elsewhereRecords: 2,
+          }),
+        );
+        const after = await everything(o.id);
+        const newCity = after.cities[0].id as string;
+        assert.deepEqual(after.cities.map(place), [
+          { country: "HK", subdivision: "KI", name: "Ha Kwai Chung" },
+        ]);
+        const zips = Object.fromEntries(
+          after.zipcodes.map((row) => [row.code as string, row.id as string]),
+        );
+        for (const id of [...mine, ...elsewhere])
+          assert.equal((await stored(id)).subdivisionCode, "KI", id);
+        assert.deepEqual(await stored(onCity), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: newCity,
+          zipcodeId: zips["999077"],
+        });
+        assert.deepEqual(await stored(onLoose), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: null,
+          zipcodeId: zips["999078"],
+        });
+        for (const id of stays)
+          assert.deepEqual(
+            after.prefixes.find((row) => row.id === id),
+            before.prefixes.find((row) => row.id === id),
+          );
+        // This record and the two others it reached once each; the
+        // untouched record not at all; the other account not at all.
+        assert.deepEqual(
+          after.records,
+          bumpedOnce(before, [record, second, third]),
+        );
+        assert.deepEqual(await everything(other.id), theirsBefore);
+      },
+    );
+
+    await t.test(
+      "Merge: a same-named city and same-code zipcode in the target take the moved ones in (AC5)",
+      async () => {
+        await retiredHongKong();
+        const o = await owner();
+        const record = await asn(o.id, 64566);
+        // Already in KI, spelled their own way.
+        const existing = await city(o.id, "HK", "KI", "ha kwai chung");
+        const existingZip = await zipcode(o.id, "HK", "KI", existing, "999077");
+        const existingTsingYi = await city(o.id, "HK", "KI", "TSING YI");
+        const haKwaiChung = await city(o.id, "HK", "NKT", "Ha Kwai Chung");
+        const inCity = await zipcode(o.id, "HK", "NKT", haKwaiChung, "999077");
+        const tsingYi = await city(o.id, "HK", "NKT", "Tsing Yi");
+        const withBoth = await inHongKong(
+          o.id,
+          record,
+          "100.83.1.0/24",
+          true,
+          "NKT",
+          { cityId: haKwaiChung, zipcodeId: inCity },
+        );
+        const withCity = await inHongKong(
+          o.id,
+          record,
+          "100.83.2.0/24",
+          true,
+          "NKT",
+          { cityId: haKwaiChung },
+        );
+        const onTsingYi = await inHongKong(
+          o.id,
+          record,
+          "100.83.3.0/24",
+          false,
+          "NKT",
+          { cityId: tsingYi },
+        );
+        const before = await everything(o.id);
+        const response = await move(record, toKwaiTsing, { token: o.token });
+        assert.equal(response.status, 200);
+        // The moved ones as they were stored: cities first, then zipcodes.
+        assert.deepEqual(
+          (await response.json()).data,
+          answer({
+            moved: 3,
+            cities: 2,
+            zipcodes: 1,
+            merged: ["Ha Kwai Chung", "Tsing Yi", "999077"],
+          }),
+        );
+        assert.deepEqual(await stored(withBoth), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: existing,
+          zipcodeId: existingZip,
+        });
+        assert.deepEqual(await stored(withCity), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: existing,
+          zipcodeId: null,
+        });
+        assert.deepEqual(await stored(onTsingYi), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: existingTsingYi,
+          zipcodeId: null,
+        });
+        // Only the existing rows are left, untouched; the old ones are gone
+        // and nothing new was made.
+        const after = await everything(o.id);
+        assert.deepEqual(
+          after.cities,
+          before.cities.filter((row) =>
+            [existing, existingTsingYi].includes(row.id),
+          ),
+        );
+        assert.deepEqual(
+          after.zipcodes,
+          before.zipcodes.filter((row) => row.id === existingZip),
+        );
+        assert.deepEqual(after.records, bumpedOnce(before, [record]));
+        assert.deepEqual(auditsSince(before, after), [
+          {
+            action: "replace_delete_locations",
+            metadata: {
+              asnId: record,
+              cityIds: [haKwaiChung, tsingYi].sort(),
+              zipcodeIds: [inCity],
+            },
+          },
+        ]);
+      },
+    );
+
+    await t.test(
+      "A soft-deleted record keeps the old city and zipcode, which then stay",
+      async () => {
+        await retiredHongKong();
+        const o = await owner();
+        const record = await asn(o.id, 64567);
+        const deleted = await asn(o.id, 64568);
+        const haKwaiChung = await city(o.id, "HK", "NKT", "Ha Kwai Chung");
+        const inCity = await zipcode(o.id, "HK", "NKT", haKwaiChung, "999077");
+        const live = await inHongKong(
+          o.id,
+          record,
+          "100.84.1.0/24",
+          true,
+          "NKT",
+          {
+            cityId: haKwaiChung,
+            zipcodeId: inCity,
+          },
+        );
+        const gone = await inHongKong(
+          o.id,
+          deleted,
+          "100.84.1.0/24",
+          true,
+          "NKT",
+          { cityId: haKwaiChung, zipcodeId: inCity },
+        );
+        await admin.query(
+          "UPDATE user_asns SET deleted_at = clock_timestamp() WHERE id = $1",
+          [deleted],
+        );
+        const before = await everything(o.id);
+        const response = await move(record, toKwaiTsing, { token: o.token });
+        assert.equal(response.status, 200);
+        assert.deepEqual(
+          (await response.json()).data,
+          answer({ moved: 1, cities: 1, zipcodes: 1 }),
+        );
+        const after = await everything(o.id);
+        const newCity = after.cities.find((row) => row.id !== haKwaiChung);
+        const newZip = after.zipcodes.find((row) => row.id !== inCity);
+        assert.deepEqual(place(newCity!), {
+          country: "HK",
+          subdivision: "KI",
+          name: "Ha Kwai Chung",
+        });
+        assert.deepEqual(place(newZip!), {
+          country: "HK",
+          subdivision: "KI",
+          code: "999077",
+        });
+        assert.equal(newZip!.city_id, newCity!.id);
+        assert.deepEqual(await stored(live), {
+          countryCode: "HK",
+          subdivisionCode: "KI",
+          cityId: newCity!.id,
+          zipcodeId: newZip!.id,
+        });
+        // The deleted record's prefix keeps them, so the old rows stay as
+        // they were, and nothing is deleted or audited.
+        assert.deepEqual(
+          after.prefixes.find((row) => row.id === gone),
+          before.prefixes.find((row) => row.id === gone),
+        );
+        assert.deepEqual(
+          after.cities.find((row) => row.id === haKwaiChung),
+          before.cities.find((row) => row.id === haKwaiChung),
+        );
+        assert.deepEqual(
+          after.zipcodes.find((row) => row.id === inCity),
+          before.zipcodes.find((row) => row.id === inCity),
+        );
+        assert.deepEqual(after.records, bumpedOnce(before, [record]));
+        assert.deepEqual(auditsSince(before, after), []);
+      },
+    );
+
+    await t.test(
+      "An idle zipcode under a moving city moves with it; other entries on the code stay",
+      async () => {
+        await retiredHongKong();
+        const o = await owner();
+        const record = await asn(o.id, 64569);
+        const haKwaiChung = await city(o.id, "HK", "NKT", "Ha Kwai Chung");
+        // No prefix uses it, but it is registered under the moving city.
+        const idle = await zipcode(o.id, "HK", "NKT", haKwaiChung, "999077");
+        // On the code too, but neither used by a moving prefix nor under a
+        // moving city: they stay, marked, for the owner to delete.
+        const loose = await zipcode(o.id, "HK", "NKT", null, "999078");
+        const kwaiFong = await city(o.id, "HK", "NKT", "Kwai Fong");
+        const kwaiFongZip = await zipcode(
+          o.id,
+          "HK",
+          "NKT",
+          kwaiFong,
+          "999079",
+        );
+        const onCity = await inHongKong(
+          o.id,
+          record,
+          "100.85.1.0/24",
+          true,
+          "NKT",
+          { cityId: haKwaiChung },
+        );
+        const before = await everything(o.id);
+        const response = await move(record, clearNkt, { token: o.token });
+        assert.equal(response.status, 200);
+        assert.deepEqual(
+          (await response.json()).data,
+          answer({ moved: 1, cities: 1, zipcodes: 1 }),
+        );
+        const after = await everything(o.id);
+        const stayed = [loose, kwaiFong, kwaiFongZip];
+        const newCity = after.cities.find((row) => !stayed.includes(row.id));
+        const newZip = after.zipcodes.find((row) => !stayed.includes(row.id));
+        assert.deepEqual(place(newCity!), {
+          country: "HK",
+          subdivision: null,
+          name: "Ha Kwai Chung",
+        });
+        assert.deepEqual(place(newZip!), {
+          country: "HK",
+          subdivision: null,
+          code: "999077",
+        });
+        assert.equal(newZip!.city_id, newCity!.id);
+        assert.deepEqual(await stored(onCity), {
+          countryCode: "HK",
+          subdivisionCode: null,
+          cityId: newCity!.id,
+          zipcodeId: null,
+        });
+        assert.deepEqual(
+          after.cities.filter((row) => row.id !== newCity!.id),
+          before.cities.filter((row) => row.id === kwaiFong),
+        );
+        assert.deepEqual(
+          after.zipcodes.filter((row) => row.id !== newZip!.id),
+          before.zipcodes.filter((row) =>
+            [loose, kwaiFongZip].includes(row.id),
+          ),
+        );
+        assert.deepEqual(auditsSince(before, after), [
+          {
+            action: "replace_delete_locations",
+            metadata: {
+              asnId: record,
+              cityIds: [haKwaiChung],
+              zipcodeIds: [idle],
+            },
+          },
+        ]);
+      },
+    );
+
+    await t.test(
+      "A fault after the first write rolls the whole move back (AC6)",
+      { timeout: 30_000 },
+      async (sub) => {
+        await retiredHongKong();
+        const o = await owner();
+        const record = await asn(o.id, 64570);
+        await inHongKong(o.id, record, "100.86.1.0/24", true, "NKT");
+        await withEntries(o.id, record, 64571);
+        const second = (
+          await admin.query(
+            "SELECT id FROM user_asns WHERE user_id = $1 AND as_number = 64571",
+            [o.id],
+          )
+        ).rows[0].id as string;
+        const before = await everything(o.id);
+        // The other record's bump is the move's last write: every city,
+        // zipcode, prefix and this record's counters are written by then.
+        const logged = sub.mock.method(console, "error", () => undefined);
+        await admin.query(
+          `ALTER TABLE user_asns ADD CONSTRAINT replace_fault
+             CHECK (id <> '${second}'::uuid) NOT VALID`,
+        );
+        try {
+          const response = await move(record, toKwaiTsing, { token: o.token });
+          assert.equal(response.status, 503);
+          noStore(response);
+          assert.equal((await response.json()).code, "unavailable");
+          assert.deepEqual(
+            logged.mock.calls.map((call) => call.arguments),
+            [["[catalog] request failed (23514)"]],
+          );
+        } finally {
+          await admin.query(
+            "ALTER TABLE user_asns DROP CONSTRAINT replace_fault",
+          );
+        }
+        assert.deepEqual(await everything(o.id), before);
+        // Without the fault the same save runs.
+        const again = await move(record, toKwaiTsing, { token: o.token });
+        assert.equal(again.status, 200);
+        assert.deepEqual(
+          (await again.json()).data,
+          answer({
+            moved: 3,
+            cities: 1,
+            zipcodes: 1,
+            elsewhere: 1,
+            elsewhereRecords: 1,
+          }),
+        );
       },
     );
 
@@ -1432,7 +2075,8 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         const record = await asn(a, 64535);
         await inHongKong(a, record, "100.69.1.0/24", true, "NKT");
         await inHongKong(a, record, "100.69.2.0/24", false, "NKT");
-        const before = await snapshot(record);
+        await withEntries(a, record, 64635);
+        const before = await everything(a);
         const response = await move(
           record,
           { countryCode: "HK", from: "NKT", to: "NIS" },
@@ -1445,7 +2089,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
           reason: "retired_code",
           message: locationRetiredMessage,
         });
-        assert.deepEqual(await snapshot(record), before);
+        assert.deepEqual(await everything(a), before);
       },
     );
 
@@ -1455,7 +2099,8 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         await retiredHongKong();
         const record = await asn(a, 64536);
         await inHongKong(a, record, "100.70.1.0/24", true, "NKT");
-        const before = await snapshot(record);
+        await withEntries(a, record, 64636);
+        const before = await everything(a);
         for (const body of [
           // California is the United States', so Hong Kong has no `CA`.
           { countryCode: "HK", from: "NKT", to: "CA" },
@@ -1477,7 +2122,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
             JSON.stringify(body),
           );
         }
-        assert.deepEqual(await snapshot(record), before);
+        assert.deepEqual(await everything(a), before);
       },
     );
 
@@ -1488,7 +2133,8 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         const record = await asn(a, 64537);
         await inHongKong(a, record, "100.71.1.0/24", true, "NKT");
         await inHongKong(a, record, "100.71.2.0/24", true, "KKC");
-        const before = await snapshot(record);
+        await withEntries(a, record, 64637);
+        const before = await everything(a);
         const refused = async (body: Record<string, unknown>) => {
           const response = await move(record, body, { token: sessionA.token });
           assert.equal(response.status, 409, JSON.stringify(body));
@@ -1497,7 +2143,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
             code: "conflict",
             message: retiredMoveRestoredMessage,
           });
-          assert.deepEqual(await snapshot(record), before);
+          assert.deepEqual(await everything(a), before);
         };
         // A sync restored HK-NKT after the page listed it as retired.
         await admin.query(
@@ -1520,14 +2166,16 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         await retiredHongKong();
         const theirs = await asn(b, 64538);
         await inHongKong(b, theirs, "100.72.1.0/24", true, "NKT");
+        await withEntries(b, theirs, 64638);
         const deleted = await asn(a, 64539);
         await inHongKong(a, deleted, "100.72.2.0/24", true, "NKT");
+        await withEntries(a, deleted, 64639);
         await admin.query(
           "UPDATE user_asns SET deleted_at = clock_timestamp() WHERE id = $1",
           [deleted],
         );
-        const theirsBefore = await snapshot(theirs);
-        const deletedBefore = await snapshot(deleted);
+        const theirsBefore = await everything(b);
+        const mineBefore = await everything(a);
         // The prefix list's 404, byte for byte.
         const listMiss = await (
           await handlers.list(get(sessionA.token, listPath(theirs)), theirs)
@@ -1549,8 +2197,8 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
           { token: sessionA.token },
         );
         assert.equal(foreignWrong.status, 404);
-        assert.deepEqual(await snapshot(theirs), theirsBefore);
-        assert.deepEqual(await snapshot(deleted), deletedBefore);
+        assert.deepEqual(await everything(b), theirsBefore);
+        assert.deepEqual(await everything(a), mineBefore);
         // A malformed record id is a 400, after authentication.
         for (const bad of ["not-a-uuid", theirs.toUpperCase(), ""]) {
           const response = await handlers.replaceRetiredSubdivision(
@@ -1562,7 +2210,16 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         // The owner can move their own, which proves the 404s were ownership.
         const own = await move(theirs, toKwaiTsing, { token: sessionB.token });
         assert.equal(own.status, 200);
-        assert.deepEqual((await own.json()).data, { moved: 1, kept: 0 });
+        assert.deepEqual(
+          (await own.json()).data,
+          answer({
+            moved: 3,
+            cities: 1,
+            zipcodes: 1,
+            elsewhere: 1,
+            elsewhereRecords: 1,
+          }),
+        );
       },
     );
 
@@ -1580,7 +2237,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
           move(record, toKwaiTsing, { token: sessionA.token }),
         );
         assert.equal(response.status, 200);
-        assert.deepEqual((await response.json()).data, { moved: 3, kept: 0 });
+        assert.deepEqual((await response.json()).data, answer({ moved: 3 }));
         for (const id of three)
           assert.equal((await stored(id)).subdivisionCode, "KI");
       },
@@ -1593,7 +2250,8 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         await retiredHongKong();
         const record = await asn(a, 64541);
         await inHongKong(a, record, "100.74.1.0/24", true, "NKT");
-        const before = await snapshot(record);
+        await withEntries(a, record, 64641);
+        const before = await everything(a);
         const logged = sub.mock.method(console, "error", () => undefined);
         await admin.query("BEGIN");
         try {
@@ -1616,7 +2274,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         } finally {
           await admin.query("ROLLBACK");
         }
-        assert.deepEqual(await snapshot(record), before);
+        assert.deepEqual(await everything(a), before);
       },
     );
 
@@ -1626,7 +2284,8 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         await retiredHongKong();
         const record = await asn(a, 64542);
         await inHongKong(a, record, "100.75.1.0/24", true, "NKT");
-        const before = await snapshot(record);
+        await withEntries(a, record, 64642);
+        const before = await everything(a);
         const expect = async (
           response: Response,
           status: number,
@@ -1655,7 +2314,11 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
         );
         await expect(await move(record, { countryCode: "HK" }), 401);
         // A session that has not finished two-step may not write.
-        const limited = await store.issueSession(a, "password_verified", fixture);
+        const limited = await store.issueSession(
+          a,
+          "password_verified",
+          fixture,
+        );
         await expect(
           await move(record, toKwaiTsing, { token: limited.token }),
           403,
@@ -1680,7 +2343,7 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
           413,
           "body_too_large",
         );
-        assert.deepEqual(await snapshot(record), before);
+        assert.deepEqual(await everything(a), before);
       },
     );
 
