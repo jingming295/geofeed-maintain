@@ -2094,6 +2094,64 @@ test("PostgreSQL prefix locations", { timeout: 120_000 }, async (t) => {
     );
 
     await t.test(
+      "Retired country or region: the retired refusal, and nothing changes",
+      async () => {
+        // The whole of AN retired, SM in it too, and a city with its zipcode
+        // made there while both were valid: a move would write new ones with
+        // the retired country or region, so it is refused like a retired
+        // target, whichever `to` it names.
+        await admin.query(
+          `INSERT INTO countries (code, name, retired_at) VALUES
+             ('AN', 'Netherlands Antilles', clock_timestamp())
+           ON CONFLICT (code) DO UPDATE
+             SET retired_at = coalesce(countries.retired_at, clock_timestamp())`,
+        );
+        await admin.query(
+          `INSERT INTO subdivisions (country_code, code, name) VALUES
+             ('AN', 'SM', 'Sint Maarten'),
+             ('AN', 'BO', 'Bonaire')
+           ON CONFLICT DO NOTHING`,
+        );
+        await admin.query(
+          `UPDATE subdivisions
+              SET retired_at = CASE WHEN code = 'SM'
+                                    THEN coalesce(retired_at, clock_timestamp()) END
+            WHERE country_code = 'AN' AND code IN ('SM', 'BO')`,
+        );
+        const record = await asn(a, 64543);
+        const other = await asn(a, 64643);
+        const philipsburg = await city(a, "AN", "SM", "Philipsburg");
+        const code = await zipcode(a, "AN", "SM", philipsburg, "99999");
+        const onCity = await prefix(a, record, "100.76.1.0/24");
+        const elsewhere = await prefix(a, other, "100.76.2.0/24");
+        await admin.query(
+          `UPDATE prefixes
+              SET route_active = true, country_code = 'AN',
+                  subdivision_code = 'SM', city_id = $2,
+                  zipcode_id = CASE WHEN id = $3 THEN $4::uuid END
+            WHERE id IN ($1, $3)`,
+          [elsewhere, philipsburg, onCity, code],
+        );
+        const before = await everything(a);
+        for (const to of ["BO", null]) {
+          const response = await move(
+            record,
+            { countryCode: "AN", from: "SM", to },
+            { token: sessionA.token },
+          );
+          assert.equal(response.status, 400, String(to));
+          noStore(response);
+          assert.deepEqual(await response.json(), {
+            code: "invalid_request",
+            reason: "retired_code",
+            message: locationRetiredMessage,
+          });
+        }
+        assert.deepEqual(await everything(a), before);
+      },
+    );
+
+    await t.test(
       "Wrong target: another country's, an unknown or the same code is a 400",
       async () => {
         await retiredHongKong();

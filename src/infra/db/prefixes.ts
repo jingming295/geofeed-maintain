@@ -291,7 +291,8 @@ export class PostgresPrefixes {
    * The lock order is a location save's: users, then the dictionary lock
    * shared, then the record `FOR UPDATE` (owned and live, else 404 before the
    * body's codes are judged), then the owner's other live records the move
-   * reaches, by id, then the prefixes, then the cities and zipcodes. Every
+   * reaches, by id, then every moving prefix (this record's on the code and
+   * theirs) by id in one statement, then the cities and zipcodes. Every
    * refusal comes before the first write, so it writes nothing, and any later
    * failure rolls the prefixes, the cities, the zipcodes and every record's
    * counters back together. An entry the move deleted is audited
@@ -364,10 +365,12 @@ const byName = (values: string[]): string[] =>
  * the authorized write holds serializes every writer of them, so a lookup
  * before an insert cannot race another.
  *
- * Steps, in lock order: this record's prefixes on the code (none: nothing is
- * written); the other live records they reach, by id, then those records'
- * prefixes; the old cities and zipcodes; the target rows, found or made; one
- * update of every moving prefix; the deletes; one bump per touched record.
+ * Steps, in lock order: this record's prefixes on the code, read without a
+ * row lock (none: nothing is written); the other live records they reach,
+ * locked by id; every moving prefix, this record's and theirs, locked by id in
+ * one statement, so records always come before prefixes; the old cities and
+ * zipcodes; the target rows, found or made; one update of every moving
+ * prefix; the deletes; one bump per touched record.
  */
 async function moveOffRetiredSubdivision(
   tx: IdentityTransaction,
@@ -378,17 +381,17 @@ async function moveOffRetiredSubdivision(
   result: RetiredSubdivisionMoved;
   deleted: { cityIds: string[]; zipcodeIds: string[] };
 }> {
-  const onCode = (
-    await tx.query<MovingPrefix>(
-      `SELECT id, user_asn_id, city_id, zipcode_id FROM prefixes
+  // Read without a row lock: the users row already serializes the owner's
+  // writers, and the rows are locked below, after the records.
+  const onCodeRead = (
+    await tx.query<Pick<MovingPrefix, "city_id" | "zipcode_id">>(
+      `SELECT city_id, zipcode_id FROM prefixes
        WHERE user_id = $1 AND user_asn_id = $2
-         AND country_code = $3 AND subdivision_code = $4
-       ORDER BY id
-       FOR UPDATE`,
+         AND country_code = $3 AND subdivision_code = $4`,
       [owner, asnId, move.countryCode, move.from],
     )
   ).rows;
-  if (onCode.length === 0)
+  if (onCodeRead.length === 0)
     return {
       result: {
         moved: 0,
@@ -403,11 +406,11 @@ async function moveOffRetiredSubdivision(
     };
   // The keys put every one of these entries, and every prefix that uses one,
   // on this country or region and the retired code.
-  const cityIds = distinctIds(onCode.map((row) => row.city_id));
-  const usedZipcodeIds = distinctIds(onCode.map((row) => row.zipcode_id));
-  let elsewhere: MovingPrefix[] = [];
-  if (cityIds.length > 0 || usedZipcodeIds.length > 0) {
-    const records = (
+  const cityIds = distinctIds(onCodeRead.map((row) => row.city_id));
+  const usedZipcodeIds = distinctIds(onCodeRead.map((row) => row.zipcode_id));
+  let records: string[] = [];
+  if (cityIds.length > 0 || usedZipcodeIds.length > 0)
+    records = (
       await tx.query<{ id: string }>(
         `SELECT id FROM user_asns
          WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL
@@ -420,19 +423,31 @@ async function moveOffRetiredSubdivision(
         [owner, asnId, cityIds, usedZipcodeIds],
       )
     ).rows.map((row) => row.id);
-    if (records.length > 0)
-      elsewhere = (
-        await tx.query<MovingPrefix>(
-          `SELECT id, user_asn_id, city_id, zipcode_id FROM prefixes
-           WHERE user_id = $1 AND user_asn_id = ANY($2::uuid[])
-             AND (city_id = ANY($3::uuid[]) OR zipcode_id = ANY($4::uuid[]))
-           ORDER BY id
-           FOR UPDATE`,
-          [owner, records, cityIds, usedZipcodeIds],
-        )
-      ).rows;
-  }
-  const moving = [...onCode, ...elsewhere];
+  // Every moving prefix, this record's on the code and the other records',
+  // locked in one statement by id, after every record.
+  const moving = (
+    await tx.query<MovingPrefix>(
+      `SELECT id, user_asn_id, city_id, zipcode_id FROM prefixes
+       WHERE user_id = $1
+         AND ((user_asn_id = $2 AND country_code = $3
+               AND subdivision_code = $4)
+              OR (user_asn_id = ANY($5::uuid[])
+                  AND (city_id = ANY($6::uuid[])
+                       OR zipcode_id = ANY($7::uuid[]))))
+       ORDER BY id
+       FOR UPDATE`,
+      [
+        owner,
+        asnId,
+        move.countryCode,
+        move.from,
+        records,
+        cityIds,
+        usedZipcodeIds,
+      ],
+    )
+  ).rows;
+  const elsewhere = moving.filter((row) => row.user_asn_id !== asnId);
   // Every zipcode a moving prefix uses has its city among `cityIds` or none,
   // and so has every zipcode registered under one of them.
   const zipcodeIds = distinctIds([

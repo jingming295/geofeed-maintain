@@ -99,13 +99,17 @@ export async function resolveLocation(
 /**
  * The dictionary side of moving a record's prefixes off a retired subdivision
  * (Replace…, A13), inside the caller's prefix write: `from` must exist and
- * still be retired, and `to` must be none or a current subdivision of the same
- * country or region. An unknown `from`, or a `to` the country or region does
- * not have, is the request's 400; a `from` a sync has restored since the page
- * listed it is a 409 with its own sentence; a retired `to` is the retired
- * refusal (`retired_code`), since nothing stores it on these prefixes yet. The
- * caller already refused `to` equal to `from`. Read without a row lock, as
- * `resolveLocation` reads them: the caller holds the dictionary lock shared.
+ * still be retired, the country or region must be current, and `to` must be
+ * none or a current subdivision of the same country or region. An unknown
+ * `from`, or a `to` the country or region does not have, is the request's
+ * 400; a `from` a sync has restored since the page listed it is a 409 with its
+ * own sentence; a retired country or region, or a retired `to`, is the retired
+ * refusal (`retired_code`): the move writes new cities and zipcodes in that
+ * country or region and on `to`, and never with a retired code. The page does
+ * not offer a retired country or region's subdivisions, so only a stale or
+ * hand-written request meets the first. The caller already refused `to` equal
+ * to `from`. Read without a row lock, as `resolveLocation` reads them: the
+ * caller holds the dictionary lock shared.
  */
 export async function resolveRetiredMove(
   tx: IdentityTransaction,
@@ -120,6 +124,7 @@ export async function resolveRetiredMove(
   if (!row) throw new CatalogFailure("invalid_request");
   if (!row.retired)
     throw new CatalogFailure("conflict", false, retiredMoveRestoredMessage);
+  await requireCountry(tx, move.countryCode, false);
   if (move.to !== null)
     await requireSubdivision(tx, move.countryCode, move.to, false);
 }

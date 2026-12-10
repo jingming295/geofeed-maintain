@@ -1685,7 +1685,7 @@ export function PrefixManager({
           role="status"
           aria-live="polite"
           tabIndex={-1}
-          className={cn(liveLine, "mb-2 outline-none")}
+          className={cn(liveLine, "mb-2 break-words outline-none")}
         >
           {replaceMessage}
         </p>
