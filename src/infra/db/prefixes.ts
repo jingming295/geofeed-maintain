@@ -358,19 +358,24 @@ const byName = (values: string[]): string[] =>
  * are this record's prefixes on the code and the owner's prefixes in other
  * live records on the same cities or zipcodes, since a prefix's subdivision
  * must stay its city's. A moving city takes every zipcode of the owner
- * registered under it, used or not, so it moves whole and Locations does not
- * list it twice. An old entry no prefix (nor, for a city, zipcode) uses any
- * more is deleted; one a soft-deleted record's prefix still holds stays with
- * that prefix. Only the owner's rows are read or written, and the users row
- * the authorized write holds serializes every writer of them, so a lookup
- * before an insert cannot race another.
+ * registered under it that no prefix uses, so it moves whole and Locations does
+ * not list it twice; a zipcode under it that only a soft-deleted record's
+ * prefix uses stays with that prefix, under the old city, and is neither copied
+ * nor counted (owner's decision, 2026-12-10). An old entry no prefix (nor, for
+ * a city, zipcode) uses any more is deleted; one a soft-deleted record's prefix
+ * still holds stays with that prefix. Only the owner's rows are read or
+ * written, and the users row the authorized write holds serializes every
+ * writer of them, so a lookup before an insert cannot race another.
  *
  * Steps, in lock order: this record's prefixes on the code, read without a
  * row lock (none: nothing is written); the other live records they reach,
  * locked by id; every moving prefix, this record's and theirs, locked by id in
- * one statement, so records always come before prefixes; the old cities and
- * zipcodes; the target rows, found or made; one update of every moving
- * prefix; the deletes; one bump per touched record.
+ * one statement, so records always come before prefixes (none of this
+ * record's any more: nothing is written either); the old cities and zipcodes;
+ * the target rows, found or made; one update of every moving prefix, which
+ * must reach every one of them; the deletes; one bump per touched record. The
+ * two checks are the users row's promise made explicit: should either fail,
+ * the move writes nothing, or rolls back as a 503.
  */
 async function moveOffRetiredSubdivision(
   tx: IdentityTransaction,
@@ -381,6 +386,19 @@ async function moveOffRetiredSubdivision(
   result: RetiredSubdivisionMoved;
   deleted: { cityIds: string[]; zipcodeIds: string[] };
 }> {
+  // Nothing of this record on the code: nothing moves and nothing is bumped.
+  const nothing = {
+    result: {
+      moved: 0,
+      kept: 0,
+      cities: 0,
+      zipcodes: 0,
+      elsewhere: 0,
+      elsewhereRecords: 0,
+      merged: [],
+    },
+    deleted: { cityIds: [], zipcodeIds: [] },
+  };
   // Read without a row lock: the users row already serializes the owner's
   // writers, and the rows are locked below, after the records.
   const onCodeRead = (
@@ -391,19 +409,7 @@ async function moveOffRetiredSubdivision(
       [owner, asnId, move.countryCode, move.from],
     )
   ).rows;
-  if (onCodeRead.length === 0)
-    return {
-      result: {
-        moved: 0,
-        kept: 0,
-        cities: 0,
-        zipcodes: 0,
-        elsewhere: 0,
-        elsewhereRecords: 0,
-        merged: [],
-      },
-      deleted: { cityIds: [], zipcodeIds: [] },
-    };
+  if (onCodeRead.length === 0) return nothing;
   // The keys put every one of these entries, and every prefix that uses one,
   // on this country or region and the retired code.
   const cityIds = distinctIds(onCodeRead.map((row) => row.city_id));
@@ -447,6 +453,10 @@ async function moveOffRetiredSubdivision(
       ],
     )
   ).rows;
+  // Locked, this record's prefixes are what the move is for. Should they have
+  // left the code since the read above, the other records' prefixes on the
+  // same entries do not move on their own.
+  if (!moving.some((row) => row.user_asn_id === asnId)) return nothing;
   const elsewhere = moving.filter((row) => row.user_asn_id !== asnId);
   // Every zipcode a moving prefix uses has its city among `cityIds` or none,
   // and so has every zipcode registered under one of them.
@@ -466,6 +476,9 @@ async function moveOffRetiredSubdivision(
             [owner, cityIds],
           )
         ).rows;
+  // The zipcodes the moving prefixes use, and those under a moving city that
+  // no prefix uses at all: one that only a soft-deleted record's prefix uses
+  // stays under the old city with that prefix.
   const zipcodes =
     cityIds.length === 0 && zipcodeIds.length === 0
       ? []
@@ -474,6 +487,10 @@ async function moveOffRetiredSubdivision(
             `SELECT id, city_id, code FROM zipcodes
              WHERE user_id = $1
                AND (id = ANY($2::uuid[]) OR city_id = ANY($3::uuid[]))
+               AND (id = ANY($2::uuid[])
+                    OR NOT EXISTS (SELECT 1 FROM prefixes
+                                    WHERE prefixes.user_id = $1
+                                      AND prefixes.zipcode_id = zipcodes.id))
              ORDER BY id
              FOR UPDATE`,
             [owner, zipcodeIds, cityIds],
@@ -516,6 +533,10 @@ async function moveOffRetiredSubdivision(
     return target;
   };
   const cityOf = (cityId: string | null) => targetOf(cityTarget, cityId);
+  // A merged zipcode is named with its old city as that was stored, "999077
+  // (Kwai Chung)", so two of the same code can be told apart; one of no city
+  // by its code (owner's decision, 2026-12-10).
+  const oldCityName = new Map(cities.map((city) => [city.id, city.name]));
   const zipcodeTarget = new Map<string, string>();
   const mergedZipcodes: string[] = [];
   for (const zipcode of zipcodes) {
@@ -530,7 +551,12 @@ async function moveOffRetiredSubdivision(
         [owner, move.countryCode, move.to, city, nilId, zipcode.code],
       )
     ).rows[0];
-    if (existing) mergedZipcodes.push(zipcode.code);
+    if (existing)
+      mergedZipcodes.push(
+        zipcode.city_id === null
+          ? zipcode.code
+          : `${zipcode.code} (${oldCityName.get(zipcode.city_id)})`,
+      );
     const target =
       existing ??
       (
@@ -545,7 +571,7 @@ async function moveOffRetiredSubdivision(
     zipcodeTarget.set(zipcode.id, target.id);
   }
 
-  await tx.query(
+  const updated = await tx.query(
     `UPDATE prefixes
      SET subdivision_code = $2, city_id = target.city_id,
          zipcode_id = target.zipcode_id, updated_at = clock_timestamp()
@@ -560,6 +586,10 @@ async function moveOffRetiredSubdivision(
       moving.map((row) => targetOf(zipcodeTarget, row.zipcode_id)),
     ],
   );
+  // Every locked prefix is written, or none: a prefix left behind would hold
+  // an entry that is about to move or go.
+  if (updated.rowCount !== moving.length)
+    throw new Error("Replace… did not update every prefix it locked.");
 
   // The old entries nothing uses any more: zipcodes first, as a city a
   // zipcode still names cannot go.

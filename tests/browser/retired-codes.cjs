@@ -23,11 +23,25 @@
 // (read back from the database: the old city and zipcode gone, new ones in the chosen
 // subdivision), the line naming the prefixes, the city and the zipcode, focus on it once
 // the toggle has gone, the count, its line and the marks gone, the first prefix still in
-// Kwai Chung and 999077, the Locations tables without a mark, and the Overview's hint
-// without the retired fact; after the replace its draft prints HK-KI beside the city and
-// zipcode. A clear's draft cannot tell the two apart (a retired subdivision already prints
-// an empty region), so the stored codes are what that walk checks. Finally, with Hong Kong
-// itself retired (review
+// Kwai Chung and 999077, the Locations tables without a mark (the cells on screen: at
+// 390px the zipcode table folds its subdivision into the country's cell), and the
+// Overview's hint without the retired fact; after the replace its draft prints HK-KI
+// beside the city and zipcode. A clear's draft cannot tell the two apart (a retired
+// subdivision already prints an empty region), so the stored codes are what that walk
+// checks. Then Replace… after review (ticket 4), each case from the production-like
+// record: five tabs opened before another moves everything to KI, whose Save ("No prefix
+// is on that subdivision any more. Nothing changed."), search, sort, Load more (a row
+// of its first page on the same city and zipcode keeping their names) and the list read
+// after Refresh from registry (its own request answered with a canned result) draw the
+// first prefix with its city and zipcode from the first render that shows it; a search
+// typed just before Save that takes over Replace…'s own read (the clock paused, that
+// read held), landing rows and names together or, answered 500, leaving the rows and the
+// result line as they were; the reload after a confirmed move failing at the list, the
+// cities, the zipcodes, an unreadable page or a throw, the line then the
+// result and the reload sentence, never "Couldn't tell", the rows unchanged; leaving the
+// record while the POST is held, after which nothing is read; and at 390px a merge of a
+// long city name and its zipcode, named "999077 (city)", with no side scroll. Finally,
+// with Hong Kong itself retired (review
 // findings A4 and A8), at 1280px, 1024px and 390px: the Overview's legend reads "Hong
 // Kong retired" with its count, the draft prints the first prefix with no location
 // at all, and the inspector card pinned from the keyboard titles it "Kwai Chung, Hong
@@ -262,6 +276,16 @@ let next, server, browser;
     (await row(cidr).locator("td").nth(3).innerText())
       .replace(/^Inactive\s*/, "")
       .trim();
+  // The text of a row's cells as a person sees them: a hidden cell is skipped,
+  // where `innerText` on it alone would still read its text.
+  const shownCells = (locator) =>
+    locator
+      .locator("td")
+      .evaluateAll((cells) =>
+        cells
+          .filter((cell) => getComputedStyle(cell).display !== "none")
+          .map((cell) => cell.innerText.replace(/\s+/g, " ").trim()),
+      );
   async function noSideScroll() {
     const { scroll, width } = await page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,
@@ -861,24 +885,34 @@ let next, server, browser;
     await noSideScroll();
     // Locations lists the city and the zipcode once each, in the chosen
     // subdivision ("—" after a clear) and without a mark, the zipcode still
-    // under the city.
+    // under the city. Only the cells on screen count: in a zipcode table
+    // narrower than 27rem (390px) the Subdivision column is hidden and the
+    // subdivision follows the country or region in its cell.
     await page.goto(origin + "/manage/locations");
     const cityRow = row("Kwai Chung").filter({ hasNotText: "999077" });
     await cityRow.waitFor();
     assert.equal(await cityRow.count(), 1);
-    assert.equal(
-      (await cityRow.locator("td").nth(2).innerText()).trim(),
+    assert.deepEqual(await shownCells(cityRow), [
+      "Kwai Chung",
+      "Hong Kong",
       stored ?? "—",
-    );
+      "Delete",
+    ]);
     const zipcodeRow = row("999077");
     assert.equal(await zipcodeRow.count(), 1);
-    assert.equal(
-      (await zipcodeRow.locator("td").nth(2).innerText()).trim(),
-      stored ?? "—",
-    );
-    assert.equal(
-      (await zipcodeRow.locator("td").nth(3).innerText()).trim(),
-      "Kwai Chung",
+    const zipcodeCells = await shownCells(zipcodeRow);
+    const folded = zipcodeCells.length === 4;
+    if (width < 768) assert.ok(folded, "390px shows the Subdivision column");
+    assert.deepEqual(
+      zipcodeCells,
+      folded
+        ? [
+            "999077",
+            stored ? `Hong Kong · ${stored}` : "Hong Kong",
+            "Kwai Chung",
+            "Delete",
+          ]
+        : ["999077", "Hong Kong", stored ?? "—", "Kwai Chung", "Delete"],
     );
     assert.equal(await page.getByText(/retired/).count(), 0);
     await noSideScroll();
@@ -913,6 +947,440 @@ let next, server, browser;
       null,
     );
   }
+
+  /*
+   * Replace… after review (ticket 4): a row is never drawn without the names
+   * of its city and zipcode, whichever read of the list brings it and
+   * whichever tab moved them; once the server has answered, the line starts
+   * with the result whatever fails after it; leaving the page stops the move's
+   * reads. Each case starts from the production-like record and drives tabs
+   * of its own, so these helpers take the tab.
+   */
+  const record = origin + "/manage/asns/" + recordId;
+  const namedBefore = "Hong Kong · NKT retired · Kwai Chung · 999077";
+  const namedAfter = "Hong Kong · KI · Kwai Chung · 999077";
+  const movedToKi =
+    "Moved 10 prefixes, 1 city and 1 zipcode to Kwai Tsing (KI).";
+  const reloadFailed =
+    "The list could not be reloaded; reload the page to see it.";
+  const rowOn = (tab, text) => tab.getByRole("row").filter({ hasText: text });
+  const locationCell = (tab, cidr) => rowOn(tab, cidr).locator("td").nth(3);
+  const locationOn = async (tab, cidr) =>
+    (await locationCell(tab, cidr).innerText())
+      .replace(/^Inactive\s*/, "")
+      .trim();
+  // The tab's list with no mark left: the read after the move has landed.
+  const marksGone = (tab) =>
+    tab
+      .locator("table")
+      .getByText("retired", { exact: true })
+      .first()
+      .waitFor({ state: "detached" });
+  // Replace… open on HK-NKT with `choice` picked; Save is the caller's.
+  async function replaceTo(tab, choice) {
+    await tab.getByRole("button", { name: "Replace…", exact: true }).click();
+    const picker = tab.getByRole("combobox", {
+      name: "Hong Kong · NKT retired",
+      exact: true,
+    });
+    await picker
+      .filter({ hasText: "Kwai Tsing District (NKT) · retired" })
+      .waitFor();
+    await picker.click();
+    const list = tab.locator("[cmdk-list]");
+    await list.locator("[cmdk-item]").first().waitFor();
+    await list.getByRole("option", { name: choice, exact: true }).click();
+    await picker.filter({ hasText: choice }).waitFor();
+  }
+  // Every text the first prefix's location cell shows from now on, once per
+  // change. A render that drew the row without its names would be seen: the
+  // observer runs after each change to the table.
+  async function watchFirst(tab) {
+    await tab.evaluate(() => {
+      const seen = [];
+      window.firstSeen = seen;
+      const look = () => {
+        for (const row of document.querySelectorAll("tr")) {
+          const cells = row.querySelectorAll("td");
+          if (cells.length < 4) continue;
+          if (cells[0].textContent.trim() !== "198.18.1.0/24") continue;
+          const text = cells[3].innerText.replace(/^Inactive\s*/, "").trim();
+          if (seen[seen.length - 1] !== text) seen.push(text);
+        }
+      };
+      new MutationObserver(look).observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
+      look();
+    });
+  }
+  const firstSeen = (tab) => tab.evaluate(() => window.firstSeen);
+  const listPath = `/api/manage/asns/${recordId}/prefixes`;
+  const unavailable = {
+    status: 500,
+    contentType: "application/json",
+    body: JSON.stringify({ code: "unavailable", message: "Unavailable." }),
+  };
+  // Replace… ends when the search box is back.
+  const moveOver = (tab) =>
+    tab.locator("#prefix-search:not([disabled])").waitFor();
+
+  // Another tab moved first (repro 1): five tabs open on the record before
+  // this one moves everything to KI. One saves Replace… and finds nothing,
+  // one searches, one sorts, one loads more and one refreshes from the
+  // registry; each of their reads brings rows whose city and zipcode are new
+  // to that tab, and each draws them with their names, from the first render
+  // that shows them.
+  async function otherTabMovedFirst() {
+    await productionLike();
+    // A row on the Load more tab's first page on the same city and zipcode:
+    // the page Load more adds must not take their names from it.
+    await pool.query(
+      "UPDATE prefixes SET city_id = $2, zipcode_id = $3 WHERE id = $1",
+      [inactive, kwaiChung, kwaiChungZip],
+    );
+    const tabs = [];
+    try {
+      for (let index = 0; index < 5; index += 1)
+        tabs.push(await context.newPage());
+      const [saving, searching, sorting, loading, refreshing] = tabs;
+      // Twenty rows a page, the highest network first: the first prefix is on
+      // the second page, which Load more reads after the move.
+      await loading.route(
+        (url) => url.pathname === listPath,
+        (route) => {
+          const url = new URL(route.request().url());
+          url.searchParams.set("limit", "20");
+          return route.continue({ url: url.toString() });
+        },
+      );
+      // No refresh runs and the registry is never asked: the page's own sync
+      // request gets a canned result (every network unchanged). What is
+      // tested is the read of the list that follows, as after any refresh.
+      await refreshing.route(
+        (url) => url.pathname === `/api/manage/asns/${recordId}/prefix-sync`,
+        (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              code: 0,
+              message: "Prefixes refreshed.",
+              data: {
+                sync: { added: 0, refreshed: 0, deactivated: 0, unchanged: 23 },
+              },
+            }),
+          }),
+      );
+      for (const tab of tabs) {
+        if (tab === loading) {
+          await tab.goto(`${record}?sort=-network`);
+          await locationCell(tab, "198.18.10.0/24")
+            .filter({ hasText: namedBefore })
+            .waitFor();
+          assert.equal(await rowOn(tab, "198.18.1.0/24").count(), 0);
+        } else {
+          await tab.goto(record);
+          await locationCell(tab, "198.18.1.0/24")
+            .filter({ hasText: namedBefore })
+            .waitFor();
+        }
+        await watchFirst(tab);
+      }
+      await page.goto(record);
+      await replaceTo(page, "Kwai Tsing (KI)");
+      await button("Save").click();
+      await statusLine(movedToKi).waitFor();
+      await replaceTo(saving, "Kwai Tsing (KI)");
+      await saving.getByRole("button", { name: "Save", exact: true }).click();
+      await saving
+        .getByRole("status")
+        .filter({
+          hasText:
+            "No prefix is on that subdivision any more. Nothing changed.",
+        })
+        .waitFor();
+      await searching.locator("#prefix-search").fill("198.18.1.");
+      await sorting
+        .getByRole("button", { name: "Location", exact: true })
+        .click();
+      await loading
+        .getByRole("button", { name: "Load more", exact: true })
+        .click();
+      await refreshing
+        .getByRole("button", { name: "Refresh from registry", exact: true })
+        .click();
+      await refreshing
+        .getByRole("status")
+        .filter({ hasText: "Registry refresh: 0 added" })
+        .waitFor();
+      const shown = [];
+      const seen = [];
+      for (const tab of tabs) {
+        // The rows Load more added sit under the first page's, which keep
+        // the marks they were drawn with.
+        if (tab === loading) await rowOn(tab, "198.18.1.0/24").waitFor();
+        else await marksGone(tab);
+        shown.push(await locationOn(tab, "198.18.1.0/24"));
+        seen.push(await firstSeen(tab));
+      }
+      assert.deepEqual(
+        shown,
+        tabs.map(() => namedAfter),
+      );
+      assert.deepEqual(
+        seen,
+        tabs.map((tab) =>
+          tab === loading ? [namedAfter] : [namedBefore, namedAfter],
+        ),
+      );
+      // Load more added the entries it read to those the first page names:
+      // that row keeps the names it was drawn with.
+      assert.equal(await locationOn(loading, "198.18.10.0/24"), namedBefore);
+    } finally {
+      for (const tab of tabs) await tab.close();
+    }
+  }
+
+  // A search takes over Replace…'s own read of the list (repro 2): typed
+  // just before Save, its pause (150ms) runs out only after the move's read
+  // has gone out, which is held. The tab has a context of its own, as its
+  // clock stands still meanwhile. When the search lands, its rows come with
+  // their names; when it fails, the rows on screen keep theirs, the list
+  // says it failed, and the result line stays as it was.
+  async function searchTakesOver(searchAnswer) {
+    await productionLike();
+    const own = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 900 },
+    });
+    try {
+      await own.addCookies([
+        { name: "geofeed_pg_session", value: member.token, url: origin },
+      ]);
+      await own.clock.install();
+      const tab = await own.newPage();
+      await tab.goto(record);
+      await locationCell(tab, "198.18.1.0/24")
+        .filter({ hasText: namedBefore })
+        .waitFor();
+      await watchFirst(tab);
+      await replaceTo(tab, "Kwai Tsing (KI)");
+      let held;
+      let seen;
+      const moveRead = new Promise((resolve) => (seen = resolve));
+      let reads = 0;
+      await tab.route(
+        (url) => url.pathname === listPath,
+        async (route) => {
+          reads += 1;
+          if (reads === 1) {
+            held = route;
+            seen();
+          } else if (searchAnswer === 500) await route.fulfill(unavailable);
+          else await route.continue();
+        },
+      );
+      await tab.clock.pauseAt((await tab.evaluate(() => Date.now())) + 1000);
+      await tab.locator("#prefix-search").fill("198.18.");
+      await tab.getByRole("button", { name: "Save", exact: true }).click();
+      await moveRead;
+      await tab.clock.runFor(200);
+      if (searchAnswer === 500)
+        await tab
+          .getByRole("status")
+          .filter({ hasText: "Something went wrong. Try again in a moment." })
+          .waitFor();
+      else await marksGone(tab);
+      await held.continue();
+      await moveOver(tab);
+      await tab.clock.resume();
+      const line = tab.getByRole("status").filter({ hasText: movedToKi });
+      assert.equal((await line.innerText()).trim(), movedToKi);
+      const shown = searchAnswer === 500 ? namedBefore : namedAfter;
+      assert.equal(await locationOn(tab, "198.18.1.0/24"), shown);
+      assert.deepEqual(
+        await firstSeen(tab),
+        searchAnswer === 500 ? [namedBefore] : [namedBefore, namedAfter],
+      );
+      assert.equal(await tab.getByText(/Couldn't tell/).count(), 0);
+    } finally {
+      await own.close();
+    }
+  }
+
+  // The move went through, and then the list could not be read again (repro
+  // 3): its rows answered 500, the owner's cities or zipcodes answered 500,
+  // a page came back that is not a page of rows, or a step after the answer
+  // threw. The throw is the list's own bookkeeping, which reads the scroll
+  // position of a sorted list as its rows go in: armed as the list is read,
+  // it throws once and steps aside. The line is the result and the reload
+  // sentence, and the rows on screen keep their names.
+  async function reloadFails(what) {
+    await productionLike();
+    await page.goto(what === "throw" ? `${record}?sort=location` : record);
+    await locationCell(page, "198.18.1.0/24")
+      .filter({ hasText: namedBefore })
+      .waitFor();
+    await watchFirst(page);
+    await replaceTo(page, "Kwai Tsing (KI)");
+    const reads =
+      what === "cities" || what === "zipcodes"
+        ? (url) => url.pathname === `/api/manage/${what}`
+        : (url) => url.pathname === listPath;
+    await page.route(reads, async (route) => {
+      if (what !== "throw")
+        return route.fulfill(
+          what === "page"
+            ? {
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                  code: 0,
+                  message: "Prefixes",
+                  data: { prefixes: [null], nextAfter: null },
+                }),
+              }
+            : unavailable,
+        );
+      await page.evaluate(() => {
+        const shown = Object.getOwnPropertyDescriptor(window, "scrollY");
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          get() {
+            if (shown) Object.defineProperty(window, "scrollY", shown);
+            else delete window.scrollY;
+            throw new Error("A step after the answer failed.");
+          },
+        });
+      });
+      return route.continue();
+    });
+    try {
+      await button("Save").click();
+      // The line the move ends on, whichever it is.
+      const line = page
+        .getByRole("status")
+        .filter({ hasText: /^(Moved|Couldn't tell)/ });
+      await line.waitFor();
+      await moveOver(page);
+      assert.equal(
+        (await line.innerText()).trim(),
+        `${movedToKi} ${reloadFailed}`,
+        what,
+      );
+      assert.equal(await locationOf("198.18.1.0/24"), namedBefore, what);
+      assert.deepEqual(await firstSeen(page), [namedBefore], what);
+      assert.equal(await page.getByText(/Couldn't tell/).count(), 0, what);
+    } finally {
+      await page.unroute(reads);
+    }
+  }
+
+  // Leaving the record while the move is out (repro 4): the answer still
+  // comes back to the page's script, which reads nothing more for a page
+  // nobody sees: no cities, no zipcodes, no list.
+  async function leaveMidMove() {
+    await productionLike();
+    await page.goto(record);
+    await row("198.18.1.0/24").waitFor();
+    await replaceTo(page, "Kwai Tsing (KI)");
+    const movePath = `${listPath}/retired-subdivision`;
+    const moving = (url) => url.pathname === movePath;
+    let release;
+    const released = new Promise((resolve) => (release = resolve));
+    let posted;
+    const sent = new Promise((resolve) => (posted = resolve));
+    await page.route(moving, async (route) => {
+      posted();
+      await released;
+      await route.continue();
+    });
+    const after = [];
+    const watch = (request) => {
+      const { pathname } = new URL(request.url());
+      if (
+        [listPath, "/api/manage/cities", "/api/manage/zipcodes"].includes(
+          pathname,
+        )
+      )
+        after.push(pathname);
+    };
+    try {
+      await button("Save").click();
+      await sent;
+      // Inside the app, so the page's script lives on.
+      await page
+        .locator("aside")
+        .getByRole("link", { name: "Overview", exact: true })
+        .click();
+      await page.waitForURL(origin + "/app");
+      await page.locator("#prefix-search").waitFor({ state: "detached" });
+      page.on("request", watch);
+      const answered = page.waitForResponse((response) =>
+        moving(new URL(response.url())),
+      );
+      release();
+      assert.equal((await answered).status(), 200);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.deepEqual(after, []);
+    } finally {
+      page.off("request", watch);
+      await page.unroute(moving);
+    }
+  }
+
+  // A long name with nowhere to break (an owner may store 120 characters),
+  // merged with its zipcode at 390px: the line names the zipcode by its old
+  // city, as every merged zipcode with a city is named, and the page does
+  // not scroll sideways.
+  async function longNameMerge() {
+    await productionLike();
+    const longName = "Ha" + "KwaiChung".repeat(13) + "X";
+    await pool.query("UPDATE cities SET name = $2 WHERE id = $1", [
+      kwaiChung,
+      longName,
+    ]);
+    const existing = (
+      await pool.query(
+        "INSERT INTO cities (user_id, country_code, subdivision_code, name) VALUES ($1, 'HK', 'KI', $2) RETURNING id",
+        [member.id, longName.toUpperCase()],
+      )
+    ).rows[0].id;
+    await pool.query(
+      "INSERT INTO zipcodes (user_id, country_code, subdivision_code, city_id, code) VALUES ($1, 'HK', 'KI', $2, '999077')",
+      [member.id, existing],
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(record);
+    await row("198.18.1.0/24").waitFor();
+    await replaceTo(page, "Kwai Tsing (KI)");
+    await button("Save").click();
+    const line = statusLine(movedToKi);
+    await line.waitFor();
+    await marksGone(page);
+    await moveOver(page);
+    assert.equal(
+      await locationOf("198.18.1.0/24"),
+      `Hong Kong · KI · ${longName.toUpperCase()} · 999077`,
+    );
+    await noSideScroll();
+    assert.equal(
+      (await line.innerText()).trim(),
+      `${movedToKi} ${longName} and 999077 (${longName}) were merged into the existing ones.`,
+    );
+  }
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await otherTabMovedFirst();
+  for (const searchAnswer of ["landed", 500])
+    await searchTakesOver(searchAnswer);
+  for (const what of ["list", "cities", "zipcodes", "page", "throw"])
+    await reloadFails(what);
+  await leaveMidMove();
+  await longNameMerge();
 
   // A retired country or region (review findings A4 and A8): Hong Kong
   // itself, as a later release could retire it. On the Overview the legend
@@ -1010,7 +1478,7 @@ let next, server, browser;
   for (const width of [1280, 1024, 390]) await countryWalk(width);
 
   console.log(
-    "PASS: retired codes at 1280px, 1024px with the sidebar open, and 390px on the production server (the record sentence at 27px at 768px beside the open sidebar, 30px at 1024px): the Overview's hint (12 unlocated and 9 retired, then 13 and 7), the record's sentence keeping only its unlocated clause and draft tail while the retired count (9, 8, 7) heads the prefix list above its marked rows in ink-secondary 12px, a 106px masthead at 1280px and 1024px, the marks in the owner's list (inactive rows too) in ink-secondary 12px, the editor keeping the stored HK-NKT selected and marked with no other retired code or country offered, re-picking the country, the subdivision (by mouse and by Enter) and the city clearing nothing below, a change and a clear taking the count down, a save keeping HK-NKT while the city changes, the city and zipcode tables' marks, the city form offering valid codes only and refusing a code retired behind its back with its own sentence, the administrator's list and editor (keep and save), no horizontal scroll; then nothing retired: no mark, no hint, every district offered; then Replace… at 1280px and 390px: the toggle and Cancel, one picker opening on HK-NKT marked, Save waiting for a choice, Kwai Tsing (KI) and then No subdivision each moving all ten prefixes with the private city Kwai Chung and its zipcode 999077 in one save (the inactive one too; the stored codes read back from the database, the old city and zipcode gone) with the result line naming the prefixes, the city and the zipcode in ink-secondary and focused once the toggle has gone, the count, its line and every mark gone, the first prefix still in Kwai Chung and 999077, the Locations tables listing each once without a mark, the Overview's hint without the retired fact, and after the replace its draft printing HK-KI beside the city and zipcode; then Hong Kong retired at 1280px, 1024px and 390px: the legend's \"Hong Kong retired 10\", the draft and the inspector card's line printing 198.18.1.0/24,,,, and the card titled \"Kwai Chung, Hong Kong retired\" with the mark in ink-secondary 12px, the ruler's \"Hong Kong retired\", the chip's \"HK retired\", and the strip's label and live region speaking \"retired\" after Hong Kong and HK; real server libraries and isolated PostgreSQL",
+    "PASS: retired codes at 1280px, 1024px with the sidebar open, and 390px on the production server (the record sentence at 27px at 768px beside the open sidebar, 30px at 1024px): the Overview's hint (12 unlocated and 9 retired, then 13 and 7), the record's sentence keeping only its unlocated clause and draft tail while the retired count (9, 8, 7) heads the prefix list above its marked rows in ink-secondary 12px, a 106px masthead at 1280px and 1024px, the marks in the owner's list (inactive rows too) in ink-secondary 12px, the editor keeping the stored HK-NKT selected and marked with no other retired code or country offered, re-picking the country, the subdivision (by mouse and by Enter) and the city clearing nothing below, a change and a clear taking the count down, a save keeping HK-NKT while the city changes, the city and zipcode tables' marks, the city form offering valid codes only and refusing a code retired behind its back with its own sentence, the administrator's list and editor (keep and save), no horizontal scroll; then nothing retired: no mark, no hint, every district offered; then Replace… at 1280px and 390px: the toggle and Cancel, one picker opening on HK-NKT marked, Save waiting for a choice, Kwai Tsing (KI) and then No subdivision each moving all ten prefixes with the private city Kwai Chung and its zipcode 999077 in one save (the inactive one too; the stored codes read back from the database, the old city and zipcode gone) with the result line naming the prefixes, the city and the zipcode in ink-secondary and focused once the toggle has gone, the count, its line and every mark gone, the first prefix still in Kwai Chung and 999077, the Locations tables listing each once without a mark, the Overview's hint without the retired fact, and after the replace its draft printing HK-KI beside the city and zipcode; then Replace… after review: five tabs opened before another moved everything (its Save finding nothing, a search, a sort, Load more with a first-page row on the same city and zipcode keeping their names, and the list read after a Refresh from registry answered with a canned result) each drawing the first prefix with its city and zipcode from its first render, a search taking over Replace…'s own read landing rows and names together or, answered 500, leaving the rows and the result line as they were, a reload failing after the move (the list, the cities, the zipcodes, an unreadable page, a throw) keeping the result line with the reload sentence and the rows, nothing read once the record is left mid-move, and a long-name merge at 390px naming the zipcode by its old city with no side scroll; then Hong Kong retired at 1280px, 1024px and 390px: the legend's \"Hong Kong retired 10\", the draft and the inspector card's line printing 198.18.1.0/24,,,, and the card titled \"Kwai Chung, Hong Kong retired\" with the mark in ink-secondary 12px, the ruler's \"Hong Kong retired\", the chip's \"HK retired\", and the strip's label and live region speaking \"retired\" after Hong Kong and HK; real server libraries and isolated PostgreSQL",
   );
 })()
   .catch((error) => {

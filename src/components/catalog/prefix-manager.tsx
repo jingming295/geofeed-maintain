@@ -80,6 +80,8 @@ import {
   type ZipcodeView,
 } from "@/components/catalog/location-fields";
 import {
+  entriesMissing,
+  keptEntries,
   retiredSubdivisionsInUse,
   subdivisionFieldOptions,
   type RetiredSubdivisionInUse,
@@ -101,6 +103,34 @@ export type PrefixView = {
 };
 
 type Page = { prefixes: PrefixView[]; nextAfter: string | null };
+
+// The owner's cities and zipcodes, which the rows' location column names.
+type OwnEntries = { cities: CityView[]; zipcodes: ZipcodeView[] };
+
+// A read that came back unusable: the failing call's status and body.
+type Unread = { status: number; result: ApiResult | null };
+
+// Each row an object with an id, as everything the table does reads it.
+const rowsWithIds = (rows: unknown[]): boolean =>
+  rows.every(
+    (row) =>
+      typeof row === "object" &&
+      row !== null &&
+      typeof (row as { id?: unknown }).id === "string",
+  );
+
+// A page the list can use: rows it can draw and a cursor that is a string or
+// the end (`null`). Anything else is a failed read, wherever the page is read.
+function readablePage(data: Partial<Page> | undefined): Page | null {
+  if (
+    !data ||
+    !Array.isArray(data.prefixes) ||
+    !rowsWithIds(data.prefixes) ||
+    !(data.nextAfter === null || typeof data.nextAfter === "string")
+  )
+    return null;
+  return { prefixes: data.prefixes, nextAfter: data.nextAfter };
+}
 
 // How one replacement of the list ended. `superseded` is not a failure: a newer
 // request owns the list now and reports for itself.
@@ -251,8 +281,8 @@ export function syncFailureMessage(
 // cities and zipcodes went with them, how many of the prefixes are in other
 // records and in how many, and the entries merged into existing ones. `kept`
 // is always 0 now and is not read. Anything else is an answer the page cannot
-// read.
-function retiredMoved(value: unknown): RetiredMoveResult | null {
+// read, and so are counts that cannot all be true (ticket 4).
+export function retiredMoved(value: unknown): RetiredMoveResult | null {
   if (!value || typeof value !== "object") return null;
   const { moved, cities, zipcodes, elsewhere, elsewhereRecords, merged } =
     value as Record<string, unknown>;
@@ -268,6 +298,18 @@ function retiredMoved(value: unknown): RetiredMoveResult | null {
     !merged.every((name) => typeof name === "string" && name.length > 0)
   )
     return null;
+  // A move that moved anything moved some of this record's prefixes, so
+  // fewer are elsewhere than in all; prefixes elsewhere are in some record,
+  // and each such record holds one at least; a move that moved no prefix moved
+  // no entry; and only a moved entry can be merged.
+  if (
+    (elsewhere >= moved && moved + elsewhere > 0) ||
+    (elsewhere === 0) !== (elsewhereRecords === 0) ||
+    elsewhereRecords > elsewhere ||
+    (moved === 0 && (cities > 0 || zipcodes > 0 || merged.length > 0)) ||
+    merged.length > cities + zipcodes
+  )
+    return null;
   return {
     moved,
     cities,
@@ -278,23 +320,25 @@ function retiredMoved(value: unknown): RetiredMoveResult | null {
   };
 }
 
-// The owner's cities and zipcodes, read again after a Replace… that moved
-// some: the moved entries have new ids, and the rows read next point at them.
-// `null` when either list could not be read.
-async function readOwnEntries(): Promise<{
-  cities: CityView[];
-  zipcodes: ZipcodeView[];
-} | null> {
+// The owner's cities and zipcodes, read again when a page of rows may name
+// entries the page lacks: Replace… gave the moved ones new ids, here or in
+// another tab (ticket 4). A list that cannot be read answers with that call's
+// status and body, as a page of rows would.
+async function readOwnEntries(): Promise<OwnEntries | Unread> {
   try {
     const [cityCall, zipcodeCall] = await Promise.all([
       call("/api/manage/cities"),
       call("/api/manage/zipcodes"),
     ]);
     const cities = listed<CityView>(cityCall, "cities");
+    if (!cities || !rowsWithIds(cities))
+      return { status: cityCall.status, result: cityCall.result };
     const zipcodes = listed<ZipcodeView>(zipcodeCall, "zipcodes");
-    return cities && zipcodes ? { cities, zipcodes } : null;
+    if (!zipcodes || !rowsWithIds(zipcodes))
+      return { status: zipcodeCall.status, result: zipcodeCall.result };
+    return { cities, zipcodes };
   } catch {
-    return null;
+    return { status: 0, result: null };
   }
 }
 
@@ -485,6 +529,12 @@ export function PrefixManager({
   const [countries, setCountries] = useState<CountryView[] | null>(null);
   const [cities, setCities] = useState<CityView[] | null>(null);
   const [zipcodes, setZipcodes] = useState<ZipcodeView[] | null>(null);
+  // The same two lists, as the rows on screen are drawn with them (null until
+  // both are read), and whether a Replace… since may have moved entries they
+  // name (ticket 4). Every read of the list checks both before its rows go on
+  // screen: a row is never drawn without its city's or zipcode's name.
+  const named = useRef<OwnEntries | null>(null);
+  const namesStale = useRef(false);
   // The table waits for these: its location column reads them, and a table drawn
   // first would re-flow every column when the names arrive.
   const [dictionariesRead, setDictionariesRead] = useState(false);
@@ -542,6 +592,18 @@ export function PrefixManager({
   const [locate, setLocate] = useState<string | null>(null);
   const locatedRow = useRef<HTMLTableRowElement | null>(null);
 
+  // Set on mount, cleared on unmount, and checked after every await of the
+  // reads and writes that outlive a render (the list's reads, the deep-link
+  // chase, Replace…): leaving the page stops them instead of reading on into a
+  // component nobody sees.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
   const fetchPage = useCallback(
     async (searchTerm: string, order: PrefixSort, after?: string) => {
       const { status, result } = await call(
@@ -586,11 +648,41 @@ export function PrefixManager({
     [],
   );
 
+  // Whether a page's rows can be drawn with the lists on screen. The owner's
+  // entries are read again when a Replace… may have moved some, or when the
+  // rows name one the lists lack (another tab moved it); otherwise nothing is
+  // asked. Lists not read yet guard nothing: the table waits for them.
+  const namesFor = useCallback(
+    async (
+      rows: readonly PrefixView[],
+    ): Promise<{ known: true } | { fresh: OwnEntries } | Unread> => {
+      const lists = named.current;
+      if (!lists || (!namesStale.current && !entriesMissing(rows, lists)))
+        return { known: true };
+      const fresh = await readOwnEntries();
+      return "status" in fresh ? fresh : { fresh };
+    },
+    [],
+  );
+
+  // The lists the rows are drawn with, set in the same tick as the rows so
+  // both land in one render. A first page replaces every row, so its lists
+  // are all the page needs, and nothing on screen is stale any more.
+  const install = useCallback((lists: OwnEntries, replacing: boolean) => {
+    named.current = lists;
+    setCities(lists.cities);
+    setZipcodes(lists.zipcodes);
+    if (replacing) namesStale.current = false;
+  }, []);
+
   const readFirstPage = useCallback(
     async (searchTerm: string): Promise<FirstPage> => {
       listRequest.current += 1;
       const request = listRequest.current;
       listPending.current = true;
+      // A newer request owns the list now, or the page is gone.
+      const superseded = () =>
+        request !== listRequest.current || !alive.current;
       // The order is taken now: a newer one asked for meanwhile starts its own
       // request, which supersedes this one.
       const order = wantedSort.current;
@@ -598,30 +690,29 @@ export function PrefixManager({
       try {
         answer = await fetchPage(searchTerm, order);
       } catch {
-        if (request !== listRequest.current) return { outcome: "superseded" };
+        if (superseded()) return { outcome: "superseded" };
         listPending.current = false;
         return { outcome: "failed", status: 0, result: null };
       }
-      if (request !== listRequest.current) return { outcome: "superseded" };
-      listPending.current = false;
+      if (superseded()) return { outcome: "superseded" };
       const { status, result, data } = answer;
-      // `nextAfter` is `string | null`; `null` is the valid end-of-pages state,
-      // so anything else means the response is not a usable page.
-      if (
-        !data ||
-        !Array.isArray(data.prefixes) ||
-        !(data.nextAfter === null || typeof data.nextAfter === "string")
-      )
+      const page = readablePage(data);
+      if (!page) {
+        listPending.current = false;
         return { outcome: "failed", status, result };
+      }
+      // The rows go on screen with the names of their cities and zipcodes,
+      // or not at all.
+      const names = await namesFor(page.prefixes);
+      if (superseded()) return { outcome: "superseded" };
+      listPending.current = false;
+      if ("status" in names) return { outcome: "failed", ...names };
       listRequest.current += 1;
-      applyPage(
-        { prefixes: data.prefixes as PrefixView[], nextAfter: data.nextAfter },
-        searchTerm,
-        order,
-      );
+      applyPage(page, searchTerm, order);
+      if ("fresh" in names) install(names.fresh, true);
       return { outcome: "applied" };
     },
-    [fetchPage, applyPage],
+    [fetchPage, applyPage, namesFor, install],
   );
 
   // A failed read keeps whatever rows are on screen; only a list that never
@@ -681,6 +772,10 @@ export function PrefixManager({
         setCountries(countryRows);
         setCities(cityRows);
         setZipcodes(zipcodeRows);
+        named.current =
+          cityRows && zipcodeRows
+            ? { cities: cityRows, zipcodes: zipcodeRows }
+            : null;
         if (countryRows === null || cityRows === null || zipcodeRows === null)
           setLocationMessage(
             "Your location choices could not be loaded. Reload the page before annotating a prefix.",
@@ -768,17 +863,6 @@ export function PrefixManager({
   // from a committed cursor, so only a count that survives restarts bounds
   // the whole chase — a restart can no longer reset its own budget.
   const chasePages = useRef(0);
-  // The chase runs under a ref, outside any effect lifetime, so it needs its
-  // own aliveness flag: set on mount, cleared on unmount, checked before
-  // every page request and every state commit — leaving the page stops the
-  // chase instead of fetching on into a component nobody sees.
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
   useEffect(() => {
     if (locate === null || prefixes === null) return;
     if (chasing.current) return;
@@ -819,13 +903,18 @@ export function PrefixManager({
             setLocate(null);
             return;
           }
-          if (
-            !data ||
-            !Array.isArray(data.prefixes) ||
-            !(data.nextAfter === null || typeof data.nextAfter === "string")
-          )
-            return; // Unreadable page: stop quietly, cursor stays committed.
-          const rows = data.prefixes as PrefixView[];
+          const page = readablePage(data);
+          if (!page) return; // Unreadable page: stop quietly, cursor stays committed.
+          // The rows' names, as every read of the list brings them; names
+          // that cannot be read stop the chase quietly too.
+          const names = await namesFor(page.prefixes);
+          if (!alive.current) return;
+          if (request !== listRequest.current) {
+            setLocate(null);
+            return;
+          }
+          if ("status" in names) return;
+          const rows = page.prefixes;
           // Keyset pages are disjoint by construction; the filter keeps a
           // repeated cursor from ever rendering a row twice.
           setPrefixes((current) => {
@@ -835,10 +924,13 @@ export function PrefixManager({
               ...rows.filter((row) => !have.has(row.id)),
             ];
           });
+          // The rows on screen keep the entries they name.
+          if ("fresh" in names)
+            install(keptEntries(names.fresh, named.current), false);
           // The cursor advances in state with every page.
-          setNextAfter(data.nextAfter);
+          setNextAfter(page.nextAfter);
           if (rows.some((row) => row.cidr === target)) return;
-          after = data.nextAfter;
+          after = page.nextAfter;
           if (after === null) {
             // The record ended without the target: the row is gone, not
             // merely unfetched — say so instead of ending silent.
@@ -851,7 +943,7 @@ export function PrefixManager({
         chasing.current = false;
       }
     })();
-  }, [locate, prefixes, nextAfter, fetchPage]);
+  }, [locate, prefixes, nextAfter, fetchPage, namesFor, install]);
 
   /*
    * Once the target row is rendered it is scrolled into view and focused; the
@@ -879,6 +971,16 @@ export function PrefixManager({
     )
       return;
     const request = listRequest.current;
+    // A search replaced the rows this page was extending, or the page is gone.
+    const superseded = () => request !== listRequest.current || !alive.current;
+    // A failed page leaves the cursor untouched; the only way forward is
+    // reloading from the first page, so the message says so.
+    const unreadable = ({ status, result }: Unread) =>
+      setMessage(
+        status === 200
+          ? "That page could not be read. Reload the page to continue."
+          : failureMessage(status, result),
+      );
     setLoadingMore(true);
     setMessage("Loading more prefixes…");
     try {
@@ -887,20 +989,18 @@ export function PrefixManager({
         shownSort.current,
         nextAfter,
       );
-      // A search replaced the rows this page was extending.
-      if (request !== listRequest.current) return;
-      if (
-        !data ||
-        !Array.isArray(data.prefixes) ||
-        !(data.nextAfter === null || typeof data.nextAfter === "string")
-      ) {
-        // A failed page leaves the cursor untouched; the only way forward is
-        // reloading from the first page, so the message says so.
-        setMessage(
-          status === 200
-            ? "That page could not be read. Reload the page to continue."
-            : failureMessage(status, result),
-        );
+      if (superseded()) return;
+      const page = readablePage(data);
+      if (!page) {
+        unreadable({ status, result });
+        return;
+      }
+      // The rows' names: when they cannot be read, the page is reported as
+      // unreadable, and the rows on screen stay as they are.
+      const names = await namesFor(page.prefixes);
+      if (superseded()) return;
+      if ("status" in names) {
+        unreadable(names);
         return;
       }
       // Keyset pages are disjoint by construction; a repeat would indicate a
@@ -908,13 +1008,16 @@ export function PrefixManager({
       const seen = new Set(prefixes?.map((row) => row.id) ?? []);
       setPrefixes((current) => [
         ...(current ?? []),
-        ...data.prefixes!.filter((row) => !seen.has(row.id)),
+        ...page.prefixes.filter((row) => !seen.has(row.id)),
       ]);
-      setNextAfter(data.nextAfter);
+      // The rows already on screen keep the entries they name.
+      if ("fresh" in names)
+        install(keptEntries(names.fresh, named.current), false);
+      setNextAfter(page.nextAfter);
       setMessage("");
       router.refresh();
     } catch {
-      if (request === listRequest.current) setMessage(genericMessage);
+      if (!superseded()) setMessage(genericMessage);
     } finally {
       setLoadingMore(false);
     }
@@ -1347,9 +1450,11 @@ export function PrefixManager({
    * cities and zipcodes it uses, and the owner's prefixes in other records on
    * those move too. Only the server's answer counts: on success the panel
    * closes, the result line says what moved, and the sentence, the count and
-   * the list are read again (the cities and zipcodes first, when some moved);
-   * a refusal keeps the panel open and says why, and an answer that is lost or
-   * unreadable cannot promise either.
+   * the list are read again, the rows with the owner's cities and zipcodes
+   * whenever the move may have changed them (ticket 4); a refusal keeps the
+   * panel open and says why, and an answer that is lost or unreadable cannot
+   * promise either. Once the answer is understood, the line starts with it
+   * whatever fails after; leaving the page ends the save where it stands.
    */
   async function replaceRetired(
     entry: RetiredSubdivisionInUse,
@@ -1369,6 +1474,9 @@ export function PrefixManager({
     savingLocation.current = true;
     setReplaceBusy(key);
     setReplaceMessage("");
+    // The result line, once the server's answer is understood: the move
+    // stands from then on, whatever fails after it.
+    let done: string | null = null;
     try {
       let answer: ApiCall;
       try {
@@ -1382,10 +1490,13 @@ export function PrefixManager({
           }),
         });
       } catch {
+        if (!alive.current) return;
         setReplaceMessage(retiredMoveLostMessage);
         refocusAfterMove.current = { kind: "retry", key };
         return;
       }
+      // The page was left meanwhile: nothing more is read for it.
+      if (!alive.current) return;
       const { status, result } = answer;
       if (status !== 200) {
         setReplaceMessage(retiredMoveFailureMessage(status, result));
@@ -1398,37 +1509,38 @@ export function PrefixManager({
         refocusAfterMove.current = { kind: "retry", key };
         return;
       }
-      const done = retiredMoveResultMessage(counts, target);
+      done = retiredMoveResultMessage(counts, target);
       setReplaceOpen(false);
       setReplaceMessage(done);
       setSyncFailed(false);
       // The sentence, the retired count and the sidebar's draft mark read the
       // server; the rows' codes and marks come back with the first page.
       router.refresh();
-      // Moved cities and zipcodes have new ids. They are read before the rows
-      // and shown with them, so no row is drawn without its names; when they
-      // cannot be read, the list is not read either, and the rows on screen
-      // keep the names they were drawn with.
-      const entries =
-        counts.cities > 0 || counts.zipcodes > 0
-          ? await readOwnEntries()
-          : undefined;
-      const reloaded =
-        entries !== null &&
-        (await readFirstPage(wantedTerm.current)).outcome !== "failed";
-      if (!reloaded) {
+      // Moved cities and zipcodes have new ids, and a move that found nothing
+      // to move may mean another tab moved them: whichever read of the list
+      // lands next (this one, or a search that takes it over) brings the
+      // owner's entries with its rows. When either cannot be read, the rows on
+      // screen keep the names they were drawn with.
+      if (counts.moved === 0 || counts.cities > 0 || counts.zipcodes > 0)
+        namesStale.current = true;
+      const first = await readFirstPage(wantedTerm.current);
+      if (!alive.current) return;
+      if (first.outcome === "failed") {
         setPrefixes((current) => current ?? []);
         setReplaceMessage(`${done} ${listReloadFailedMessage}`);
-      } else if (entries) {
-        setCities(entries.cities);
-        setZipcodes(entries.zipcodes);
       }
       refocusAfterMove.current = { kind: "after_success" };
     } catch {
-      // The answer was already understood by this point, so nothing here can
-      // honestly claim the record was untouched.
-      setReplaceMessage(retiredMoveLostMessage);
-      refocusAfterMove.current = { kind: "retry", key };
+      if (!alive.current) return;
+      if (done === null) {
+        // The answer was not understood: the move may or may not have run.
+        setReplaceMessage(retiredMoveLostMessage);
+        refocusAfterMove.current = { kind: "retry", key };
+      } else {
+        // The move stands; only what came after it failed.
+        setReplaceMessage(`${done} ${listReloadFailedMessage}`);
+        refocusAfterMove.current = { kind: "after_success" };
+      }
     } finally {
       savingLocation.current = false;
       setReplaceBusy(null);

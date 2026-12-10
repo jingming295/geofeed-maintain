@@ -172,3 +172,45 @@ export function locationParts(
   if (zipcode) parts.push({ text: zipcode, retired: false });
   return parts;
 }
+
+/**
+ * Whether a page of rows names a city or zipcode the lists it would be drawn
+ * with lack: one Replace… moved, in this tab or another, has a new id, and the
+ * row would show its location without the name (ticket 4). The page then
+ * reads the owner's entries again before it shows the rows.
+ */
+export function entriesMissing(
+  rows: readonly { cityId: string | null; zipcodeId: string | null }[],
+  lists: {
+    cities: readonly { id: string }[];
+    zipcodes: readonly { id: string }[];
+  },
+): boolean {
+  const cities = new Set(lists.cities.map((city) => city.id));
+  const zipcodes = new Set(lists.zipcodes.map((zipcode) => zipcode.id));
+  return rows.some(
+    (row) =>
+      (row.cityId ? !cities.has(row.cityId) : false) ||
+      (row.zipcodeId ? !zipcodes.has(row.zipcodeId) : false),
+  );
+}
+
+/**
+ * The owner's entries for a list that grows by a page: the fresh lists as
+ * read, then the old entries they lack, which the rows already on screen may
+ * still name. A first page replaces every row and takes the fresh lists alone.
+ */
+export function keptEntries<C extends { id: string }, Z extends { id: string }>(
+  fresh: { cities: C[]; zipcodes: Z[] },
+  old: { cities: readonly C[]; zipcodes: readonly Z[] } | null,
+): { cities: C[]; zipcodes: Z[] } {
+  if (!old) return fresh;
+  const kept = <T extends { id: string }>(now: T[], before: readonly T[]) => {
+    const read = new Set(now.map((entry) => entry.id));
+    return [...now, ...before.filter((entry) => !read.has(entry.id))];
+  };
+  return {
+    cities: kept(fresh.cities, old.cities),
+    zipcodes: kept(fresh.zipcodes, old.zipcodes),
+  };
+}

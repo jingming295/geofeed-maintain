@@ -139,6 +139,9 @@ const auditKeys: ReadonlySet<string> = new Set([
  */
 const auditListKeys: ReadonlySet<string> = new Set(["cityIds", "zipcodeIds"]);
 
+// An id as the database writes it.
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /** The keys the two nested snapshots may carry. */
 const auditNestedKeys: ReadonlySet<string> = new Set([
   "countryCode",
@@ -155,10 +158,11 @@ function plainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * Audit metadata as it may be stored: allowlisted keys only, every free-text
- * value scrubbed. An unknown key, an array outside the list keys (or one that
- * holds anything but strings), or a nested object whose own keys are not
- * allowlisted throws `RedactionError` — the transaction that was about to write
- * the row rolls back instead of recording something nobody vetted.
+ * value scrubbed. An unknown key, an array outside the list keys, a list key
+ * holding anything but a list of ids (a hole, a non-id item or no list at
+ * all), or a nested object whose own keys are not allowlisted throws
+ * `RedactionError` — the transaction that was about to write the row rolls
+ * back instead of recording something nobody vetted.
  */
 export function redactAuditMetadata(
   metadata: Record<string, unknown> | undefined,
@@ -172,6 +176,19 @@ export function redactAuditMetadata(
       throw new RedactionError(
         `Audit metadata key "${key}" is not on the allowlist.`,
       );
+    if (auditListKeys.has(key)) {
+      // Spread, a hole is an item like any other: `undefined`, not an id.
+      const ids = Array.isArray(value) ? [...(value as unknown[])] : null;
+      if (
+        !ids ||
+        !ids.every((item) => typeof item === "string" && uuid.test(item))
+      )
+        throw new RedactionError(
+          `Audit metadata key "${key}" must hold a list of ids.`,
+        );
+      redacted[key] = ids;
+      continue;
+    }
     if (plainObject(value)) {
       const nested: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value)) {
@@ -184,17 +201,10 @@ export function redactAuditMetadata(
       redacted[key] = nested;
       continue;
     }
-    if (Array.isArray(value)) {
-      if (
-        !auditListKeys.has(key) ||
-        !value.every((item) => typeof item === "string")
-      )
-        throw new RedactionError(
-          `Audit metadata key "${key}" may not hold a list.`,
-        );
-      redacted[key] = value.map((item: string) => scrubSecrets(item));
-      continue;
-    }
+    if (Array.isArray(value))
+      throw new RedactionError(
+        `Audit metadata key "${key}" may not hold a list.`,
+      );
     redacted[key] = redactValue(key, value);
   }
   return redacted;

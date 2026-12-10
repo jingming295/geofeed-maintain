@@ -248,9 +248,11 @@ export type RetiredSubdivisionMove = {
  * of them are in other records, and `elsewhereRecords` how many records those
  * are. `cities` and `zipcodes` count the owner's entries that moved with them,
  * and `merged` names the ones a same-named city or same-code zipcode already
- * in the target took in, as they were stored: cities first, then zipcodes,
- * each sorted. `kept` is always 0 now that a city or zipcode moves too; it
- * stays in the answer so a page opened before the change still reads it.
+ * in the target took in, as they were stored, a zipcode with its old city's
+ * name in brackets ("999077 (Kwai Chung)") unless it had none: cities first,
+ * then zipcodes, each sorted. `kept` is always 0 now that a city or zipcode
+ * moves too; it stays in the answer so a page opened before the change still
+ * reads it.
  */
 export type RetiredSubdivisionMoved = {
   moved: number;

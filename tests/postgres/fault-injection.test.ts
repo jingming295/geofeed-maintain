@@ -41,6 +41,7 @@ import {
   redactionMarker,
 } from "../../src/infra/logging/redact";
 import { hashPlainPassword } from "../../src/modules/identity/application/password";
+import type { AuthorizationScope } from "../../src/modules/identity/ports/store";
 import {
   LegacyFeedGenerator,
   runClaimedFeedJob,
@@ -934,28 +935,94 @@ test(
             (error: unknown) => error instanceof RedactionError,
           );
           // A list only under the keys that hold ids (Replace…'s deleted
-          // entries), only of strings, and scrubbed like any other text.
-          for (const metadata of [
-            { asnId: ["a"] },
-            { before: ["a"] },
-            { cityIds: [{ secret: faultSecrets.token }] },
-            { zipcodeIds: [7] },
-          ])
+          // entries), and there only a list of ids (ticket 4, AC9): anything
+          // else under them is refused in words that say so, and another key
+          // holding a list keeps its own refusal.
+          const refused = (metadata: Record<string, unknown>, text: string) =>
             assert.throws(
               () => redactAuditMetadata(metadata),
-              (error: unknown) => error instanceof RedactionError,
-              JSON.stringify(metadata),
+              (error: unknown) =>
+                error instanceof RedactionError && error.message === text,
+              String(Object.keys(metadata)),
             );
+          for (const key of ["asnId", "before"])
+            refused(
+              { [key]: ["a"] },
+              `Audit metadata key "${key}" may not hold a list.`,
+            );
+          const id = "c0a80101-0000-4000-8000-000000000001";
+          // A hole, where a dense list has an item.
+          const holey: string[] = [];
+          holey[1] = id;
+          const notIds: [string, unknown][] = [
+            ["cityIds", id],
+            ["zipcodeIds", { 0: id, length: 1 }],
+            ["cityIds", holey],
+            ["zipcodeIds", [id, undefined]],
+            ["cityIds", [null]],
+            ["zipcodeIds", [7]],
+            ["cityIds", [{ secret: faultSecrets.token }]],
+            ["zipcodeIds", [faultSecrets.token]],
+            ["cityIds", [id.toUpperCase()]],
+            ["zipcodeIds", [` ${id}`]],
+          ];
+          for (const [key, value] of notIds)
+            refused(
+              { [key]: value },
+              `Audit metadata key "${key}" must hold a list of ids.`,
+            );
+          // A list of ids is stored as it is, an empty one too.
           assert.deepEqual(
-            redactAuditMetadata({
-              cityIds: ["c0a80101-0000-4000-8000-000000000001"],
-              zipcodeIds: [faultSecrets.token],
-            }),
-            {
-              cityIds: ["c0a80101-0000-4000-8000-000000000001"],
-              zipcodeIds: ["[redacted]"],
-            },
+            redactAuditMetadata({ asnId: id, cityIds: [id], zipcodeIds: [] }),
+            { asnId: id, cityIds: [id], zipcodeIds: [] },
           );
+          // In a write, the refusal rolls back the change it was audited with,
+          // and no row is written. (`record` is this test's worker line below.)
+          const probe = (
+            await observer.query(
+              "INSERT INTO user_asns (user_id, as_number) VALUES ($1, 64528) RETURNING id",
+              [owner],
+            )
+          ).rows[0].id as string;
+          const written = async () =>
+            (
+              await observer.query(
+                `SELECT (SELECT revision FROM user_asns WHERE id = $1) AS revision,
+                        (SELECT count(*)::int FROM identity_audit_events
+                          WHERE action = 'replace_delete_locations'
+                            AND target_user_id = $2) AS audits`,
+                [probe, owner],
+              )
+            ).rows[0] as { revision: number; audits: number };
+          const audited = (cityIds: unknown) => {
+            const scope: AuthorizationScope = {};
+            return store.authorizedWrite(token.token, scope, async (tx) => {
+              await tx.query(
+                "UPDATE user_asns SET revision = revision + 1 WHERE id = $1",
+                [probe],
+              );
+              scope.audit = {
+                action: "replace_delete_locations",
+                metadata: { asnId: probe, cityIds, zipcodeIds: [] },
+              };
+            });
+          };
+          const unwritten = await written();
+          for (const cityIds of [id, holey, [id.toUpperCase()]]) {
+            await assert.rejects(
+              audited(cityIds),
+              (error: unknown) =>
+                error instanceof RedactionError &&
+                error.message ===
+                  'Audit metadata key "cityIds" must hold a list of ids.',
+            );
+            assert.deepEqual(await written(), unwritten);
+          }
+          await audited([id]);
+          assert.deepEqual(await written(), {
+            revision: unwritten.revision + 1,
+            audits: unwritten.audits + 1,
+          });
 
           const target = await user();
           await observer.query(
