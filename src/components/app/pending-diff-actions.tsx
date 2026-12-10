@@ -72,6 +72,37 @@ function restorableFrom(rows: VersionRow[] | null): VersionRow | null {
   );
 }
 
+/*
+ * What a finished publish says, from the retained list read after it. A
+ * generation whose bytes equal the served file opens no version
+ * (`completeUnchanged`): the version that was current when the card rendered
+ * is still current, so the toast says the file did not change and offers no
+ * Restore — there is nothing to undo, and the version before it was never
+ * this publish's predecessor. No current row means no number is claimed.
+ */
+export function publishedNotice(
+  asNumber: number,
+  before: number | null,
+  rows: VersionRow[] | null,
+): { title: string; note: string; restore: VersionRow | null } {
+  const current = rows?.find((row) => row.current) ?? null;
+  if (current && before !== null && current.version === before)
+    return {
+      title: `Published as${asNumber}.csv v${current.version}`,
+      note: `The file didn't change, so your public link still serves v${current.version}.`,
+      restore: null,
+    };
+  return {
+    title: current
+      ? `Published as${asNumber}.csv v${current.version}`
+      : `Published as${asNumber}.csv`,
+    note: current
+      ? `Your public link now serves v${current.version}.`
+      : "Your public link now serves the new version.",
+    restore: restorableFrom(rows),
+  };
+}
+
 async function fetchVersions(asnId: string): Promise<VersionRow[] | null> {
   try {
     const { status, result } = await call(
@@ -102,14 +133,21 @@ type Busy = "idle" | "publishing" | "restoring";
 export function PendingDiffActions({
   asnId,
   asNumber,
+  currentVersion,
   nextVersion,
   publishable,
   children,
 }: {
   asnId: string;
   asNumber: number;
-  /** The number the finish transaction would assign (display only). */
-  nextVersion: number;
+  /** The version the link served when the card rendered; `null` if none. */
+  currentVersion: number | null;
+  /**
+   * The number the finish transaction would assign (display only); `null`
+   * when the preview prints no different line, so no new version is expected
+   * and the button says plain "Publish".
+   */
+  nextVersion: number | null;
   /** A waiting draft or a first publish: there is something to publish. */
   publishable: boolean;
   /** The card's status, server-rendered; shares one footer with the buttons. */
@@ -214,15 +252,12 @@ export function PendingDiffActions({
         // by the finish transaction, and a display-only guess has been wrong
         // after a restore.
         const rows = await fetchVersions(asnId);
-        const current = rows?.find((row) => row.current) ?? null;
-        const target = restorableFrom(rows);
-        setRestorable(target);
-        const title = current
-          ? `Published as${asNumber}.csv v${current.version}`
-          : `Published as${asNumber}.csv`;
-        const note = current
-          ? `Your public link now serves v${current.version}.`
-          : "Your public link now serves the new version.";
+        setRestorable(restorableFrom(rows));
+        const {
+          title,
+          note,
+          restore: target,
+        } = publishedNotice(asNumber, currentVersion, rows);
         show({
           title,
           note,
@@ -235,7 +270,9 @@ export function PendingDiffActions({
               }
             : undefined,
         });
-        setMessage(`${title} ${note}`);
+        // The title is a toast heading with no stop of its own; the status
+        // line runs both together, so it supplies the full stop between them.
+        setMessage(`${title}. ${note}`);
         // The line count is not in the job's answer (Design Notes): the
         // refreshed card carries it, and the sidebar's mark goes quiet with it.
         router.refresh();
@@ -254,7 +291,7 @@ export function PendingDiffActions({
         });
       }
     },
-    [asnId, asNumber, router, runRestore, show],
+    [asnId, asNumber, currentVersion, router, runRestore, show],
   );
 
   const runPublish = useCallback(async () => {
@@ -399,7 +436,9 @@ export function PendingDiffActions({
               ) : null}
               {publishing
                 ? "Publishing…"
-                : `Publish v${nextVersion}`}
+                : nextVersion === null
+                  ? "Publish"
+                  : `Publish v${nextVersion}`}
             </button>
           ) : null}
         </div>

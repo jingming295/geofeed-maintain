@@ -30,8 +30,9 @@ const previewRows = 6;
  * unit-tested: the cheap mark says the account waits, but the precise diff
  * answered the post-publish quiet state — zero counts, no first publish, no
  * missing file, a readable served preview. That shape (plus the vacuum diff,
- * which `get` answers identically) renders as the quiet card, never as a
- * "+0 −0" diff with a version arrow.
+ * which `get` answers identically) renders the served lines, never a
+ * "+0 −0" diff with a version arrow — but it still offers Publish (see
+ * `publishOffer`).
  */
 export function seamQuiet(
   waiting: boolean,
@@ -45,6 +46,27 @@ export function seamQuiet(
     diff.totalAdded + diff.totalRemoved === 0 &&
     diff.publishedPreview !== null
   );
+}
+
+/*
+ * What the action area offers (2026-12-10, the owner's report: "One draft is
+ * waiting." with nowhere to publish it). A write that prints no different line
+ * — Replace… onto No subdivision from a retired one, which already printed
+ * empty, or an edit and its undo — still moves the cheap mark, so the sentence,
+ * the sidebar and the row say a draft waits while the precise diff is empty.
+ * Publish stays the way out: a generation whose bytes equal the served file
+ * opens no version and only catches the served version up to the record
+ * (`completeUnchanged`), which clears the mark. On that seam the button
+ * carries no version number (`nextVersion` null), since none is expected.
+ */
+export function publishOffer(
+  waiting: boolean,
+  diff: PendingDiffView,
+): { publishable: boolean; nextVersion: number | null } {
+  return {
+    publishable: diff.firstPublish || waiting,
+    nextVersion: seamQuiet(waiting, diff) ? null : diff.nextVersion,
+  };
 }
 
 const cardFrame =
@@ -175,10 +197,13 @@ export function PendingDiffCard({
   // in between makes the diff answer the post-publish quiet state (zero
   // counts, no first publish). A vacuum diff — the cheap mark hit but the
   // byte-level comparison is empty, typical for a migration provenance
-  // record — answers the same shape, because `get` previews the served bytes
-  // for it too. Neither is a "+0 −0" diff with a version arrow: both render
-  // as the quiet card, and the status line says there is nothing to publish
-  // instead of faking a change.
+  // record, or a write that prints no different line — answers the same
+  // shape, because `get` previews the served bytes for it too. Neither is a
+  // "+0 −0" diff with a version arrow: both show the served lines, and the
+  // status line says a publish changes none of them instead of faking a
+  // change. The card still waits, though, and still offers Publish
+  // (`publishOffer`): the sentence's "One draft is waiting." jumps here, and
+  // publishing is the one way the mark clears.
   const seam = seamQuiet(waiting, diff);
   const cardWaiting = waiting && !seam;
 
@@ -258,7 +283,7 @@ export function PendingDiffCard({
     }));
     statusCheck = true;
     status = seam
-      ? "Nothing to publish — the live version already matches your annotations."
+      ? "Publishing changes no lines — the live version already matches your annotations."
       : diff.currentLineCount === null
         ? "Published"
         : `Published · ${number(diff.currentLineCount)} lines live`;
@@ -302,7 +327,7 @@ export function PendingDiffCard({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
         <h2 className="text-[13px] font-semibold">
-          {cardWaiting ? "Waiting to publish" : "Last publish"}
+          {cardWaiting || seam ? "Waiting to publish" : "Last publish"}
         </h2>
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
           {diff ? <p>{`as${diff.asNumber}.csv · ${versionText}`}</p> : null}
@@ -342,8 +367,8 @@ export function PendingDiffCard({
             key={asnId}
             asnId={asnId}
             asNumber={diff.asNumber}
-            nextVersion={diff.nextVersion}
-            publishable={Boolean(diff.firstPublish || cardWaiting)}
+            currentVersion={diff.currentVersion}
+            {...publishOffer(waiting, diff)}
           >
             {statusContent}
           </PendingDiffActions>
