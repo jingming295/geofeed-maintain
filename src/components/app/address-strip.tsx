@@ -364,6 +364,16 @@ export function AddressStrip({
     const { source } = fetchAt;
     const controller = new AbortController();
     let active = true;
+    // A failed read lets go of its target, so pinning the same prefix again
+    // reads it again instead of waiting on "Loading…" forever. A re-pin made
+    // while it was out goes too: its debounce would start a second read.
+    const letGo = () => {
+      if (fetchTimer.current) {
+        clearTimeout(fetchTimer.current);
+        fetchTimer.current = null;
+      }
+      setFetchAt(null);
+    };
     void call(`/api/manage/asns/${asnId}/strip-prefix?index=${source}`, {
       signal: controller.signal,
     })
@@ -379,9 +389,12 @@ export function AddressStrip({
         setDetail(
           payload ? { state: "ok", prefix: payload } : { state: "failed" },
         );
+        if (!payload) letGo();
       })
       .catch(() => {
-        if (active) setDetail({ state: "failed" });
+        if (!active) return;
+        setDetail({ state: "failed" });
+        letGo();
       });
     return () => {
       active = false;
@@ -393,9 +406,13 @@ export function AddressStrip({
    * A new strip payload, or the other order, is a new coordinate system: the
    * runs↔index mapping the pin, its detail, the copied mark and the hover were
    * built on is gone, so they reset together instead of pointing at whatever
-   * now lives at the old index. A pinned card closes.
+   * now lives at the old index. A pinned card closes; when it held focus, the
+   * strip takes it, as on Esc, so the arrow keys walk on from the first prefix
+   * instead of focus dropping to the page. Focus anywhere else stays put.
    */
   useEffect(() => {
+    if (cardRef.current?.contains(document.activeElement))
+      wrap.current?.focus();
     if (fetchTimer.current) {
       clearTimeout(fetchTimer.current);
       fetchTimer.current = null;

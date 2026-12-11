@@ -78,6 +78,8 @@ body {
   --geo-3: #c9c7bd; /* spine country-3 */
   --accent-soft: rgba(10, 100, 214, 0.1); /* 焦点光晕/选中淡底 */
   --strip-grain: rgba(255, 255, 255, 0.14); /* 稠密段细条纹(叠在三档灰之上) */
+  /* 地址条排序开关的轨道:浅色等于 hover-wash */
+  --toggle-track: rgba(0, 0, 0, 0.04);
 }
 
 .dark {
@@ -130,6 +132,9 @@ body {
   --geo-3: #62605a;
   --accent-soft: rgba(43, 149, 255, 0.2);
   --strip-grain: rgba(0, 0, 0, 0.2);
+  /* 开关轨道是嵌进纸面的槽:叠在纸面上约 #100f0e,比纸面暗,
+     滑块(--card)对它 ≈1.22:1,与浅色的 1.20:1 一样凸起 */
+  --toggle-track: rgba(0, 0, 0, 0.4);
 }
 
 @theme inline {
@@ -185,6 +190,7 @@ body {
   --color-geo-2: var(--geo-2);
   --color-geo-3: var(--geo-3);
   --color-strip-grain: var(--strip-grain);
+  --color-toggle-track: var(--toggle-track);
   /* Ledger 前缀块刻度圆角 */
   --radius-block: 1.5px;
   --radius-block-dense: 2px;

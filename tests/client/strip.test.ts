@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { RequestCookies } from "next/dist/server/web/spec-extension/cookies";
 import type { StripPrefixView } from "../../src/infra/db/strip-prefix";
 import {
   arrangeRuns,
@@ -311,7 +312,10 @@ test("sourceIndexAt walks a gathered place's islands back to address order", () 
   assert.equal(sourceIndexAt(dense, 69), 99);
   assert.equal(sourceIndexAt(dense, 70), 40);
   assert.equal(sourceIndexAt(dense, 99), 69);
-  assert.equal(sourceIndexAt([], 3), 3);
+  // Outside the strip there is no prefix to read.
+  assert.equal(sourceIndexAt(dense, -1), null);
+  assert.equal(sourceIndexAt(dense, 100), null);
+  assert.equal(sourceIndexAt([], 3), null);
 });
 
 test("arrangeRuns joins a place's CIDRs and answers in address order", () => {
@@ -336,7 +340,7 @@ test("arrangeRuns joins a place's CIDRs and answers in address order", () => {
     const run = arranged[runIndexAt(arranged, index)];
     assert.equal(
       run.cidrs?.[index - run.start],
-      cidrAt(sourceIndexAt(arranged, index)),
+      cidrAt(sourceIndexAt(arranged, index) ?? NaN),
     );
   }
   // A dense strip ships no CIDRs, and a gathered place invents none.
@@ -504,4 +508,256 @@ test("stripOrderMatters: only when the two orders draw the strip differently", (
     true,
   );
   assert.equal(stripOrderMatters(example, page), true);
+});
+
+// A small seeded generator (mulberry32): a failure names a case that comes
+// back on every run.
+const seeded = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const pick = <T>(random: () => number, list: readonly T[]): T =>
+  list[Math.floor(random() * list.length)];
+
+/*
+ * The cookie read against Next's own (ticket 5, AC 10). The server renders the
+ * order `cookies()` reads from the request; the browser takes over with
+ * `stripOrderFrom(document.cookie)`. If a Next upgrade changed the parsing
+ * rules, the page would redraw at hydration while every other test stayed
+ * green. `RequestCookies` is the parser behind `cookies()`.
+ */
+const serverOrder = (cookie: string) =>
+  parseStripOrder(
+    new RequestCookies(new Headers({ cookie })).get(stripOrderCookie)?.value,
+  );
+
+test("stripOrderFrom agrees with Next's request cookie parser on the hard cases", () => {
+  const cases = [
+    "",
+    "ledger-strip-order=location",
+    "a=1; ledger-strip-order=location; b=2",
+    // The same name twice: the last pair wins.
+    "ledger-strip-order=location; ledger-strip-order=address",
+    "ledger-strip-order=address; ledger-strip-order=location",
+    // Bad % encoding: that pair is skipped and an earlier one stands.
+    "ledger-strip-order=location; ledger-strip-order=%E0%A4%A",
+    "ledger-strip-order=%E0%A4%A; ledger-strip-order=location",
+    "ledger-strip-order=%",
+    "ledger-strip-order=locatio%6E",
+    // Names and values are case-sensitive.
+    "Ledger-Strip-Order=location",
+    "ledger-strip-order=Location",
+    // An empty value, and a pair with no `=`.
+    "ledger-strip-order=",
+    "ledger-strip-order",
+    "ledger-strip-order=location; ledger-strip-order",
+    // No space after `;`, two spaces, and a trailing `;`.
+    "a=1;ledger-strip-order=location",
+    "a=1;  ledger-strip-order=location",
+    "ledger-strip-order=location;",
+    "ledger-strip-order=location;;",
+    // A quoted value, and spaces around `=`.
+    'ledger-strip-order="location"',
+    "ledger-strip-order =location",
+    "ledger-strip-order= location",
+    "ledger-strip-order=location=",
+    "x-ledger-strip-order=location",
+    "=location; ledger-strip-order=location",
+  ];
+  for (const cookie of cases)
+    assert.equal(
+      stripOrderFrom(cookie),
+      serverOrder(cookie),
+      JSON.stringify(cookie),
+    );
+});
+
+test("stripOrderFrom agrees with Next's request cookie parser on seeded random strings", () => {
+  const random = seeded(5);
+  const pieces = [
+    stripOrderCookie,
+    stripOrderCookie,
+    stripOrderCookie,
+    "Ledger-Strip-Order",
+    "ledger-strip-orde",
+    "a",
+    "x-",
+    "=",
+    "=",
+    "=",
+    ";",
+    "; ",
+    ";  ",
+    " ",
+    "location",
+    "location",
+    "Location",
+    "address",
+    "%",
+    "%6C",
+    "%6c",
+    "%E0%A4%A",
+    "%20",
+    "%3B",
+    "%3D",
+    '"',
+    "\t",
+    "é",
+    "ÿ",
+  ];
+  const names = [
+    stripOrderCookie,
+    stripOrderCookie,
+    "Ledger-Strip-Order",
+    "a",
+    "",
+  ];
+  const values = [
+    "location",
+    "location",
+    "Location",
+    "",
+    "%6Cocation",
+    "%E0%A4%A",
+    '"location"',
+    "location%",
+    "address",
+  ];
+  let locations = 0;
+  for (let n = 0; n < 4000; n++) {
+    const cookie = (
+      n % 2 === 0
+        ? // Token soup.
+          Array.from({ length: Math.floor(random() * 12) }, () =>
+            pick(random, pieces),
+          ).join("")
+        : // Pairs, the shape a browser sends, now and then without `=`.
+          Array.from({ length: 1 + Math.floor(random() * 4) }, () => {
+            const name = pick(random, names);
+            return random() < 0.1 ? name : `${name}=${pick(random, values)}`;
+          }).join(pick(random, ["; ", ";", ";  "]))
+    )
+      // A Cookie header and `document.cookie` never start or end with
+      // whitespace, and `Headers` strips it anyway.
+      .replace(/^[ \t]+|[ \t]+$/g, "");
+    const order = stripOrderFrom(cookie);
+    assert.equal(order, serverOrder(cookie), JSON.stringify(cookie));
+    if (order === "location") locations++;
+  }
+  // Not vacuous: a good share of the strings read as Location.
+  assert.ok(locations >= 150, `${locations} of 4000 strings read as Location`);
+});
+
+/*
+ * Random layouts (ticket 5, AC 10). When the toggle stays away, the two orders
+ * must draw every run the same. The way back from a drawn index to the
+ * server's address order must name every prefix exactly once, in the order of
+ * the concatenated sources, and name nothing outside the strip.
+ */
+type LayoutRun = Run & { details?: StripPrefixView[] };
+
+const countryNames: Record<string, string> = {
+  DE: "Germany",
+  HK: "Hong Kong",
+  JP: "Japan",
+  US: "United States",
+};
+// A few places per country or region, so places come back as islands; "" is
+// the country-level place, and Hong Kong has a city of its own name.
+const cityNames: Record<string, string[]> = {
+  DE: ["", "Berlin", "Frankfurt"],
+  HK: ["", "Kwai Chung", "Hong Kong"],
+  JP: ["", "Osaka", "Tokyo", "aachen"],
+  US: ["", "Ashburn"],
+};
+
+// The fields a server run carries, without the arrangement's own.
+const serverRun = (run: ArrangedRun): LayoutRun => ({
+  country: run.country,
+  countryName: run.countryName,
+  countryRetired: run.countryRetired,
+  city: run.city,
+  start: run.start,
+  length: run.length,
+  ...(run.cidrs ? { cidrs: run.cidrs } : {}),
+  ...(run.details ? { details: run.details } : {}),
+});
+
+function randomLayout(random: () => number) {
+  const codes = Object.keys(cityNames);
+  const used =
+    random() < 0.4 ? [pick(random, codes)] : codes.filter(() => random() < 0.6);
+  if (used.length === 0) used.push(pick(random, codes));
+  let runs: LayoutRun[] = [];
+  let start = 0;
+  const count = 1 + Math.floor(random() * 8);
+  for (let i = 0; i < count; i++) {
+    const code = pick(random, used);
+    const city = pick(random, cityNames[code]);
+    const length = 1 + Math.floor(random() * 4);
+    // Neighbouring prefixes of one place are one run, as the server sends.
+    const last = runs.at(-1);
+    if (last && last.country === code && last.city === city)
+      last.length += length;
+    else runs.push(runOf(code, countryNames[code], city, start, length));
+    start += length;
+  }
+  // Half the strips are sparse: their CIDRs and answers ride along.
+  if (random() < 0.5) runs = runs.map(sparse);
+  // The page's counts: this record's plus other records', now and then
+  // missing a country or region, or naming one this record does not have.
+  const totals = new Map<string, number>();
+  for (const run of runs)
+    totals.set(run.country, (totals.get(run.country) ?? 0) + run.length);
+  const countries = [...totals]
+    .filter(() => random() < 0.9)
+    .map(([code, prefixes]) =>
+      country(code, prefixes + Math.floor(random() * 6)),
+    );
+  if (random() < 0.2) countries.push(country("ZZ", Math.floor(random() * 10)));
+  // A third arrive already gathered: the location arrangement fed back as
+  // the server's runs, which is what a strip without the toggle looks like.
+  if (random() < 0.35)
+    runs = arrangeRuns(runs, "location", countries).map(serverRun);
+  return { runs, countries };
+}
+
+test("random layouts: alike without the toggle, and every drawn index maps back once", () => {
+  const random = seeded(10);
+  let alike = 0;
+  for (let n = 0; n < 2000; n++) {
+    const { runs, countries } = randomLayout(random);
+    const address = arrangeRuns(runs, "address", countries);
+    const location = arrangeRuns(runs, "location", countries);
+    if (!stripOrderMatters(runs, countries)) {
+      alike++;
+      assert.deepEqual(location, address, `layout ${n}`);
+    }
+    const total = runs.reduce((sum, run) => sum + run.length, 0);
+    const every = Array.from({ length: total }, (_, index) => index);
+    for (const arranged of [address, location]) {
+      const mapped = every.map((index) => sourceIndexAt(arranged, index));
+      const sources = arranged.flatMap((run) =>
+        run.sources.flatMap((source) =>
+          Array.from({ length: source.length }, (_, k) => source.start + k),
+        ),
+      );
+      assert.deepEqual(mapped, sources, `layout ${n}`);
+      assert.deepEqual(
+        [...mapped].sort((a, b) => (a ?? -1) - (b ?? -1)),
+        every,
+        `layout ${n}`,
+      );
+      for (const outside of [-1, total, total + 3])
+        assert.equal(
+          sourceIndexAt(arranged, outside),
+          null,
+          `layout ${n}, index ${outside}`,
+        );
+    }
+  }
+  // Both kinds come up often enough for the checks to mean something.
+  assert.ok(alike >= 200 && alike <= 1800, `${alike} of 2000 draw alike`);
 });

@@ -214,21 +214,21 @@ export function arrangeRuns(
 /*
  * The address-order index of the prefix drawn at display index `index`: the
  * server's coordinate, which a dense card's read must send. Address order maps
- * every index to itself.
+ * every index to itself; an index outside the strip names no prefix (`null`),
+ * never one extrapolated past either end.
  */
 export function sourceIndexAt(
   list: readonly ArrangedRun[],
   index: number,
-): number {
+): number | null {
   const run = list[runIndexAt(list, index)];
-  if (!run || run.sources.length === 0) return index;
+  if (!run || index < run.start || index >= run.start + run.length) return null;
   let offset = index - run.start;
-  const last = run.sources.length - 1;
-  for (let i = 0; i < last; i++) {
-    if (offset < run.sources[i].length) return run.sources[i].start + offset;
-    offset -= run.sources[i].length;
+  for (const source of run.sources) {
+    if (offset < source.length) return source.start + offset;
+    offset -= source.length;
   }
-  return run.sources[last].start + offset;
+  return null;
 }
 
 /*
