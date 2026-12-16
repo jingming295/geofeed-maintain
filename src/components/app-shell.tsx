@@ -223,9 +223,11 @@ export function AppShell({
   // fall to the body (EXPERIENCE Accessibility Floor). The move must happen
   // after React commits: a requestAnimationFrame callback can run before the
   // newly mounted button exists, so `setSidebar` only records the intent and
-  // the effect below consumes it once the commit landed. The `[` shortcut
-  // writes the store directly and never records the marker, so it leaves
-  // focus where it is; the marker starts null, so mounting steals nothing.
+  // the effect below consumes it once the commit landed, without scrolling to
+  // it: the collapse button is still past the narrow sidebar's clipped edge,
+  // and the rows would jump sideways. The `[` shortcut writes the store
+  // directly and never records the marker, so it leaves focus where it is; the
+  // marker starts null, so mounting steals nothing.
   const collapseRef = useRef<HTMLButtonElement | null>(null);
   const expandRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocus = useRef<"collapse" | "expand" | null>(null);
@@ -239,7 +241,9 @@ export function AppShell({
     const target = pendingFocus.current;
     if (!target) return;
     pendingFocus.current = null;
-    (target === "collapse" ? collapseRef.current : expandRef.current)?.focus();
+    const button =
+      target === "collapse" ? collapseRef.current : expandRef.current;
+    button?.focus({ preventScroll: true });
   }, [collapsed]);
 
   async function signOut() {
