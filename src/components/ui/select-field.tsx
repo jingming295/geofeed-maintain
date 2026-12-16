@@ -1,9 +1,17 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { Command as CommandPrimitive } from "cmdk";
+import {
+  Select,
+  SelectContent,
+  SelectEmpty,
+  SelectInput,
+  SelectItem,
+  SelectItemIndicator,
+  SelectList,
+  SelectTrigger,
+} from "@ui-sdk/react/select";
 import { Check, ChevronDown, Search } from "lucide-react";
-import { Popover as PopoverPrimitive } from "radix-ui";
+import { searchScore } from "@/lib/client/option-search";
 import { cn } from "@/lib/utils";
 
 export type SelectOption = {
@@ -31,11 +39,15 @@ function OptionMark({ mark }: { mark: string }) {
   );
 }
 
-// cmdk needs a non-empty value for every row; "" is this field's "none" option.
+// The list needs a value for every row; "" is this field's "none" option.
 const NONE = "__none__";
 
 // Past this many rows the list is searched rather than scrolled.
 const SEARCH_FROM = 8;
+
+// The search reads a row's code and its name: "HK" and "hong" both find it.
+const matches = (row: { value: string; label: string }, query: string) =>
+  searchScore(`${row.value} ${row.label}`, query);
 
 /*
  * The Ledger's select, in place of the browser's native dropdown: a white
@@ -43,10 +55,10 @@ const SEARCH_FROM = 8;
  * `placeholder` is the empty choice, so a level can always be cleared. Choosing
  * the row that is already selected only closes the list: it is not a change, so
  * `onChange` never fires with the value the field already holds. It opens by
- * fading, never by growing. Not modal: a modal popover locks page scrolling,
- * which takes the scrollbar away and shifts the page. No select sits in a dialog
- * today; one that does would need its list portalled into the dialog, whose
- * scroll lock would otherwise swallow the wheel.
+ * fading, never by growing. Not modal: the page scrolls while the list is open,
+ * and a press beside it closes it and still reaches what was pressed. The list
+ * is drawn beside the trigger, in the browser's top layer, so the wrapper keeps
+ * both away from the caller's `space-y-*`.
  */
 export function SelectField({
   id,
@@ -63,28 +75,45 @@ export function SelectField({
   placeholder: string;
   disabled?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const listRoot = useRef<HTMLDivElement | null>(null);
   const searchable = options.length > SEARCH_FROM;
   const selected = options.find((option) => option.value === value);
-  const rows = [{ value: "", label: placeholder }, ...options];
+  const rows: SelectOption[] = [
+    { value: NONE, label: placeholder },
+    ...options,
+  ];
 
   return (
-    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
-      <PopoverPrimitive.Trigger asChild>
-        <button
+    <div className="relative w-full min-w-0">
+      <Select
+        value={value || NONE}
+        onValueChange={(next, details) => {
+          // Only a row chosen in the open list is a change. Typing on the
+          // closed field, a form reset or the browser's autofill is not: a
+          // cascade clears the levels below on every change, and a stored
+          // retired code once cleared is never offered again.
+          if (details.reason !== "item-press") details.cancel();
+          else onChange(next === NONE || next === null ? "" : next);
+        }}
+        items={rows}
+        filter={matches}
+        loop={false}
+        modal={false}
+        disabled={disabled}
+        autoComplete="off"
+      >
+        <SelectTrigger
           id={id}
-          type="button"
-          role="combobox"
-          aria-expanded={open}
-          aria-haspopup="listbox"
-          aria-controls={`${id}-list`}
-          disabled={disabled}
           onKeyDown={(event) => {
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            // Typing on the closed field would look a row up by itself, and the
+            // next Space would go on with that search instead of opening.
+            if (
+              event.key.length === 1 &&
+              event.key !== " " &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            )
               event.preventDefault();
-              setOpen(true);
-            }
           }}
           className={cn(
             "border-input flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-lg border bg-card px-2.5 text-left text-[13px] transition-[background-color,border-color,box-shadow] duration-[120ms] outline-none hover:bg-hover-wash",
@@ -107,83 +136,65 @@ export function SelectField({
             aria-hidden="true"
             className="size-3.5 shrink-0 text-muted-foreground"
           />
-        </button>
-      </PopoverPrimitive.Trigger>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
+        </SelectTrigger>
+        <SelectContent
           align="start"
           sideOffset={4}
           collisionPadding={12}
-          onOpenAutoFocus={(event) => {
-            // The list takes the keys straight away: the search box when there
-            // is one, otherwise the list itself.
-            event.preventDefault();
-            (
-              listRoot.current?.querySelector("input") ?? listRoot.current
-            )?.focus();
-          }}
-          className="ledger-settle z-50 w-[max(var(--radix-popover-trigger-width),220px)] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-[12px] bg-popover text-popover-foreground shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_12px_32px_-12px_rgba(0,0,0,0.28)] outline-none"
+          // The list takes the keys straight away, after a tap too: the search
+          // box when there is one, otherwise the row it opens on.
+          initialFocus={searchable ? "input" : undefined}
+          className="ledger-settle w-[max(var(--anchor-width),220px)] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-[12px] border-0 bg-popover p-0 text-popover-foreground shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_12px_32px_-12px_rgba(0,0,0,0.28)] outline-none"
         >
-          <CommandPrimitive
-            ref={listRoot}
-            tabIndex={-1}
-            defaultValue={value || NONE}
-            className="outline-none"
-          >
-            {searchable ? (
-              <div className="flex h-9 items-center gap-2 border-b border-border px-3">
-                <Search
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                />
-                <CommandPrimitive.Input
-                  aria-label="Search"
-                  placeholder="Search"
-                  className="h-full w-full bg-transparent text-[13px] outline-none placeholder:text-ink-tertiary"
-                />
-              </div>
-            ) : null}
-            <CommandPrimitive.List
-              id={`${id}-list`}
-              className="max-h-[264px] scroll-py-1 overflow-y-auto overscroll-contain p-1"
-            >
-              <CommandPrimitive.Empty className="px-2 py-3 text-[12.5px] text-muted-foreground">
-                No matches.
-              </CommandPrimitive.Empty>
-              {rows.map((row) => (
-                <CommandPrimitive.Item
-                  key={row.value || NONE}
-                  value={row.value || NONE}
-                  keywords={[row.label]}
-                  onSelect={() => {
-                    // The list opens on the current value, so a click or an
-                    // Enter can choose it again. A cascade clears the levels
-                    // below on every change, and a stored retired code once
-                    // cleared is never offered again, so that only closes.
-                    if (row.value !== value) onChange(row.value);
-                    setOpen(false);
-                  }}
+          {searchable ? (
+            <div className="flex h-9 items-center gap-2 border-b border-border px-3">
+              <Search
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+              <SelectInput
+                aria-label="Search"
+                placeholder="Search"
+                className="h-full w-full bg-transparent text-[13px] outline-none placeholder:text-ink-tertiary"
+              />
+            </div>
+          ) : null}
+          {searchable ? (
+            // A live region: always there, and taking no room until it speaks.
+            <SelectEmpty className="text-[12.5px] text-muted-foreground data-empty:px-3 data-empty:pt-4 data-empty:pb-2">
+              No matches.
+            </SelectEmpty>
+          ) : null}
+          <SelectList className="max-h-[264px] scroll-py-1 overflow-y-auto overscroll-contain p-1">
+            {({ items }) =>
+              (items as SelectOption[]).map((row) => (
+                <SelectItem
+                  key={row.value}
+                  value={row.value}
+                  label={row.label}
                   className={cn(
-                    "flex h-8 cursor-default items-center justify-between gap-2 rounded-md px-2 text-[13px] outline-none select-none data-[selected=true]:bg-hover-wash",
-                    !row.value && "text-muted-foreground",
+                    "flex h-8 cursor-default items-center justify-between gap-2 rounded-md px-2 text-[13px] outline-none select-none data-highlighted:bg-hover-wash",
+                    row.value === NONE && "text-muted-foreground",
                   )}
                 >
                   <span className="flex min-w-0 items-baseline gap-1">
                     <span className="min-w-0 truncate">{row.label}</span>
                     {row.mark ? <OptionMark mark={row.mark} /> : null}
                   </span>
-                  {row.value && row.value === value ? (
-                    <Check
-                      aria-hidden="true"
-                      className="size-3.5 shrink-0 text-primary"
-                    />
-                  ) : null}
-                </CommandPrimitive.Item>
-              ))}
-            </CommandPrimitive.List>
-          </CommandPrimitive>
-        </PopoverPrimitive.Content>
-      </PopoverPrimitive.Portal>
-    </PopoverPrimitive.Root>
+                  {row.value === NONE ? null : (
+                    <SelectItemIndicator>
+                      <Check
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-primary"
+                      />
+                    </SelectItemIndicator>
+                  )}
+                </SelectItem>
+              ))
+            }
+          </SelectList>
+        </SelectContent>
+      </Select>
+    </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Slot } from "@radix-ui/react-slot";
+import { Button as ButtonPrimitive } from "@ui-sdk/react/button";
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "@/lib/utils";
@@ -36,25 +36,43 @@ const buttonVariants = cva(
   },
 );
 
-const Button = React.forwardRef<
-  React.ElementRef<"button">,
-  React.ComponentProps<"button"> &
-    VariantProps<typeof buttonVariants> & {
-      asChild?: boolean;
-    }
->(({ className, variant, size, asChild = false, ...props }, ref) => {
-  const Comp = asChild ? Slot : "button";
-
+/*
+ * `render` draws the button as another element, such as a link:
+ * `<Button render={<IntentLink href="…" />}>`. The type is "button" unless the
+ * caller says otherwise, so the button that submits a form has to say so.
+ */
+function Button({
+  className,
+  variant,
+  size,
+  onClick,
+  ...props
+}: Omit<React.ComponentProps<typeof ButtonPrimitive>, "className" | "onClick"> &
+  VariantProps<typeof buttonVariants> & {
+    className?: string;
+    onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  }) {
   return (
-    <Comp
-      ref={ref}
+    <ButtonPrimitive
       data-slot="button"
       className={cn(buttonVariants({ variant, size, className }))}
+      // UI SDK takes over an error thrown here, and a Promise returned from
+      // here makes the button busy by itself. Every screen draws its own busy
+      // state, so neither is handed on.
+      onClick={
+        onClick
+          ? (event) => {
+              try {
+                onClick(event as React.MouseEvent<HTMLButtonElement>);
+              } catch (error) {
+                reportError(error);
+              }
+            }
+          : undefined
+      }
       {...props}
     />
   );
-});
-
-Button.displayName = "Button";
+}
 
 export { Button, buttonVariants };

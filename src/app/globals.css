@@ -1,3 +1,6 @@
+/* shadcn's UI SDK: its layer comes before every other, so any style here wins
+   over it, and what its components need before scripts run. Keep it first. */
+@import "@ui-sdk/core/layer.css";
 @import "tailwindcss";
 @import "tw-animate-css";
 
@@ -259,11 +262,6 @@ html[data-theme-fade="none"] :is([data-theme-thumb], [data-theme-show]) {
      and goes between them and the whole page jumps sideways. */
   html:has(.ledger) {
     scrollbar-gutter: stable;
-  }
-  /* A dialog's scroll lock compensates for the scrollbar it removes, but the
-     gutter above has already kept that room. */
-  html:has(.ledger) body[data-scroll-locked] {
-    margin-right: 0 !important;
   }
   body {
     @apply bg-background text-foreground;

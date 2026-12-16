@@ -1,0 +1,1200 @@
+// Run after `npm run build`, with PG_TEST_DATABASE_URL naming a
+// geofeed_test_* database, PLAYWRIGHT_MODULE pointing at Playwright, and
+// SHARED_BROWSER one of chromium (default, with CHROMIUM_EXECUTABLE), firefox or
+// webkit:
+//   SHARED_BROWSER=webkit npx tsx tests/browser/shared-components.ts
+// With WALK_SOFT=1 a failed check prints NOT OK and the walk goes on, then
+// exits non-zero at the end. Every wait is bounded.
+// The controls every page shares (components/ui, on UI SDK since ticket 7), on
+// the production server over loopback HTTPS, against a random schema of its own
+// with the bundled seed and HK-NKT retired. Sign-in: an authenticator set up on
+// /identity/mfa with its shared buttons, then the password and a code through
+// the sign-in sentence. Select: nothing typed on a closed field changes it; the
+// search finds by code or name and Enter takes the highlighted row; no match
+// leaves the list open and submits nothing; the arrows, Escape and Tab; the
+// chosen row taken again is no change; a stored retired code opens highlighted,
+// its name cut and never the word; a press beside the list closes it and still
+// works; the page scrolls under it and the list follows. Forms: submitted by
+// their button and by Enter, once. Dialogs, all eight: the focus goes in, stays
+// in and comes back; Escape, a press outside, the close button and Cancel close
+// one at rest, and nothing closes or resubmits one while its request runs; a
+// failure leaves it open with its fields; success closes it. The last city and
+// the last zipcode deleted: the focus on the form's field, the page not moved.
+// The dictionary's checkbox: by pointer, Space and label, and Apply waits for
+// it. Scripts held back: the controls already drawn as they will stay. 390px: a
+// list and a dialog inside the screen, no sideways scroll. No page or console
+// error, and no request a page did not mean to send.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { RequestListener } from "node:http";
+import { createServer, type Server } from "node:https";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hash } from "@node-rs/argon2";
+import { generate } from "otplib";
+import type { Pool, PoolConfig } from "pg";
+import { quoteSchema } from "../../src/infra/db/migrate";
+import locations from "../../seed/locations.json";
+import { testSchema } from "../postgres/catalog-fixture";
+
+const database = process.env.PG_TEST_DATABASE_URL ?? "";
+assert.match(new URL(database).pathname, /^\/geofeed_test_[a-z0-9_]+$/);
+const engine = process.env.SHARED_BROWSER ?? "chromium";
+assert.match(engine, /^(chromium|firefox|webkit)$/);
+const port = 34593;
+const origin = `https://localhost:${port}`;
+const password = "Shared components test password";
+
+const soft = process.env.WALK_SOFT === "1";
+const failed: string[] = [];
+const check = (label: string, ok: boolean, detail: unknown = "") => {
+  console.log(
+    `${ok ? "ok" : "NOT OK"} - ${label} ${typeof detail === "string" ? detail : JSON.stringify(detail)}`,
+  );
+  if (ok) return;
+  failed.push(label);
+  if (!soft) assert.ok(ok, label);
+};
+// One step of the walk. A wait that runs out, or an element that never comes,
+// ends the step as one NOT OK; under WALK_SOFT the walk goes on to the next.
+const step = async (label: string, body: () => Promise<void>) => {
+  try {
+    await body();
+  } catch (error) {
+    if (!soft) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    check(`${label}: the step ran to the end`, false, message.split("\n")[0]);
+  }
+};
+const settle = (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+// Polls `probe` until it holds or `ms` run out; never throws.
+const until = async (probe: () => Promise<boolean>, ms = 4000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await probe().catch(() => false)) return true;
+    if (Date.now() >= end) return false;
+    await settle(50);
+  }
+};
+
+// The minimal surface of Playwright (1.64) this walk uses; the module is
+// loaded at run time from PLAYWRIGHT_MODULE, so its types are not imported.
+type Box = { x: number; y: number; width: number; height: number };
+type Locator = {
+  first(): Locator;
+  nth(index: number): Locator;
+  locator(selector: string): Locator;
+  getByRole(role: string, options?: object): Locator;
+  getByText(text: string | RegExp, options?: object): Locator;
+  filter(options: object): Locator;
+  click(options?: object): Promise<void>;
+  check(): Promise<void>;
+  fill(value: string): Promise<void>;
+  focus(): Promise<void>;
+  count(): Promise<number>;
+  innerText(): Promise<string>;
+  inputValue(): Promise<string>;
+  isVisible(): Promise<boolean>;
+  isDisabled(): Promise<boolean>;
+  isChecked(): Promise<boolean>;
+  allInnerTexts(): Promise<string[]>;
+  boundingBox(): Promise<Box | null>;
+  waitFor(options?: { state?: string; timeout?: number }): Promise<void>;
+  getAttribute(name: string): Promise<string | null>;
+  evaluate<T>(fn: (element: HTMLElement) => T): Promise<T>;
+};
+type Route = {
+  request(): { url(): string; method(): string };
+  continue(): Promise<void>;
+  fulfill(answer: {
+    status: number;
+    contentType: string;
+    body: string;
+  }): Promise<void>;
+};
+type Context = {
+  addCookies(cookies: object[]): Promise<void>;
+  clearCookies(): Promise<void>;
+  newPage(): Promise<Page>;
+  setDefaultTimeout(timeout: number): void;
+  close(): Promise<void>;
+};
+type Page = {
+  goto(url: string, options?: object): Promise<unknown>;
+  url(): string;
+  context(): Context;
+  getByRole(role: string, options?: object): Locator;
+  getByLabel(label: string, options?: object): Locator;
+  getByText(text: string | RegExp, options?: object): Locator;
+  locator(selector: string): Locator;
+  keyboard: {
+    press(key: string): Promise<void>;
+    type(t: string): Promise<void>;
+  };
+  mouse: {
+    move(x: number, y: number): Promise<void>;
+    click(x: number, y: number): Promise<void>;
+    wheel(x: number, y: number): Promise<void>;
+  };
+  // A string is evaluated as it stands: page code that needs named helpers
+  // goes in as a string, because a function compiled here reaches the page
+  // wrapped in the build's __name, which the page does not have.
+  evaluate<T>(fn: string | (() => T)): Promise<T>;
+  route(
+    url: string | RegExp,
+    handler: (route: Route) => unknown,
+  ): Promise<void>;
+  unroute(url: string | RegExp): Promise<void>;
+  waitForURL(url: string, options?: { timeout?: number }): Promise<void>;
+  request: {
+    post(url: string, options: object): Promise<{ status(): number }>;
+  };
+  on(event: string, handler: (value: never) => void): void;
+};
+type Browser = {
+  newContext(options: object): Promise<Context>;
+  version(): string;
+  close(): Promise<void>;
+};
+
+// What has the focus: the id a page gave it, or its role and name.
+const focused = (page: Page) =>
+  page.evaluate<string>(`(() => {
+    const at = document.activeElement;
+    if (!at || at === document.body) return "nothing";
+    if (at.id && !at.id.startsWith("ui-sdk")) return "#" + at.id;
+    const name = at.getAttribute("aria-label") || at.innerText || "";
+    return (at.getAttribute("role") || at.tagName.toLowerCase()) + " " + name.trim();
+  })()`);
+const focusInDialog = (page: Page) =>
+  page.evaluate<boolean>(
+    `!!document.activeElement?.closest('[role="dialog"]')`,
+  );
+const noSideScroll = (page: Page) =>
+  page.evaluate<boolean>(
+    "document.documentElement.scrollWidth <= document.documentElement.clientWidth",
+  );
+
+async function main() {
+  const load = createRequire(import.meta.url);
+  const dir = mkdtempSync(join(tmpdir(), "shared-components-"));
+  // Every pool of this process, the server's included, reads this walk's
+  // schema: the server has no setting for one, on purpose.
+  const pg = load("pg") as { Pool: new (config: PoolConfig) => Pool };
+  const OriginalPool = pg.Pool;
+  const setup = new OriginalPool({ connectionString: database });
+  const admin = await setup.connect();
+  const schema = await testSchema(admin, "browser_shared");
+  pg.Pool = class extends (OriginalPool as new (config: PoolConfig) => Pool) {
+    constructor(config: PoolConfig) {
+      super({
+        ...config,
+        options: `-c search_path=${schema} -c timezone=UTC`,
+      });
+    }
+  } as typeof pg.Pool;
+
+  let browser: Browser | undefined;
+  let server: Server | undefined;
+  let next:
+    | {
+        prepare(): Promise<void>;
+        getRequestHandler(): RequestListener;
+        close(): Promise<void>;
+      }
+    | undefined;
+  const errors: string[] = [];
+  try {
+    const row = async <T>(sql: string, values: unknown[] = []) =>
+      (await admin.query(sql, values)).rows[0] as T;
+
+    const alpha2 = new Map(locations.countries.map((c) => [c.id, c.alpha2]));
+    await admin.query(
+      "INSERT INTO countries (code, name) SELECT * FROM unnest($1::text[], $2::text[])",
+      [
+        locations.countries.map((c) => c.alpha2),
+        locations.countries.map((c) => c.name),
+      ],
+    );
+    await admin.query(
+      "INSERT INTO subdivisions (country_code, code, name) SELECT * FROM unnest($1::text[], $2::text[], $3::text[])",
+      [
+        locations.subdivisions.map((s) => alpha2.get(s.countryId)),
+        locations.subdivisions.map((s) => s.code),
+        locations.subdivisions.map((s) => s.name),
+      ],
+    );
+    await admin.query(
+      "UPDATE subdivisions SET retired_at = clock_timestamp() WHERE country_code = 'HK' AND code = 'NKT'",
+    );
+    const passwordHash = await hash(password, {
+      memoryCost: 19456,
+      timeCost: 2,
+      parallelism: 1,
+      outputLen: 32,
+    });
+    // A verified account, and the cookie of a `full` session of it.
+    const account = async (role = "user") => {
+      const email = `${randomUUID()}@example.test`;
+      const { id } = await row<{ id: string }>(
+        `INSERT INTO users (email,password_hash,credential_scheme,status,role,email_verified_at,verification_source)
+         VALUES ($1,$2,'argon2id','active',$3,clock_timestamp(),'email') RETURNING id`,
+        [email, passwordHash, role],
+      );
+      const token = randomBytes(32).toString("base64url");
+      await admin.query(
+        `INSERT INTO sessions (user_id,token_digest,purpose,auth_version,expires_at,password_verified_at,mfa_verified_at)
+         VALUES ($1,$2,'full',1,clock_timestamp() + interval '1 day',clock_timestamp(),clock_timestamp())`,
+        [id, createHash("sha256").update(token).digest("hex")],
+      );
+      return { id, email, token };
+    };
+    const city = async (user: string, name: string, country = "US") =>
+      (
+        await row<{ id: string }>(
+          "INSERT INTO cities (user_id,country_code,name) VALUES ($1,$2,$3) RETURNING id",
+          [user, country, name],
+        )
+      ).id;
+    const zipcode = (user: string, code: string) =>
+      admin.query(
+        "INSERT INTO zipcodes (user_id,country_code,code) VALUES ($1,'US',$2)",
+        [user, code],
+      );
+
+    execFileSync(
+      "openssl",
+      // prettier-ignore
+      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"),
+        "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=localhost"],
+      { stdio: "ignore" },
+    );
+    const key = randomBytes(32).toString("base64");
+    Object.assign(process.env, {
+      NODE_ENV: "production",
+      PG_DATABASE_URL: database,
+      IDENTITY_ORIGIN: origin,
+      IDENTITY_PASSKEY_RP_ID: "localhost",
+      IDENTITY_MFA_KEY_ID: "browser",
+      IDENTITY_MFA_KEYS: JSON.stringify({ browser: key }),
+      IDENTITY_MAIL_KEY_ID: "browser",
+      IDENTITY_MAIL_KEYS: JSON.stringify({ browser: key }),
+      IDENTITY_SMTP_HOST: "127.0.0.1",
+      IDENTITY_SMTP_MODE: "tls",
+      IDENTITY_SMTP_PORT: "465",
+      IDENTITY_SMTP_USER: "fixture",
+      IDENTITY_SMTP_PASSWORD: "fixture-only",
+      IDENTITY_SMTP_FROM: "fixture@example.test",
+      DATA_DIR: join(dir, "data"),
+      SESSION_SECRET: randomBytes(48).toString("base64"),
+    });
+    next = load("next")({
+      dev: false,
+      dir: process.cwd(),
+      hostname: "localhost",
+      port,
+    }) as NonNullable<typeof next>;
+    await next.prepare();
+    server = createServer(
+      {
+        key: readFileSync(join(dir, "key.pem")),
+        cert: readFileSync(join(dir, "cert.pem")),
+      },
+      next.getRequestHandler(),
+    );
+    const listening = server;
+    await new Promise<void>((resolve) =>
+      listening.listen(port, "127.0.0.1", resolve),
+    );
+    browser = (await load(process.env.PLAYWRIGHT_MODULE ?? "playwright")[
+      engine
+    ].launch(
+      engine === "chromium"
+        ? {
+            executablePath: process.env.CHROMIUM_EXECUTABLE,
+            args: ["--no-sandbox"],
+          }
+        : {},
+    )) as Browser;
+    const launched = browser;
+    console.log(`# ${engine} ${browser.version()}`);
+
+    // Every write a page sends, and whatever it complains about. `expected`
+    // are the answers a step makes up on purpose, which the console also names.
+    const writes: string[] = [];
+    let expected = false;
+    const open = async (
+      token: string | null,
+      { width = 1280, height = 900 } = {},
+    ) => {
+      const context = await launched.newContext({
+        ignoreHTTPSErrors: true,
+        viewport: { width, height },
+      });
+      context.setDefaultTimeout(10_000);
+      if (token)
+        await context.addCookies([
+          {
+            name: "geofeed_pg_session",
+            value: token,
+            url: origin,
+            httpOnly: true,
+            secure: true,
+            sameSite: "Lax",
+          },
+        ]);
+      const page = await context.newPage();
+      page.on("pageerror", (error: Error) =>
+        errors.push(`page: ${error.message.slice(0, 300)}`),
+      );
+      page.on(
+        "console",
+        (message: {
+          type(): string;
+          text(): string;
+          location(): { url: string };
+        }) => {
+          if (message.type() !== "error") return;
+          const answer = /status of [45]\d\d/.test(message.text());
+          // An unpublished feed answers 404, which is what My ASNs asks it.
+          const feed = /\/geofeed\/f_[^/]+\/geofeed\.csv(\?|$)/;
+          if (answer && (expected || feed.test(message.location().url))) return;
+          errors.push(
+            `console: ${message.text().slice(0, 300)} (${message.location().url}, on ${page.url()})`,
+          );
+        },
+      );
+      page.on("request", (request: { method(): string; url(): string }) => {
+        if (request.method() !== "GET")
+          writes.push(new URL(request.url()).pathname);
+      });
+      return page;
+    };
+    const button = (page: Page, name: string | RegExp) =>
+      page.getByRole("button", { name, exact: true });
+    // UI SDK keeps a closed list in the page, hidden, once it has been opened:
+    // roles skip it, and `:popover-open` is the one on screen.
+    const lists = (page: Page) => page.getByRole("listbox");
+    const highlighted = (page: Page) =>
+      page.locator(':popover-open [role="option"][data-highlighted]');
+    // Pages hydrate after they show: a select answers from then on.
+    const ready = async (page: Page, trigger: string) => {
+      await page.locator(trigger).waitFor();
+      assert.ok(
+        await until(async () => {
+          if (await page.locator(trigger).isDisabled()) return false;
+          return page.evaluate<boolean>(
+            `Object.keys(document.querySelector(${JSON.stringify(trigger)})).some((k) => k.startsWith("__reactProps"))`,
+          );
+        }, 10_000),
+        `${trigger} never became usable`,
+      );
+    };
+    const openList = async (page: Page, trigger: string) => {
+      await page.locator(trigger).click();
+      await lists(page).waitFor();
+    };
+    const closed = (page: Page) =>
+      until(async () => (await lists(page).count()) === 0);
+
+    /* ---- Sign-in: password plus authenticator ---- */
+    await step("sign-in", async () => {
+      const person = await account();
+      const page = await open(null);
+      const answer = await page.request.post(`${origin}/api/identity/login`, {
+        headers: { Origin: origin },
+        data: { email: person.email, password },
+      });
+      assert.equal(answer.status(), 200);
+      await page.goto(`${origin}/identity/mfa`);
+      await button(page, "Set up an authenticator app").click();
+      const secret = new URL(
+        await page
+          .getByLabel("Authenticator setup", { exact: true })
+          .inputValue(),
+      ).searchParams.get("secret");
+      assert.ok(secret);
+      // Codes count 30-second steps and each works once: the two used here are
+      // the last step's and this one's, with room to spare before the next.
+      const left = 30_000 - (Date.now() % 30_000);
+      if (left < 15_000) await settle(left + 200);
+      const code = (offset: number) =>
+        generate({
+          secret,
+          epoch: Math.floor(Date.now() / 30000) * 30 + offset * 30,
+          algorithm: "sha1",
+          digits: 6,
+          period: 30,
+        });
+      const verify = button(page, "Verify");
+      const waits = await verify.isDisabled();
+      await page
+        .getByLabel("I saved my recovery codes", { exact: true })
+        .check();
+      const first = await code(-1);
+      writes.length = 0;
+      // Five digits typed, the sixth by hand: the field submits itself at six,
+      // so the button is what submits a code that is refused first.
+      await page
+        .getByLabel("Six-digit authenticator code", { exact: true })
+        .fill("000");
+      await verify.click();
+      const refused = writes.length;
+      await page
+        .getByLabel("Six-digit authenticator code", { exact: true })
+        .fill(first);
+      await page.waitForURL(`${origin}/app`);
+      check(
+        "an authenticator is set up with the shared field and buttons",
+        waits && refused === 0,
+        { waits, refused },
+      );
+
+      await page.context().clearCookies();
+      await page.goto(`${origin}/identity/login`);
+      await ready(page, "#login-email");
+      await page.locator("#login-email").fill(person.email);
+      await page.locator("#login-password").fill(password);
+      await page.keyboard.press("Enter");
+      await page.locator("#login-mfa-code").waitFor();
+      await page.locator("#login-mfa-code").fill(await code(0));
+      await page.waitForURL(`${origin}/app`);
+      check("the password and a code sign in", true);
+      await page.context().close();
+    });
+
+    /* ---- Select, and the forms around it ---- */
+    const owner = await account();
+    for (let i = 1; i <= 30; i++) {
+      const n = String(i).padStart(2, "0");
+      await city(owner.id, `Town ${n}`);
+    }
+    await step("select", async () => {
+      const page = await open(owner.token);
+      await page.goto(`${origin}/manage/locations`);
+      const country = "#city-country";
+      await ready(page, country);
+      const field = page.locator(country);
+      const placeholder = await field.innerText();
+      writes.length = 0;
+
+      await field.focus();
+      for (const letter of ["k", "H", "5"]) await page.keyboard.press(letter);
+      await settle(200);
+      check(
+        "typing on a closed select changes nothing and opens nothing",
+        (await field.innerText()) === placeholder &&
+          (await lists(page).count()) === 0,
+        await field.innerText(),
+      );
+      await page.keyboard.press("Space");
+      await lists(page).waitFor();
+      check(
+        "Space opens it, the focus in the search box",
+        (await field.getAttribute("aria-expanded")) === "true" &&
+          (await until(async () => (await focused(page)).endsWith("Search"))),
+        await focused(page),
+      );
+      check(
+        "the trigger is a combobox and the list a listbox, both named by the label",
+        (await page
+          .getByRole("combobox", { name: "Country or region", exact: true })
+          .count()) >= 1 &&
+          (await page
+            .getByRole("listbox", { name: "Country or region", exact: true })
+            .count()) === 1,
+      );
+      await page.keyboard.type("HK");
+      await until(
+        async () =>
+          (await highlighted(page).allInnerTexts()).join() === "Hong Kong",
+      );
+      const found = await highlighted(page).allInnerTexts();
+      await page.keyboard.press("Enter");
+      await closed(page);
+      check(
+        "HK highlights Hong Kong, Enter chooses it, and the focus is back on the field",
+        found.join() === "Hong Kong" &&
+          (await field.innerText()) === "Hong Kong" &&
+          (await focused(page)) === country,
+        { found, focus: await focused(page) },
+      );
+
+      await ready(page, "#city-subdivision");
+      await openList(page, "#city-subdivision");
+      const offered = await page.getByRole("option").allInnerTexts();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await closed(page);
+      const subdivision = await page.locator("#city-subdivision").innerText();
+      check(
+        "a retired code is not offered, and the arrows with Enter choose a subdivision",
+        !offered.some((name) => name.includes("retired")) &&
+          subdivision === offered[1],
+        { subdivision, offered: offered.length },
+      );
+      await openList(page, country);
+      const opened = await highlighted(page).allInnerTexts();
+      const chosen = await page
+        .locator(':popover-open [role="option"][aria-selected="true"]')
+        .allInnerTexts();
+      await page.keyboard.press("Enter");
+      await closed(page);
+      check(
+        "the list opens on the chosen row; taking it again closes and clears nothing below",
+        opened.join() === "Hong Kong" &&
+          chosen.join() === "Hong Kong" &&
+          (await page.locator("#city-subdivision").innerText()) === subdivision,
+        { opened, chosen },
+      );
+
+      await openList(page, country);
+      await page.keyboard.type("zzz");
+      const empty = await until(
+        async () => await page.getByText("No matches.").isVisible(),
+      );
+      await page.keyboard.press("Enter");
+      await settle(200);
+      const stayed = await lists(page).count();
+      await page.keyboard.press("Escape");
+      await closed(page);
+      check(
+        "no match: it says so, Enter keeps the list open, and Escape closes it on the same value",
+        empty &&
+          stayed === 1 &&
+          (await field.innerText()) === "Hong Kong" &&
+          (await focused(page)) === country,
+        { empty, stayed },
+      );
+      await openList(page, country);
+      const fresh = await page
+        .getByRole("combobox", { name: "Search", exact: true })
+        .inputValue();
+      await page.keyboard.press("Tab");
+      await closed(page);
+      check(
+        "reopened, the search is empty; Tab closes the list and goes on to the next field",
+        fresh === "" && (await focused(page)) === "#city-subdivision",
+        { fresh, focus: await focused(page) },
+      );
+      check("no list ever sent a request", writes.length === 0, writes);
+
+      // Not modal: the wheel moves the page, and the list keeps its place.
+      await openList(page, country);
+      const gap = async () => {
+        const at = await field.boundingBox();
+        const list = await page
+          .locator(".ledger-settle:popover-open")
+          .boundingBox();
+        assert.ok(at && list);
+        return Math.round((list.y - at.y - at.height) * 10) / 10;
+      };
+      const before = await gap();
+      await page.mouse.move(900, 600);
+      await page.mouse.wheel(0, 120);
+      const moved = await until(
+        async () => (await page.evaluate<number>("scrollY")) > 60,
+      );
+      const follows = await until(async () => (await gap()) === before);
+      check(
+        "the page scrolls while the list is open, and the list stays by its field",
+        moved && follows && (await lists(page).count()) === 1,
+        { moved, before, after: await gap() },
+      );
+      await page.evaluate("scrollTo(0, 0)");
+      await button(page, "Add zipcode").click();
+      const answered = await until(
+        async () =>
+          await page
+            .getByText("Choose a country or region and enter a zipcode.")
+            .isVisible(),
+      );
+      check(
+        "a press on a button beside the list closes the list and still works",
+        answered && (await closed(page)),
+      );
+
+      // The form around them, by the button and by Enter.
+      const posts = () =>
+        writes.filter((path) => path === "/api/manage/cities").length;
+      writes.length = 0;
+      await page.locator("#city-name").fill("Added by button");
+      await button(page, "Add city").click();
+      const one = await until(
+        async () =>
+          await page.getByText("Added by button added.").first().isVisible(),
+      );
+      const byButton = posts();
+      await until(async () => !(await page.locator("#city-name").isDisabled()));
+      await page.locator("#city-name").fill("Added by Enter");
+      await page.keyboard.press("Enter");
+      const two = await until(
+        async () =>
+          await page.getByText("Added by Enter added.").first().isVisible(),
+      );
+      check(
+        "a form is submitted once by its button and once by Enter",
+        one && two && byButton === 1 && posts() === 2,
+        { byButton, all: posts() },
+      );
+      await page.context().close();
+    });
+
+    await step("a stored retired code", async () => {
+      const record = await row<{ id: string }>(
+        "INSERT INTO user_asns (user_id,as_number) VALUES ($1,64510) RETURNING id",
+        [owner.id],
+      );
+      await admin.query(
+        `INSERT INTO prefixes (user_id,user_asn_id,canonical_cidr,route_active,country_code,subdivision_code)
+         VALUES ($1,$2,'198.18.1.0/24',true,'HK','NKT')`,
+        [owner.id, record.id],
+      );
+      const page = await open(owner.token, { width: 390, height: 844 });
+      await page.goto(`${origin}/manage/asns/${record.id}`);
+      await button(page, /^Edit/).first().click();
+      const field = page.locator('[id$="-subdivision"]');
+      await field.waitFor();
+      await until(async () => !(await field.isDisabled()));
+      // A field this narrow cannot hold the name: the name gives way.
+      await field.evaluate((element) => {
+        element.parentElement!.style.width = "150px";
+      });
+      const shape = await field.evaluate((element) => {
+        const [name, mark] = element.querySelector("span")!
+          .children as unknown as HTMLElement[];
+        return {
+          cut: name.scrollWidth > name.clientWidth,
+          mark: mark.scrollWidth <= mark.clientWidth && mark.innerText,
+          text: element.innerText.replace(/\s+/g, " "),
+        };
+      });
+      await field.click();
+      await lists(page).waitFor();
+      const at = (await highlighted(page).allInnerTexts())
+        .join()
+        .replace(/\s+/g, " ");
+      const box = await page
+        .locator(".ledger-settle:popover-open")
+        .boundingBox();
+      check(
+        "a stored retired code opens highlighted, marked; only its name is cut",
+        /retired$/.test(at) &&
+          /retired$/.test(shape.text) &&
+          shape.cut &&
+          /retired/.test(String(shape.mark)),
+        { at, shape },
+      );
+      check(
+        "at 390px the list is inside the screen, with no sideways scroll",
+        !!box &&
+          box.x >= 0 &&
+          box.x + box.width <= 390 &&
+          box.y >= 0 &&
+          box.y + box.height <= 844 &&
+          (await noSideScroll(page)),
+        box,
+      );
+      await page.keyboard.press("Enter");
+      await closed(page);
+      check(
+        "taking it again keeps it",
+        (await field.innerText()).includes("retired"),
+      );
+      await page.context().close();
+    });
+
+    /* ---- Dialogs ---- */
+    // One dialog from end to end: at rest, with its request held, after a
+    // failure, after success.
+    const dialog = async (
+      page: Page,
+      {
+        label,
+        opener,
+        title,
+        submit,
+        path,
+        fields = {},
+        done,
+        returns = true,
+      }: {
+        label: string;
+        opener: () => Locator;
+        title: string | RegExp;
+        submit: string;
+        path: RegExp;
+        fields?: Record<string, string>;
+        done: () => Promise<boolean>;
+        /** The button that opened it is still there after success. */
+        returns?: boolean;
+      },
+    ) => {
+      const box = page.getByRole("dialog", { name: title });
+      // Without its name: a closing dialog may lose that before it has faded.
+      const gone = () =>
+        until(async () => (await page.getByRole("dialog").count()) === 0);
+      const show = async () => {
+        await opener().click();
+        await box.waitFor();
+        await settle(250);
+      };
+      const back = () =>
+        until(async () =>
+          opener().evaluate((element) => element === document.activeElement),
+        );
+
+      await show();
+      const entered = await focusInDialog(page);
+      let kept = true;
+      for (let i = 0; i < 6; i++) {
+        await page.keyboard.press(i < 4 ? "Tab" : "Shift+Tab");
+        kept &&= await focusInDialog(page);
+      }
+      const ways: Record<string, boolean> = {};
+      const leave = async (way: string, act: () => Promise<void>) => {
+        if ((await box.count()) === 0) await show();
+        await act();
+        ways[way] = (await gone()) && (await back());
+      };
+      await leave("Escape", () => page.keyboard.press("Escape"));
+      await leave("outside", () => page.mouse.click(5, 450));
+      await leave("close button", () =>
+        box.getByRole("button", { name: "Close", exact: true }).click(),
+      );
+      await leave("Cancel", () =>
+        box.getByRole("button", { name: "Cancel", exact: true }).click(),
+      );
+      check(
+        `${label}: the focus goes in and stays in; Escape, outside, close and Cancel close it and give it back`,
+        entered && kept && Object.values(ways).every(Boolean),
+        { entered, kept, ways },
+      );
+
+      await show();
+      for (const [id, value] of Object.entries(fields))
+        await page.locator(`#${id}`).fill(value);
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let requests = 0;
+      await page.route(path, async (route) => {
+        requests += 1;
+        await held;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: "{}",
+        });
+      });
+      expected = true;
+      await box.getByRole("button", { name: submit, exact: true }).click();
+      await until(async () => requests === 1);
+      // Chromium lets a page refuse Escape once and then closes a native
+      // dialog all the same, so it is pressed often.
+      for (let i = 0; i < 4; i++) await page.keyboard.press("Escape");
+      await page.mouse.click(5, 450);
+      await box
+        .getByRole("button", { name: "Close", exact: true })
+        .click({ force: true });
+      for (const key of ["Escape", "Enter", "Escape", "Enter", "Escape"])
+        await page.keyboard.press(key);
+      await settle(300);
+      const busy = await box.isVisible();
+      const once = requests;
+      release();
+      const told = await until(
+        async () =>
+          !(await box
+            .getByRole("button", { name: submit, exact: true })
+            .isDisabled()),
+      );
+      const values = await Promise.all(
+        Object.keys(fields).map((id) => page.locator(`#${id}`).inputValue()),
+      );
+      await settle(250);
+      check(
+        `${label}: nothing closes or resubmits it while its request runs, and a failure leaves it open as it was`,
+        busy &&
+          once === 1 &&
+          told &&
+          (await box.isVisible()) &&
+          values.join() === Object.values(fields).join(),
+        { busy, once, told, values },
+      );
+      await page.unroute(path);
+      expected = false;
+      writes.length = 0;
+      await box.getByRole("button", { name: submit, exact: true }).click();
+      const ended = (await gone()) && (await until(done));
+      check(
+        `${label}: success closes it`,
+        ended &&
+          writes.filter((sent) => path.test(sent)).length === 1 &&
+          (!returns || (await back())),
+        { ended, writes, focus: await focused(page) },
+      );
+    };
+    const count = async (sql: string, values: unknown[]) =>
+      Number((await row<{ n: string }>(sql, values)).n);
+
+    await step("the owner's dialogs", async () => {
+      const page = await open(owner.token);
+      await page.goto(`${origin}/manage/locations`);
+      await ready(page, "#city-country");
+      const first = button(page, /^Delete/).first();
+      const name = await first.getAttribute("aria-label");
+      const cities = "SELECT count(*) AS n FROM cities WHERE user_id = $1";
+      const had = await count(cities, [owner.id]);
+      await dialog(page, {
+        label: "a city",
+        opener: () => first,
+        title: /^Delete city /,
+        submit: "Delete city",
+        path: /\/api\/manage\/cities\/[^/]+\/delete$/,
+        done: async () => (await count(cities, [owner.id])) === had - 1,
+      });
+      check(
+        "the focus went on to the next city's button",
+        (await first.getAttribute("aria-label")) !== name,
+        { was: name, now: await first.getAttribute("aria-label") },
+      );
+      await page.goto(`${origin}/manage/asns`);
+      const remove = button(page, /^Delete/).first();
+      await remove.waitFor();
+      await settle(500);
+      await dialog(page, {
+        label: "an ASN record",
+        opener: () => remove,
+        title: "Delete AS64510",
+        submit: "Delete record",
+        path: /\/api\/manage\/asns\/[^/]+\/delete$/,
+        done: async () =>
+          (await count(
+            "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND deleted_at IS NULL",
+            [owner.id],
+          )) === 0,
+        returns: false,
+      });
+      await page.context().close();
+    });
+
+    await step("the administrator's dialogs", async () => {
+      const operator = await account("platform_admin");
+      const target = await account();
+      for (const asNumber of [64511, 64512])
+        await admin.query(
+          "INSERT INTO user_asns (user_id,as_number) VALUES ($1,$2)",
+          [target.id, asNumber],
+        );
+      const page = await open(operator.token);
+      await page.goto(`${origin}/admin/users`);
+      await page.locator("tr").filter({ hasText: target.email }).waitFor();
+      await page
+        .locator("tr")
+        .filter({ hasText: target.email })
+        .getByRole("button", { name: "Inspect" })
+        .click();
+      const record = page.locator("tr").filter({ hasText: "AS64511" });
+      await record.waitFor();
+      const status = async () =>
+        (
+          await row<{ status: string }>(
+            "SELECT status FROM users WHERE id = $1",
+            [target.id],
+          )
+        ).status;
+      const blocked = async () =>
+        count(
+          "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND moderation_block",
+          [target.id],
+        );
+      const open1 = (name: string) => () => button(page, name);
+      await dialog(page, {
+        label: "block a record",
+        opener: () => record.getByRole("button", { name: "Block" }),
+        title: "Block AS64511",
+        submit: "Block record",
+        path: /\/asns\/[^/]+\/block$/,
+        done: async () => (await blocked()) === 1,
+        returns: false,
+      });
+      await dialog(page, {
+        label: "delete a record",
+        opener: () => record.getByRole("button", { name: "Delete" }),
+        title: "Delete AS64511",
+        submit: "Delete record",
+        path: /\/asns\/[^/]+\/delete$/,
+        done: async () =>
+          (await count(
+            "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND deleted_at IS NULL",
+            [target.id],
+          )) === 1,
+        returns: false,
+      });
+      await dialog(page, {
+        label: "reset two-step",
+        opener: open1("Reset MFA"),
+        title: "Reset two-step verification",
+        submit: "Reset MFA",
+        path: /\/mfa-reset$/,
+        fields: {
+          "mfa-reset-reason": "Lost phone",
+          "mfa-reset-verification": "Called back",
+        },
+        done: async () =>
+          await page
+            .getByText(/^Two-step verification was reset and audited/)
+            .isVisible(),
+      });
+      await dialog(page, {
+        label: "disable an account",
+        opener: open1("Disable account"),
+        title: "Disable this account",
+        submit: "Disable account",
+        path: /\/disable$/,
+        done: async () => (await status()) === "disabled",
+        returns: false,
+      });
+      await dialog(page, {
+        label: "enable an account",
+        opener: open1("Enable account"),
+        title: "Enable this account",
+        submit: "Enable account",
+        path: /\/enable$/,
+        done: async () => (await status()) === "active",
+        returns: false,
+      });
+      await dialog(page, {
+        label: "delete an account",
+        opener: open1("Delete account"),
+        title: "Delete this account",
+        submit: "Delete account",
+        path: new RegExp(`/users/${target.id}/delete$`),
+        done: async () =>
+          (await page
+            .locator("tr")
+            .filter({ hasText: target.email })
+            .count()) === 0,
+        returns: false,
+      });
+      await page.context().close();
+    });
+
+    await step("the last entry", async () => {
+      for (const kind of ["city", "zipcode"] as const) {
+        const person = await account();
+        for (let i = 10; i < 45; i++)
+          if (kind === "city") await zipcode(person.id, `100${i}`);
+          else await city(person.id, `Town ${i}`);
+        if (kind === "city") await city(person.id, "Lastville");
+        else await zipcode(person.id, "99999");
+        const name = kind === "city" ? "Lastville" : "99999";
+        const page = await open(person.token, { height: 620 });
+        await page.goto(`${origin}/manage/locations`);
+        await ready(page, "#city-country");
+        await page.evaluate("scrollTo(0, 130)");
+        await page
+          .locator("tr")
+          .filter({ hasText: name })
+          .getByRole("button")
+          .click();
+        const box = page.getByRole("dialog");
+        await box.waitFor();
+        await settle(250);
+        const before = await page.evaluate<number>("scrollY");
+        await box
+          .getByRole("button", { name: `Delete ${kind}`, exact: true })
+          .click();
+        await until(async () => (await box.count()) === 0);
+        const field = kind === "city" ? "#city-name" : "#zip-code";
+        const there = await until(async () => (await focused(page)) === field);
+        await settle(300);
+        const after = await page.evaluate<number>("scrollY");
+        check(
+          `the last ${kind} deleted: the focus is on ${field} and the page has not moved`,
+          there && before === 130 && after === before,
+          { focus: await focused(page), before, after },
+        );
+        await page.context().close();
+      }
+    });
+
+    /* ---- The checkbox ---- */
+    await step("the checkbox", async () => {
+      const operator = await account("platform_admin");
+      const page = await open(operator.token);
+      await page.route(/\/api\/admin\/dictionary\/check$/, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              check: {
+                version: "9.9.9",
+                digest: "0".repeat(64),
+                upToDate: false,
+                needsConfirmation: true,
+                countries: {
+                  added: [],
+                  renamed: [],
+                  retired: [
+                    {
+                      code: "BV",
+                      name: "Bouvet Island",
+                      prefixes: 0,
+                      routed: 0,
+                      cities: 0,
+                      zipcodes: 0,
+                    },
+                  ],
+                  restored: [],
+                },
+                subdivisions: { added: [], retired: [], restored: [] },
+                affected: { records: 0, owners: 0 },
+              },
+            },
+          }),
+        }),
+      );
+      await page.goto(`${origin}/admin/dictionary`);
+      const find = button(page, "Check for updates");
+      await find.waitFor();
+      await settle(500);
+      await find.click();
+      const tick = page.getByRole("checkbox", {
+        name: "I've checked the list.",
+      });
+      const apply = button(page, "Apply iso-codes 9.9.9");
+      await tick.waitFor();
+      const state = async () =>
+        `${(await tick.isChecked()) ? "ticked" : "empty"}, Apply ${(await apply.isDisabled()) ? "waits" : "ready"}`;
+      const seen = [await state()];
+      await tick.click();
+      seen.push(await state());
+      await tick.focus();
+      await page.keyboard.press("Space");
+      seen.push(await state());
+      await page.getByText("I've checked the list.", { exact: true }).click();
+      seen.push(await state());
+      const note = await tick.evaluate(
+        (element) =>
+          document.getElementById(
+            element.getAttribute("aria-describedby") ?? "",
+          )?.innerText ?? "",
+      );
+      check(
+        "the checkbox is ticked by pointer, Space and label, Apply follows it, and its note describes it",
+        seen.join("; ") ===
+          "empty, Apply waits; ticked, Apply ready; empty, Apply waits; ticked, Apply ready" &&
+          note.startsWith("This release retires a country or region"),
+        { seen, note },
+      );
+      await page.context().close();
+    });
+
+    /* ---- Before the scripts, and on a phone ---- */
+    await step("scripts held back", async () => {
+      const page = await open(owner.token);
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route(/\/_next\/static\/.*\.js/, async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.goto(`${origin}/manage/locations`, { waitUntil: "commit" });
+      await page.locator("#city-name").waitFor();
+      await settle(600);
+      const look = `JSON.stringify(
+        [...document.querySelectorAll("main button, main input, main label")].map((e) => {
+          const b = e.getBoundingClientRect(), s = getComputedStyle(e);
+          return [e.id || e.innerText, b.x, b.y, b.width, b.height, s.color,
+            s.backgroundColor, s.borderTopColor, s.borderRadius, s.fontSize, s.opacity];
+        }))`;
+      const early = await page.evaluate<string>(look);
+      const strays = await page.evaluate<number>(
+        `document.querySelectorAll('[role="listbox"], [role="dialog"], main textarea:not([aria-hidden="true"])').length`,
+      );
+      const inert = await page.evaluate<boolean>(
+        `!Object.keys(document.querySelector("#city-country")).some((k) => k.startsWith("__react"))`,
+      );
+      release();
+      await ready(page, "#city-country");
+      await settle(400);
+      const late = await page.evaluate<string>(look);
+      check(
+        "with the scripts held back every control is drawn where and as it stays",
+        inert && strays === 0 && early.length > 1000 && early === late,
+        { inert, strays, controls: (JSON.parse(early) as unknown[]).length },
+      );
+      await page.context().close();
+    });
+
+    await step("390px", async () => {
+      const page = await open(owner.token, { width: 390, height: 844 });
+      await page.goto(`${origin}/manage/locations`);
+      await ready(page, "#city-country");
+      const rest = await noSideScroll(page);
+      await openList(page, "#city-country");
+      await settle(250);
+      const list = await page
+        .locator(".ledger-settle:popover-open")
+        .boundingBox();
+      const withList = await noSideScroll(page);
+      await page.getByRole("option", { name: "Afghanistan" }).click();
+      const picked = await until(
+        async () =>
+          (await page.locator("#city-country").innerText()) === "Afghanistan",
+      );
+      await button(page, /^Delete/)
+        .first()
+        .click();
+      const box = page.getByRole("dialog");
+      await box.waitFor();
+      await settle(300);
+      const at = await box.boundingBox();
+      const inside = (b: Box | null) =>
+        !!b &&
+        b.x >= 0 &&
+        b.x + b.width <= 390.5 &&
+        b.y >= 0 &&
+        b.y + b.height <= 844.5;
+      check(
+        "at 390px a list and a dialog are inside the screen, and nothing scrolls sideways",
+        rest &&
+          withList &&
+          picked &&
+          inside(list) &&
+          inside(at) &&
+          (await noSideScroll(page)),
+        { list, at, picked },
+      );
+      await page.context().close();
+    });
+
+    check("no page or console errors", errors.length === 0, errors);
+  } finally {
+    await browser?.close();
+    if (server) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server?.close(resolve));
+    }
+    await next?.close();
+    await admin.query(`DROP SCHEMA IF EXISTS ${quoteSchema(schema)} CASCADE`);
+    admin.release();
+    await setup.end();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  if (failed.length > 0) console.log(`# ${failed.length} NOT OK`);
+  // The server's own pool and timers would keep the process alive.
+  process.exit(failed.length > 0 ? 1 : 0);
+}
+
+void main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

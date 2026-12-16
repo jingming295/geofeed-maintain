@@ -1,12 +1,19 @@
 "use client";
 
 import * as React from "react";
+import { Input as InputPrimitive } from "@ui-sdk/react/input";
 
 import { cn } from "@/lib/utils";
 
-function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+function Input({
+  className,
+  type,
+  ...props
+}: Omit<React.ComponentProps<typeof InputPrimitive>, "className"> & {
+  className?: string;
+}) {
   return (
-    <input
+    <InputPrimitive
       type={type}
       data-slot="input"
       className={cn(

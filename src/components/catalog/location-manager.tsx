@@ -711,6 +711,7 @@ export function LocationManager({
 
       <Dialog
         open={deleteOpen}
+        dismissible={!deleteBusy}
         onOpenChange={(open) => {
           if (!deleteBusy && !open) {
             setDeleteOpen(false);
@@ -719,16 +720,13 @@ export function LocationManager({
         }}
       >
         <DialogContent
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            // Last row gone: the add form's field is the nearest thing left.
-            const next =
-              deleteFocus.current ??
-              document.getElementById(
-                deleteTarget?.kind === "zipcode" ? "zip-code" : "city-name",
-              );
-            next?.focus({ preventScroll: true });
-          }}
+          // Last row gone: the add form's field is the nearest thing left.
+          finalFocus={() =>
+            deleteFocus.current ??
+            document.getElementById(
+              deleteTarget?.kind === "zipcode" ? "zip-code" : "city-name",
+            )
+          }
         >
           <DialogHeader>
             <DialogTitle>

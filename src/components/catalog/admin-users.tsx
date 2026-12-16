@@ -1500,6 +1500,7 @@ export function AdminUsers() {
 
           <Dialog
             open={resetOpen}
+            dismissible={!resetBusy}
             onOpenChange={(open) => {
               if (!resetBusy) setResetOpen(open);
             }}
@@ -1576,6 +1577,7 @@ export function AdminUsers() {
 
           <Dialog
             open={disableOpen}
+            dismissible={!disableBusy}
             onOpenChange={(open) => {
               if (!disableBusy) setDisableOpen(open);
             }}
@@ -1629,6 +1631,7 @@ export function AdminUsers() {
 
           <Dialog
             open={enableOpen}
+            dismissible={!enableBusy}
             onOpenChange={(open) => {
               if (!enableBusy) setEnableOpen(open);
             }}
@@ -1680,6 +1683,7 @@ export function AdminUsers() {
 
           <Dialog
             open={asnDeleteTarget !== null}
+            dismissible={!asnDeleteBusy}
             onOpenChange={(open) => {
               if (!asnDeleteBusy && !open) setAsnDeleteTarget(null);
             }}
@@ -1734,6 +1738,7 @@ export function AdminUsers() {
 
           <Dialog
             open={asnBlockTarget !== null}
+            dismissible={!asnBlockBusy}
             onOpenChange={(open) => {
               if (!asnBlockBusy && !open) setAsnBlockTarget(null);
             }}
@@ -1795,6 +1800,7 @@ export function AdminUsers() {
 
           <Dialog
             open={deleteOpen}
+            dismissible={!deleteBusy}
             onOpenChange={(open) => {
               if (!deleteBusy) setDeleteOpen(open);
             }}

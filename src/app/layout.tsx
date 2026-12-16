@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { ThemeBoot } from "@/components/app/theme-boot";
-import { Toaster } from "@/components/ui/sonner";
 import { themeScript } from "@/lib/client/theme";
 import "./globals.css";
 
@@ -26,7 +25,6 @@ export default function RootLayout({
             the theme is there before any other effect on the page. */}
         <ThemeBoot />
         {children}
-        <Toaster richColors position="top-center" />
       </body>
     </html>
   );

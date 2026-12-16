@@ -484,7 +484,7 @@ export function MfaScreen() {
               you can retry.
             </p>
           )}
-          <Button disabled={busy || (!!pending.uri && !saved)}>
+          <Button type="submit" disabled={busy || (!!pending.uri && !saved)}>
             {busy ? "Verifying…" : "Verify"}
           </Button>
           <Button

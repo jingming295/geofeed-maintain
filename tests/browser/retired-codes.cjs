@@ -314,16 +314,17 @@ let next, server, browser;
       };
     });
   }
-  // The one picker list open at a time (cmdk gives it its own id).
-  const openList = () => page.locator("[cmdk-list]");
+  // The one picker list open at a time. By role, so a closed list, which waits
+  // hidden beside its picker, is never found.
+  const openList = () => page.getByRole("listbox");
   // A picker's whole list, read and closed again.
   async function options(trigger) {
     await trigger.click();
     const list = openList();
-    await list.locator("[cmdk-item]").first().waitFor();
+    await list.getByRole("option").first().waitFor();
     // A row's label and its mark are separate boxes, so their text is joined
     // back into one line.
-    const labels = (await list.locator("[cmdk-item]").allInnerTexts()).map(
+    const labels = (await list.getByRole("option").allInnerTexts()).map(
       (text) => text.replace(/\s+/g, " ").trim(),
     );
     await page.keyboard.press("Escape");
@@ -333,10 +334,10 @@ let next, server, browser;
   async function choose(trigger, name) {
     await trigger.click();
     const list = openList();
-    await list.locator("[cmdk-item]").first().waitFor();
+    await list.getByRole("option").first().waitFor();
     // The country list is searched, as a person would; the search box has the
     // focus as the list opens.
-    if ((await list.locator("[cmdk-item]").count()) > 40)
+    if ((await list.getByRole("option").count()) > 40)
       await page.keyboard.type(name);
     await list.getByRole("option", { name, exact: true }).click();
     await trigger.filter({ hasText: name }).waitFor();
@@ -345,8 +346,8 @@ let next, server, browser;
   async function repick(trigger, name) {
     await trigger.click();
     const list = openList();
-    await list.locator("[cmdk-item]").first().waitFor();
-    if ((await list.locator("[cmdk-item]").count()) > 40)
+    await list.getByRole("option").first().waitFor();
+    if ((await list.getByRole("option").count()) > 40)
       await page.keyboard.type(name);
     await list.getByRole("option", { name, exact: true }).click();
     await list.waitFor({ state: "detached" });
@@ -560,7 +561,9 @@ let next, server, browser;
     await repick(first("subdivision"), "Kwai Tsing District (NKT) retired");
     assert.deepEqual(await levels(), chosen);
     await first("subdivision").click();
-    const highlighted = openList().locator('[cmdk-item][data-selected="true"]');
+    const highlighted = openList()
+      .getByRole("option")
+      .and(page.locator("[data-highlighted]"));
     await highlighted.waitFor();
     assert.equal(
       (await highlighted.innerText()).replace(/\s+/g, " ").trim(),
@@ -987,8 +990,8 @@ let next, server, browser;
       .filter({ hasText: "Kwai Tsing District (NKT) · retired" })
       .waitFor();
     await picker.click();
-    const list = tab.locator("[cmdk-list]");
-    await list.locator("[cmdk-item]").first().waitFor();
+    const list = tab.getByRole("listbox");
+    await list.getByRole("option").first().waitFor();
     await list.getByRole("option", { name: choice, exact: true }).click();
     await picker.filter({ hasText: choice }).waitFor();
   }

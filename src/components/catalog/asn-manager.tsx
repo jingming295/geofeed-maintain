@@ -819,15 +819,21 @@ export function AsnManager({
                     {busyAsn === asn.id ? <Spinner /> : null}
                     {busyAsn === asn.id ? "Publishing…" : "Publish"}
                   </Button>
-                  <Button asChild variant="ghost" size="sm">
-                    <IntentLink href={`/manage/asns/${asn.id}`}>
-                      Prefixes
-                    </IntentLink>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    render={<IntentLink href={`/manage/asns/${asn.id}`} />}
+                  >
+                    Prefixes
                   </Button>
-                  <Button asChild variant="ghost" size="sm">
-                    <IntentLink href={`/manage/asns/${asn.id}/versions`}>
-                      Versions
-                    </IntentLink>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    render={
+                      <IntentLink href={`/manage/asns/${asn.id}/versions`} />
+                    }
+                  >
+                    Versions
                   </Button>
                   <Button
                     type="button"
@@ -850,6 +856,7 @@ export function AsnManager({
 
       <Dialog
         open={deleteTarget !== null}
+        dismissible={!deleteBusy}
         onOpenChange={(open) => {
           if (!deleteBusy && !open) {
             setDeleteTarget(null);
