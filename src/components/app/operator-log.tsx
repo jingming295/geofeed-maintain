@@ -38,9 +38,9 @@ const logFull = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
 });
 
-// About the Pending diff card's height: the log sits beside the card, and its
-// 20 rows would otherwise run far past it into an empty left column.
-const foldAfter = 8;
+// About the Pending diff card's height: the log sits beside the card, and more
+// rows would run past it and make the page scroll for the log alone.
+const foldAfter = 5;
 
 const utcDay = (value: Date): string => value.toISOString().slice(0, 10);
 
