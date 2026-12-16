@@ -5,29 +5,31 @@
 //   npx tsx tests/browser/theme-switch.ts
 // With WALK_SOFT=1 a failed check prints NOT OK and the walk goes on, then
 // exits non-zero at the end. Every wait is bounded.
-// DESIGN.md · Theme (ticket 6), on the production server. First paint: with
-// the page's JavaScript cut off (the CSS still loads), a browser that chose
-// Dark on a light device, restarted, opens /app and the sign-in page dark, the
-// theme applied before the body was parsed, the row showing Moon and "Dark";
-// Light on a dark device the other way round; another browser starts on
-// System; and at 390px the header's icon shows the choice too. Pages React
-// draws whole in the browser: an unknown record opened directly, whose document
-// comes without the head script, is dark as chosen, stays so and switches after
-// "Back to home"; a page an extension changed first stays dark. The device:
-// followed live when never chosen, on a shell page and a sign-in tab; ignored
-// under Light and Dark; followed again after Dark → System, after a reload too.
-// Tabs: a choice, a removal and clear() in one tab reach a shell page and a
-// sign-in page without a reload. Storage refused: System, the tab still
-// switches, a reload is System again, no page or console error. A pick changes
-// every colour at once and starts no transition. AC 2–5: the row's place, size
-// and icon column, its height and the gap above it kept when the sidebar
-// scrolls, the menu above it (beside the icon when collapsed, below the button
-// at 390px, inside the viewport), the accent check, the wash while open,
-// nothing in the phone header lost, no sideways scroll. AC 10: Enter, Space and
-// ↓ open on the checked item; ↑ ↓ wrap, Home and End; Enter, Space or a click
-// chooses and the same item only closes; Esc and Tab close; focus back on the
-// trigger with the accent ring; `[` in the menu does nothing; an outside click
-// closes and lands; the wheel scrolls under an open menu. AC 9: `color-scheme`
+// DESIGN.md · Theme (ticket 6; buttons and a fade since 2026-12-16), on the
+// production server. First paint: with the page's JavaScript cut off (the CSS
+// still loads), a browser that chose Dark on a light device, restarted, opens
+// /app and the sign-in page dark, the theme applied before the body was parsed,
+// the thumb under Dark; Light on a dark device the other way round; another
+// browser starts on System; and at 390px the header's icon shows the choice
+// too. Pages React draws whole in the browser: an unknown record opened
+// directly, whose document comes without the head script, is dark as chosen,
+// stays so and switches after "Back to home"; a page an extension changed first
+// stays dark. The device: followed live when never chosen, on a shell page and a
+// sign-in tab; ignored under Light and Dark; followed again after Dark → System,
+// after a reload too. Tabs: a choice, a removal and clear() in one tab reach a
+// shell page and a sign-in page without a reload, and one in the background is
+// right before it is drawn again. Storage refused: System, the
+// tab still switches, a reload is System again, no page or console error. The
+// fade: 240ms, every colour on the page in step, nothing else easing, the thumb
+// sliding; a click in the middle of it lands and sets off from the colours on
+// screen; a page can turn during it; reduced motion has none; the same choice
+// writes nothing and starts nothing. The row: its place, size and columns, the
+// three buttons and the thumb, its height and the gap above it kept when the
+// sidebar scrolls; collapsed, one button in the icon column that goes to the
+// next choice, the device's opposite first. 390px: the same button in the
+// header, nothing lost, no sideways scroll, six quick clicks all counted. Keys:
+// the arrows choose and wrap, one step however long they are held; Enter and
+// Space on the one button, one step too; `[` takes the focus along. `color-scheme`
 // follows the page. The database's public schema must be migrated; the rows the
 // walk needs are added with a fresh account.
 import assert from "node:assert/strict";
@@ -106,16 +108,22 @@ type Context = {
   close(): Promise<void>;
 };
 type Page = {
+  bringToFront(): Promise<void>;
   goto(url: string): Promise<unknown>;
   reload(): Promise<unknown>;
   url(): string;
   context(): Context;
   getByRole(role: string, options?: object): Locator;
   locator(selector: string): Locator;
-  keyboard: { press(key: string): Promise<void> };
+  keyboard: {
+    press(key: string): Promise<void>;
+    down(key: string): Promise<void>;
+    up(key: string): Promise<void>;
+  };
   mouse: {
     move(x: number, y: number): Promise<void>;
-    wheel(deltaX: number, deltaY: number): Promise<void>;
+    down(): Promise<void>;
+    up(): Promise<void>;
   };
   // A string is evaluated as it stands: page code that needs named helpers
   // goes in as a string, because a function compiled here reaches the page
@@ -130,6 +138,7 @@ type Browser = {
   newContext(options: {
     viewport: { width: number; height: number };
     colorScheme?: "light" | "dark";
+    reducedMotion?: "reduce";
     storageState?: StorageState;
   }): Promise<Context>;
   close(): Promise<void>;
@@ -143,26 +152,50 @@ type State = {
   background: string;
   stored: string | null;
   boot: { body: boolean; dark: boolean; theme: string | null } | null;
-  control: {
-    name: string | null;
-    title: string | null;
-    expanded: string | null;
-    icons: string[];
-    values: string[];
-  } | null;
+  control: { says: string; draws: string } | null;
 };
 
 /*
  * What a page shows of the theme, read in the page: the applied state on
  * <html>, the stored key, what the head script had set the first time it
- * wrote <html> (`bootTrace`), and the visible control's name and the icon and
- * value its CSS shows. As a string, for the reason on `Page.evaluate`.
+ * wrote <html> (`bootTrace`), and the visible control: the choice it says
+ * (React's: the checked button, the one button's name) and the one it draws
+ * (the CSS's: the thumb and the ink, the one icon that shows). As a string, for
+ * the reason on `Page.evaluate`.
  */
 const stateProbe = `(() => {
   const html = document.documentElement;
-  const shown = (el) => getComputedStyle(el).display !== "none";
-  const trigger = [...document.querySelectorAll('button[aria-haspopup="menu"]')]
-    .find((button) => button.getClientRects().length > 0);
+  const inUse = (el) => el.getClientRects().length > 0 && !el.closest("[inert]");
+  const find = (selector) => [...document.querySelectorAll(selector)].find(inUse);
+  const middle = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.x + r.width / 2;
+  };
+  const group = find('[role="radiogroup"][aria-label="Theme"]');
+  const button = find('button[aria-label^="Theme: "]');
+  let control = null;
+  if (group) {
+    const thumb = middle(group.querySelector("[data-theme-thumb]"));
+    const ink = getComputedStyle(document.body).color;
+    const names = (test) => [...group.querySelectorAll('[role="radio"]')]
+      .filter(test).map((radio) => radio.getAttribute("aria-label")).join();
+    const chosen = (radio) => Math.abs(middle(radio) - thumb) < 0.5;
+    const inked = (radio) => getComputedStyle(radio).color === ink;
+    // The pointer gives any button the ink.
+    const odd = names((radio) => inked(radio) !== chosen(radio) && !radio.matches(":hover"));
+    control = {
+      says: names((radio) => radio.getAttribute("aria-checked") === "true"),
+      draws: names(chosen) + (odd && " under the thumb, the wrong ink on " + odd),
+    };
+  } else if (button) {
+    const label = { "lucide-sun": "Light", "lucide-moon": "Dark", "lucide-monitor": "System" };
+    control = {
+      says: button.getAttribute("aria-label").replace("Theme: ", ""),
+      draws: [...button.querySelectorAll("svg")]
+        .filter((svg) => getComputedStyle(svg).opacity !== "0")
+        .map((svg) => label[[...svg.classList].find((name) => name in label)]).join(),
+    };
+  }
   let stored;
   try {
     stored = localStorage.getItem("ledger:theme");
@@ -176,22 +209,29 @@ const stateProbe = `(() => {
     background: getComputedStyle(document.body).backgroundColor,
     stored,
     boot: window.__themeBoot ?? null,
-    control: trigger
-      ? {
-          name: trigger.getAttribute("aria-label"),
-          title: trigger.getAttribute("title"),
-          expanded: trigger.getAttribute("aria-expanded"),
-          icons: [...trigger.querySelectorAll("svg[data-theme-show]")]
-            .filter(shown)
-            .map((svg) => svg.getAttribute("data-theme-show") + " " +
-              [...svg.classList].filter((name) => /^lucide-(sun|moon|monitor)$/.test(name)).join(" ")),
-          values: [...trigger.querySelectorAll("span[data-theme-show]")]
-            .filter(shown)
-            .map((span) => span.textContent),
-        }
-      : null,
+    control,
   };
 })()`;
+
+/*
+ * The nav icons' place on every frame of the next 800ms: the sidebar folds and
+ * unfolds around them, and they never leave their column.
+ */
+const columnTrace = `new Promise((done) => {
+  const icon = document.querySelector("aside nav a svg");
+  const seen = new Set();
+  const start = performance.now();
+  const look = () => {
+    seen.add(Math.round(icon.getBoundingClientRect().x));
+    if (performance.now() - start < 800) requestAnimationFrame(look);
+    else done([...seen]);
+  };
+  look();
+})`;
+
+// Nothing on the page is moving or fading any more.
+const restProbe = `!document.documentElement.hasAttribute("data-theme-fade") &&
+  !document.getAnimations().some((animation) => animation.playState === "running")`;
 
 /*
  * Installed before the page's own scripts: the first time anything writes
@@ -241,6 +281,12 @@ const intruder = `(() => {
   }).observe(document, { childList: true, subtree: true });
 })();`;
 
+// A tab in the background. Playwright has every page believe it is in front,
+// though the browser draws only the one that is, so this one is told.
+const background = `Object.defineProperty(document, "visibilityState", {
+  get: () => "hidden",
+})`;
+
 // AC 11: the browser refuses site storage.
 const refusedStorage = `(() => {
   for (const name of ["getItem", "setItem", "removeItem", "clear", "key"]) {
@@ -251,9 +297,10 @@ const refusedStorage = `(() => {
 })();`;
 
 /*
- * Colours that change with the theme on elements that carry a colour
- * transition (the nav icons, the collapse button, the account chip, the Theme
- * row) and the page itself, at 1280px.
+ * Colours that change with the theme, at 1280px. The nav rows, the collapse
+ * button and the account chip carry a colour transition of their own; the page
+ * and the Theme caption have none. `ink` pairs with `nav`, `caption` with
+ * `icon`: the same token, so the same colour at every moment of a fade.
  */
 const colorsProbe = `(() => {
   const read = (selector, property) => {
@@ -261,86 +308,95 @@ const colorsProbe = `(() => {
     return el ? getComputedStyle(el)[property] : null;
   };
   return {
-    page: read("body", "backgroundColor"),
-    navIcon: read("aside nav a:not([aria-current]) svg", "color"),
+    paper: read("body", "backgroundColor"),
+    ink: read("body", "color"),
+    nav: read("aside nav a[aria-current]", "color"),
+    caption: read('aside div:has(> [role="radiogroup"]) > span', "color"),
+    icon: read("aside nav a:not([aria-current]) svg", "color"),
     collapse: read('aside button[aria-label="Collapse sidebar"]', "color"),
     chip: read('aside a[href="/account"] > span', "backgroundColor"),
-    row: read('aside button[aria-haspopup="menu"]', "color"),
   };
 })()`;
+type Colors = Record<
+  "paper" | "ink" | "nav" | "caption" | "icon" | "collapse" | "chip",
+  string
+>;
 
-// The sidebar's geometry around the Theme row.
+// The sidebar's geometry around the Theme row, which holds both controls.
 const rowProbe = `(() => {
   const box = (el) => {
     if (!el) return null;
     const r = el.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
   };
-  const shown = (el) => getComputedStyle(el).display !== "none";
-  const row = document.querySelector('aside button[aria-haspopup="menu"]');
-  const nav = document.querySelector("aside nav a");
-  const icon = [...row.querySelectorAll("svg[data-theme-show]")].find(shown);
-  const value = [...row.querySelectorAll("span[data-theme-show]")].find(shown);
-  const label = row.querySelector(":scope > span");
   const aside = document.querySelector("aside");
+  const group = aside.querySelector('[role="radiogroup"]');
+  const button = aside.querySelector('button[aria-label^="Theme: "]');
+  const [wide, narrow] = [group.parentElement, button.parentElement];
+  const row = wide.parentElement;
+  const nav = aside.querySelector("nav a");
+  const style = (el) => getComputedStyle(el);
   return {
     aside: box(aside),
     scrolls: aside.scrollHeight > aside.clientHeight,
     feeds: box(aside.querySelector("ul")),
     row: box(row),
-    icon: box(icon),
     nav: box(nav),
     navIcon: box(nav.querySelector("svg")),
     footerTop: box(row.nextElementSibling).y,
     footerBottom: box(row.nextElementSibling).bottom,
-    footerBorder: getComputedStyle(row.nextElementSibling).borderTopWidth,
+    footerBorder: style(row.nextElementSibling).borderTopWidth,
     inNav: row.closest("nav") !== null,
-    paddingLeft: getComputedStyle(row).paddingLeft,
-    background: getComputedStyle(row).backgroundColor,
-    label: label.textContent,
-    labelOpacity: getComputedStyle(label).opacity,
-    value: value ? value.textContent : null,
-    valueColor: value ? getComputedStyle(value).color : null,
-    valueOpacity: getComputedStyle(value.parentElement).opacity,
-    muted: getComputedStyle(document.querySelector("aside nav a:not([aria-current]) svg")).color,
-    pill: document.querySelector("aside nav > span[aria-hidden]")?.style.transform ?? null,
+    pill: aside.querySelector("nav > span[aria-hidden]")?.style.transform ?? null,
+    caption: wide.querySelector("span").textContent,
+    captionX: (() => {
+      const range = document.createRange();
+      range.selectNodeContents(wide.querySelector("span"));
+      return range.getBoundingClientRect().x;
+    })(),
+    wide: { inert: wide.inert, opacity: style(wide).opacity },
+    track: box(group),
+    thumb: box(group.querySelector("[data-theme-thumb]")),
+    radios: [...group.querySelectorAll('[role="radio"]')].map((radio) => ({
+      name: radio.getAttribute("aria-label"),
+      title: radio.title,
+      stop: radio.tabIndex,
+      icon: box(radio.querySelector("svg")),
+      box: box(radio),
+    })),
+    narrow: { inert: narrow.inert, opacity: style(narrow).opacity },
+    button: {
+      box: box(button),
+      name: button.getAttribute("aria-label"),
+      title: button.title,
+      icon: box([...button.querySelectorAll("svg")].find((svg) => style(svg).opacity === "1")),
+    },
   };
 })()`;
-
-// The open menu: its box, and each item's label, icon, check and wash.
-const menuProbe = `(() => {
-  const menu = document.querySelector('[role="menu"][aria-label="Theme"]');
-  if (!menu) return null;
-  const r = menu.getBoundingClientRect();
-  return {
-    box: { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom },
-    viewport: { width: innerWidth, height: innerHeight },
-    items: [...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => {
-      const icons = [...item.querySelectorAll("svg")];
-      return {
-        label: item.textContent.trim(),
-        icon: [...icons[0].classList].find((name) => /^lucide-(sun|moon|monitor)$/.test(name)) ?? null,
-        checked: item.getAttribute("aria-checked"),
-        check: icons[1] ? getComputedStyle(icons[1]).color : null,
-        height: item.getBoundingClientRect().height,
-        background: getComputedStyle(item).backgroundColor,
-        focused: document.activeElement === item,
-      };
-    }),
-  };
-})()`;
-type MenuShown = {
-  box: Box & { right: number; bottom: number };
-  viewport: { width: number; height: number };
-  items: {
-    label: string;
-    icon: string | null;
-    checked: string | null;
-    check: string | null;
-    height: number;
-    background: string;
-    focused: boolean;
+type Edges = Box & { right: number; bottom: number };
+type Row = Record<
+  "aside" | "row" | "nav" | "navIcon" | "track" | "thumb",
+  Edges
+> & {
+  scrolls: boolean;
+  feeds: Edges;
+  footerTop: number;
+  footerBottom: number;
+  footerBorder: string;
+  inNav: boolean;
+  pill: string | null;
+  caption: string;
+  captionX: number;
+  wide: { inert: boolean; opacity: string };
+  narrow: { inert: boolean; opacity: string };
+  radios: {
+    name: string;
+    title: string;
+    stop: number;
+    icon: Edges;
+    box: Edges;
   }[];
+  button: { box: Edges; name: string; title: string; icon: Edges | null };
 };
 
 // Where focus is: the element's role and name.
@@ -411,6 +467,7 @@ async function main() {
       width: number,
       options: {
         colorScheme?: "light" | "dark";
+        still?: boolean;
         storageState?: StorageState;
         initScripts?: string[];
         noScript?: boolean;
@@ -419,6 +476,7 @@ async function main() {
       const made = await browser.newContext({
         viewport: { width, height: width < 768 ? 844 : 900 },
         colorScheme: options.colorScheme ?? "light",
+        ...(options.still ? { reducedMotion: "reduce" } : {}),
         ...(options.storageState ? { storageState: options.storageState } : {}),
       });
       made.setDefaultTimeout(8000);
@@ -510,31 +568,21 @@ async function main() {
       return page;
     };
     const state = (page: Page) => page.evaluate<State>(stateProbe);
-    const trigger = (page: Page) =>
-      page.getByRole("button", { name: /^Theme: / });
-    const menuOf = (page: Page) => page.getByRole("menu", { name: "Theme" });
-    const menu = (page: Page) => page.evaluate<MenuShown | null>(menuProbe);
     const focus = (page: Page) => page.evaluate<Focus>(focusProbe);
-    // The menu has opened and Radix has placed it: inside the viewport.
-    const placed = (page: Page) =>
-      until(async () => {
-        const shown = await menu(page);
-        return (
-          shown !== null &&
-          shown.box.y >= 0 &&
-          shown.box.bottom <= shown.viewport.height &&
-          shown.box.width > 0
-        );
-      });
-    const closed = (page: Page) =>
-      until(async () => (await menu(page)) === null);
-    // A choice through the control: open, click the item, closed.
+    const colors = (page: Page) => page.evaluate<Colors>(colorsProbe);
+    const rested = (page: Page) =>
+      until(() => page.evaluate<boolean>(restProbe));
+    // The open sidebar's three buttons, and the one button of the collapsed
+    // sidebar and of the phone header. The sidebar holds both, the one out of
+    // use inert; the header is there at every width, drawn on a phone only.
+    const radio = (page: Page, label: Choice) =>
+      page.locator(`aside [role="radio"][aria-label="${label}"]`);
+    const button = (page: Page) =>
+      page.locator('button[aria-label^="Theme: "]:visible:not([inert] *)');
+    // A choice through the three buttons, the fade run to its end.
     const pick = async (page: Page, label: Choice) => {
-      await trigger(page).click();
-      await page
-        .getByRole("menuitemradio", { name: label, exact: true })
-        .click();
-      await menuOf(page).waitFor({ state: "detached" });
+      await radio(page, label).click();
+      await rested(page);
     };
     // What a page with `choice` applied shows, the device `device`.
     const shows = (shown: State, choice: Choice, device: "light" | "dark") => {
@@ -546,18 +594,9 @@ async function main() {
         shown.scheme === (dark ? "dark" : "light")
       );
     };
-    const glyph: Record<Choice, string> = {
-      Light: "light lucide-sun",
-      Dark: "dark lucide-moon",
-      System: "system lucide-monitor",
-    };
-    // The control shows `choice`: one icon, one value, its name.
-    const control = (shown: State, choice: Choice, row = true) =>
-      shown.control !== null &&
-      shown.control.name === `Theme: ${choice}` &&
-      JSON.stringify(shown.control.icons) === JSON.stringify([glyph[choice]]) &&
-      JSON.stringify(shown.control.values) ===
-        JSON.stringify(row ? [choice] : []);
+    // The control shows `choice`, to a screen reader and to the eye.
+    const control = (shown: State, choice: Choice) =>
+      shown.control?.says === choice && shown.control.draws === choice;
     // Device colours from a page, for the computed backgrounds below.
     const paper = { light: "rgb(245, 244, 240)", dark: "rgb(26, 25, 23)" };
 
@@ -598,12 +637,8 @@ async function main() {
                   : !shown.boot.body &&
                     shown.boot.dark === dark &&
                     shown.boot.theme === shown.theme) &&
-                (!onShell ||
-                  (shown.control !== null &&
-                    JSON.stringify(shown.control.icons) ===
-                      JSON.stringify([glyph[choice]]) &&
-                    JSON.stringify(shown.control.values) ===
-                      JSON.stringify(width < 768 ? [] : [choice]))),
+                // Drawn by the CSS: React has not run, so it still says System.
+                (!onShell || shown.control?.draws === choice),
               shown,
             );
           } finally {
@@ -726,11 +761,10 @@ async function main() {
 
         const start = await state(shell);
         check(
-          "never chosen: light on a light device, the row Monitor and System, nothing stored",
+          "never chosen: light on a light device, the control on System, nothing stored",
           shows(start, "System", "light") &&
             control(start, "System") &&
-            start.stored === null &&
-            start.control?.title === null,
+            start.stored === null,
           start,
         );
         await device("dark");
@@ -807,8 +841,11 @@ async function main() {
         const chooser = await open(made);
         const shell = await open(made, { url: `${origin}/manage/locations` });
         const signIn = await open(made, { url: login });
-        const follow = (choice: Choice) =>
-          until(async () => {
+        // The front page is the one the browser draws, and so the one whose
+        // thumb slides.
+        const follow = async (choice: Choice) => {
+          await shell.bringToFront();
+          return until(async () => {
             const [one, two] = [await state(shell), await state(signIn)];
             return (
               shows(one, choice, "light") &&
@@ -816,10 +853,11 @@ async function main() {
               shows(two, choice, "light")
             );
           });
+        };
 
         await pick(chooser, "Dark");
         check(
-          "Dark in one tab: the other shell page and the sign-in page turn dark, the row says Dark",
+          "Dark in one tab: the other shell page and the sign-in page turn dark, the control says Dark",
           await follow("Dark"),
           [await state(shell), await state(signIn)],
         );
@@ -829,6 +867,7 @@ async function main() {
           await follow("System"),
           [await state(shell), await state(signIn)],
         );
+        await chooser.bringToFront();
         await signIn.evaluate("localStorage.setItem('ledger:theme', 'light')");
         const wrote = await until(async () => {
           const one = await state(chooser);
@@ -855,6 +894,21 @@ async function main() {
           "the sign-in tab writing, removing, writing and clear()-ing the key: the shell tabs follow each time",
           wrote && removed && again && cleared,
           { wrote, removed, again, cleared },
+        );
+
+        // In the background nothing is drawn, so nothing has to move: the tab
+        // is right the moment it comes back.
+        await made.addInitScript(background);
+        const away = await open(made);
+        await pick(chooser, "Dark");
+        const there = await until(async () =>
+          shows(await state(away), "Dark", "light"),
+        );
+        const ready = await state(away);
+        check(
+          "a tab in the background: Dark at once, the colours and the thumb in place before it is drawn again",
+          there && ready.background === paper.dark && control(ready, "Dark"),
+          ready,
         );
       } finally {
         await made.close();
@@ -900,159 +954,250 @@ async function main() {
       }
     });
 
-    // AC 3: one pick changes every colour at once.
-    await step("no transition", async () => {
+    // The fade: 240ms in which every colour on the page runs to its new value.
+    await step("the fade", async () => {
       const made = await context(1280, {
         colorScheme: "light",
         initScripts: [writeCounter],
       });
       try {
         const page = await open(made);
-        const before = await page.evaluate<Record<string, string>>(colorsProbe);
+        const red = (color: string) => Number(color.match(/[\d.]+/)![0]);
+        const before = await colors(page);
         await page.evaluate("window.__same = true");
-        await trigger(page).click();
-        await placed(page);
-        // The click and the read in one task: a transition would still show
-        // the old colour here.
-        const at = await page.evaluate<Record<string, string>>(`(() => {
-          const item = [...document.querySelectorAll('[role="menuitemradio"]')]
-            .find((el) => el.textContent.trim() === "Dark");
-          item.click();
-          return ${colorsProbe};
-        })()`);
-        await settle(400);
-        const later = await page.evaluate<Record<string, string>>(colorsProbe);
-        const changed = Object.keys(before).every(
-          (key) => before[key] !== later[key],
-        );
-        check(
-          "a pick: every themed colour already has its final value in the same task",
-          changed && JSON.stringify(at) === JSON.stringify(later),
-          { before, at, later },
-        );
-        await closed(page);
-        // Radix gives focus back to the trigger in a timeout after unmounting.
-        await until(async () => (await focus(page)).role === "button");
-        const shown = await state(page);
-        const where = await focus(page);
-        check(
-          "the page turned dark without a reload, the menu closed, focus on the row, Moon and Dark",
-          shows(shown, "Dark", "light") &&
-            control(shown, "Dark") &&
-            (await page.evaluate<boolean>("window.__same === true")) &&
-            where.name === "Theme: Dark",
-          { shown, where },
-        );
-        // The same pick again only closes the menu.
-        const writes = await page.evaluate<number>("window.__themeWrites");
-        await trigger(page).click();
-        await placed(page);
-        const reopened = await menu(page);
-        await page
-          .getByRole("menuitemradio", { name: "Dark", exact: true })
-          .click();
-        const shut = await closed(page);
-        check(
-          "reopened on Dark, checked; Dark again closes the menu and writes nothing",
-          reopened !== null &&
-            reopened.items.map((item) => item.checked).join() ===
-              "false,true,false" &&
-            shut &&
-            (await page.evaluate<number>("window.__themeWrites")) === writes &&
-            writes === 1 &&
-            control(await state(page), "Dark"),
-          { reopened, writes },
-        );
-        // The reads above ran while transitions were still turned off. With no
-        // menu to close (its row fades its wash out), a switch must not start
-        // one afterwards either.
-        await settle(400);
-        const ran = await page.evaluate<string[]>(`(async () => {
-          const ran = [];
-          document.addEventListener(
-            "transitionrun",
-            (event) => ran.push(event.target.tagName + " " + event.propertyName),
-            true,
+        // The click, then everything it started held at chosen moments.
+        type Held = { at: number; colors: Colors; thumb: number };
+        const hold = (label: Choice, moments: number[]) =>
+          page.evaluate<Held[]>(`(() => {
+            const radios = [...document.querySelectorAll('aside [role="radio"]')];
+            radios.find((el) => el.getAttribute("aria-label") === "${label}").click();
+            const held = document.getAnimations();
+            for (const animation of held) animation.pause();
+            const thumb = document.querySelector("[data-theme-thumb]");
+            return ${JSON.stringify(moments)}.map((at) => {
+              for (const animation of held) animation.currentTime = at;
+              return { at, colors: ${colorsProbe}, thumb: thumb.getBoundingClientRect().x };
+            });
+          })()`);
+        const release = async () => {
+          await page.evaluate(
+            "for (const animation of document.getAnimations()) animation.finish()",
           );
-          window.dispatchEvent(new CustomEvent("ledger:theme", { detail: "light" }));
-          await new Promise((done) => setTimeout(done, 400));
-          return ran;
-        })()`);
+          return rested(page);
+        };
+        const film = await hold("Dark", [0, 60, 120, 180]);
+        const over = await release();
+        const after = await colors(page);
+        const falls = (values: number[]) =>
+          values.every((value, i) => i === 0 || value < values[i - 1]);
+        const inStep = (shown: Colors) =>
+          shown.nav === shown.ink && shown.icon === shown.caption;
         check(
-          "a switch starts no transition, then or later",
-          ran.length === 0 && shows(await state(page), "Light", "light"),
-          ran,
+          "Dark: the page starts from its light colours and darkens, the ink lightens, the thumb slides left from System",
+          JSON.stringify(film[0].colors) === JSON.stringify(before) &&
+            falls([
+              ...film.map((moment) => red(moment.colors.paper)),
+              red(after.paper),
+            ]) &&
+            falls([
+              ...film.map((moment) => -red(moment.colors.ink)),
+              -red(after.ink),
+            ]) &&
+            falls(film.map((moment) => moment.thumb)),
+          film,
         );
+        check(
+          "every element is in step with the page at every moment, whatever eases its own colours",
+          film.every((moment) => inStep(moment.colors)) &&
+            inStep(after) &&
+            (Object.keys(before) as (keyof Colors)[]).every(
+              (key) =>
+                film[2].colors[key] !== before[key] &&
+                film[2].colors[key] !== after[key],
+            ),
+          { before, halfway: film[2].colors, after },
+        );
+        const shown = await state(page);
+        check(
+          "then the page rests: dark, the control on Dark, stored, not reloaded",
+          over &&
+            shows(shown, "Dark", "light") &&
+            shown.background === paper.dark &&
+            control(shown, "Dark") &&
+            shown.stored === "dark" &&
+            (await page.evaluate<boolean>("window.__same === true")),
+          shown,
+        );
+
+        // A click in the middle of a fade, with the real pointer: it lands,
+        // and the page turns around from the colours on screen.
+        const [halfway] = await hold("Light", [120]);
+        const at = (await radio(page, "Dark").boundingBox())!;
+        await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+        await page.mouse.down();
+        await page.mouse.up();
+        const turned = await page.evaluate<{ from: string; theme: string }>(
+          `({
+            from: document.documentElement.getAnimations()[0].effect.getKeyframes()[0]["--background"],
+            theme: document.documentElement.getAttribute("data-theme"),
+          })`,
+        );
+        const rest = await rested(page);
+        check(
+          "a click halfway through a fade lands, and the page turns around from the colours on screen",
+          turned.theme === "dark" &&
+            turned.from === halfway.colors.paper &&
+            halfway.colors.paper !== paper.dark &&
+            halfway.colors.paper !== paper.light &&
+            rest &&
+            shows(await state(page), "Dark", "light") &&
+            control(await state(page), "Dark"),
+          { turned, halfway: halfway.colors.paper },
+        );
+
+        // Left alone, frame by frame: the click has no pointer, so nothing on
+        // the page has a reason of its own to ease, the control's parts aside.
+        // A little longer than the fade, for what might start when it ends.
+        type Run = {
+          took: number;
+          papers: string[];
+          parts: number;
+          eased: string[];
+        };
+        const live = (target: Page, label: Choice) =>
+          target.evaluate<Run>(`new Promise((done) => {
+            const html = document.documentElement;
+            const papers = [];
+            const eased = [];
+            let parts = 0;
+            const listen = ({ target }) => {
+              if (target.matches("[data-theme-thumb], [data-theme-show]")) parts += 1;
+              else eased.push(target.tagName + " " + target.getAttribute("class"));
+            };
+            document.addEventListener("transitionrun", listen, true);
+            const start = performance.now();
+            const look = () => {
+              papers.push(getComputedStyle(document.body).backgroundColor);
+              if (html.hasAttribute("data-theme-fade")) return requestAnimationFrame(look);
+              const took = Math.round(performance.now() - start);
+              setTimeout(() => {
+                document.removeEventListener("transitionrun", listen, true);
+                done({ took, papers, parts, eased });
+              }, 200);
+            };
+            document.querySelector('aside [role="radio"][aria-label="${label}"]').click();
+            look();
+          })`);
+        await page.mouse.move(700, 500);
+        await settle(200);
+        const run = await live(page, "Light");
+        check(
+          "left alone it takes 240ms, from dark through colours in between to light, and nothing else eases, then or after",
+          run.took >= 220 &&
+            run.took < 600 &&
+            run.papers[0] === paper.dark &&
+            run.papers.at(-1) === paper.light &&
+            run.papers.some(
+              (color) => color !== paper.dark && color !== paper.light,
+            ) &&
+            run.parts > 0 &&
+            run.eased.length === 0,
+          run,
+        );
+
+        // The choice it already has.
+        const writes = await page.evaluate<number>("window.__themeWrites");
+        await radio(page, "Light").click();
+        check(
+          "the same choice again writes nothing and starts nothing",
+          (await page.evaluate<number>("window.__themeWrites")) === writes &&
+            writes === 4 &&
+            (await page.evaluate<boolean>(
+              '!document.documentElement.hasAttribute("data-theme-fade")',
+            )),
+          { writes },
+        );
+
+        // A page turns while the colours run.
+        await radio(page, "Dark").click();
+        await page.getByRole("link", { name: "Locations" }).first().click();
+        await page.waitForURL(`${origin}/manage/locations`);
+        await rested(page);
+        check(
+          "a link clicked during the fade turns the page, which ends up dark",
+          shows(await state(page), "Dark", "light") &&
+            (await state(page)).background === paper.dark,
+          await state(page),
+        );
+
+        const calm = await context(1280, { still: true });
+        try {
+          const quiet = await open(calm);
+          const cut = await live(quiet, "Dark");
+          check(
+            "reduced motion: dark at once, with nothing in between, the control too",
+            cut.papers.every((color) => color === paper.dark) &&
+              cut.took < 200 &&
+              cut.parts === 0 &&
+              cut.eased.length === 0 &&
+              control(await state(quiet), "Dark"),
+            cut,
+          );
+        } finally {
+          await calm.close();
+        }
       } finally {
         await made.close();
       }
     });
 
-    // AC 2 and 4 at 1280px: the row, its menu, and the collapsed sidebar.
-    await step("row and menu, 1280px", async () => {
+    // The sidebar's row at 1280px, open and collapsed.
+    await step("row, 1280px", async () => {
       const made = await context(1280, { colorScheme: "light" });
       try {
         const page = await open(made);
-        // The tokens as computed colours: the built CSS writes them minified
-        // (hover-wash is #0000000a there), so they are resolved in the page.
-        const root = await page.evaluate<Record<string, string>>(`(() => {
-          const resolve = (token) => {
-            const probe = document.createElement("div");
-            probe.style.color = "var(" + token + ")";
-            document.body.append(probe);
-            const color = getComputedStyle(probe).color;
-            probe.remove();
-            return color;
-          };
-          return {
-            primary: resolve("--primary"),
-            muted: resolve("--muted-foreground"),
-            wash: resolve("--hover-wash"),
-          };
-        })()`);
-        type Row = {
-          aside: Box & { bottom: number };
-          scrolls: boolean;
-          feeds: Box & { bottom: number };
-          row: Box & { right: number; bottom: number };
-          icon: Box;
-          nav: Box;
-          navIcon: Box;
-          footerTop: number;
-          footerBottom: number;
-          footerBorder: string;
-          inNav: boolean;
-          paddingLeft: string;
-          background: string;
-          label: string;
-          labelOpacity: string;
-          value: string | null;
-          valueColor: string | null;
-          valueOpacity: string;
-          muted: string;
-          pill: string | null;
-        };
         const rowOf = () => page.evaluate<Row>(rowProbe);
-        const expanded = await rowOf();
+        const open1280 = await rowOf();
+        const { row, nav, track, thumb, radios } = open1280;
         check(
-          "the Theme row: right above the footer's divider (8px), the footer at the sidebar's foot, as tall, wide and padded as a nav row, the icon in the nav icons' column",
-          !expanded.inNav &&
-            !expanded.scrolls &&
-            near(expanded.aside.bottom - expanded.footerBottom, 20) &&
-            near(expanded.footerTop - expanded.row.bottom, 8) &&
-            expanded.footerBorder === "1px" &&
-            near(expanded.row.height, 32) &&
-            near(expanded.row.height, expanded.nav.height) &&
-            near(expanded.row.x, expanded.nav.x) &&
-            near(expanded.row.width, expanded.nav.width) &&
-            expanded.paddingLeft === "10px" &&
-            near(expanded.icon.x, expanded.navIcon.x) &&
-            near(expanded.icon.width, 16) &&
-            expanded.label === "Theme" &&
-            expanded.value === "System" &&
-            expanded.valueColor === root.muted &&
-            expanded.valueColor === expanded.muted,
-          expanded,
+          "the Theme row: right above the footer's divider (8px), the footer at the sidebar's foot, as tall and wide as a nav row, the word in the nav icons' column",
+          !open1280.inNav &&
+            !open1280.scrolls &&
+            near(open1280.aside.bottom - open1280.footerBottom, 20) &&
+            near(open1280.footerTop - row.bottom, 8) &&
+            open1280.footerBorder === "1px" &&
+            near(row.height, 32) &&
+            near(row.height, nav.height) &&
+            near(row.x, nav.x) &&
+            near(row.width, nav.width) &&
+            open1280.caption === "Theme" &&
+            near(open1280.captionX, open1280.navIcon.x, 1),
+          open1280,
+        );
+        check(
+          "its three buttons, Light, Dark and System, 28 by 24px side by side in a track at the row's right edge, the thumb under System, the only tab stop",
+          near(track.right, row.right) &&
+            near(track.y + track.height / 2, row.y + row.height / 2) &&
+            near(track.height, 28) &&
+            radios.map(({ name, title }) => `${name} ${title}`).join() ===
+              "Light Light,Dark Dark,System System" &&
+            radios.every(
+              ({ box, icon }, i) =>
+                near(box.width, 28) &&
+                near(box.height, 24) &&
+                near(box.x, track.x + 2 + 28 * i) &&
+                near(icon.width, 14) &&
+                near(icon.x + 7, box.x + 14),
+            ) &&
+            near(thumb.x, radios[2].box.x) &&
+            near(thumb.y, radios[2].box.y) &&
+            near(thumb.width, 28) &&
+            near(thumb.height, 24) &&
+            radios.map(({ stop }) => stop).join() === "-1,-1,0" &&
+            !open1280.wide.inert &&
+            open1280.narrow.inert &&
+            open1280.narrow.opacity === "0",
+          open1280,
         );
 
         // A window too short for the sidebar, as a long feed list makes it.
@@ -1070,102 +1215,86 @@ async function main() {
         await page.setViewportSize({ width: 1280, height: 900 });
         await settle(200);
 
-        await trigger(page).click();
-        await placed(page);
-        await page.mouse.move(700, 300);
-        await settle(200);
-        const shown = (await menu(page))!;
-        const whileOpen = await rowOf();
+        await pick(page, "Dark");
         check(
-          "its menu opens above it, as wide as it: Light, Dark, System with their icons, the accent check on System",
-          near(shown.box.bottom, whileOpen.row.y - 4, 1) &&
-            near(shown.box.x, whileOpen.row.x) &&
-            near(shown.box.width, whileOpen.row.width) &&
-            shown.items.map((item) => `${item.label} ${item.icon}`).join() ===
-              "Light lucide-sun,Dark lucide-moon,System lucide-monitor" &&
-            shown.items.every((item) => near(item.height, 32)) &&
-            shown.items.map((item) => item.checked).join() ===
-              "false,false,true" &&
-            shown.items[2].check === root.primary &&
-            shown.items[0].check === null &&
-            shown.items[1].check === null,
-          shown,
+          "Dark: the pill still on Overview",
+          (await rowOf()).pill === "translateY(0px)",
+          await rowOf(),
         );
-        check(
-          "while the menu is open the row keeps hover-wash (the pointer away), the checked item focused and washed, aria-expanded true",
-          whileOpen.background === root.wash &&
-            shown.items[2].focused &&
-            shown.items[2].background === root.wash &&
-            shown.items[0].background === "rgba(0, 0, 0, 0)" &&
-            (await trigger(page).getAttribute("aria-expanded")) === "true",
-          { row: whileOpen.background, items: shown.items, wash: root.wash },
-        );
-        await page.keyboard.press("Escape");
-        await closed(page);
-        await settle(200);
-        const shut = await rowOf();
-        check(
-          "closed: no wash, aria-expanded false, the pill still on Overview, no title while expanded",
-          shut.background === "rgba(0, 0, 0, 0)" &&
-            (await trigger(page).getAttribute("aria-expanded")) === "false" &&
-            shut.pill === "translateY(0px)" &&
-            (await trigger(page).getAttribute("title")) === null,
-          shut,
-        );
+        await pick(page, "System");
 
-        // Collapsed (AC 4).
         await page.getByRole("button", { name: "Collapse sidebar" }).click();
         await until(async () => near((await rowOf()).aside.width, 60));
         await settle(400);
         const narrow = await rowOf();
         check(
-          "collapsed: only the icon shows, at the expanded icon's x; title and name Theme: System",
-          near(narrow.icon.x, expanded.icon.x) &&
-            near(narrow.row.x, expanded.row.x) &&
-            near(narrow.row.width, narrow.nav.width) &&
-            near(narrow.row.width, 35) &&
-            narrow.labelOpacity === "0" &&
-            narrow.valueOpacity === "0" &&
-            (await trigger(page).getAttribute("title")) === "Theme: System" &&
-            (await trigger(page).getAttribute("aria-label")) ===
-              "Theme: System",
+          "collapsed: one button as wide as the nav rows, its icon in their column; title and name Theme: System; the three are out of reach",
+          near(narrow.button.box.x, narrow.nav.x) &&
+            near(narrow.button.box.width, narrow.nav.width) &&
+            near(narrow.button.box.width, 35) &&
+            near(narrow.button.box.height, 32) &&
+            near(narrow.row.y, row.y) &&
+            narrow.button.icon !== null &&
+            near(narrow.button.icon.x, narrow.navIcon.x) &&
+            near(narrow.button.icon.x, open1280.navIcon.x) &&
+            near(narrow.button.icon.width, 16) &&
+            narrow.button.name === "Theme: System" &&
+            narrow.button.title === "Theme: System" &&
+            !narrow.narrow.inert &&
+            narrow.narrow.opacity === "1" &&
+            narrow.wide.inert &&
+            narrow.wide.opacity === "0",
           narrow,
         );
-        await trigger(page).click();
-        await placed(page);
-        const beside = (await menu(page))!;
+        // From System the look the device does not have, then the device's.
+        const round = async (device: "light" | "dark") => {
+          await page.emulateMedia({ colorScheme: device });
+          await rested(page);
+          const seen: string[] = [];
+          for (let i = 0; i < 3; i++) {
+            await button(page).click();
+            await rested(page);
+            const now = await state(page);
+            const choice = now.control?.says as Choice;
+            seen.push(
+              shows(now, choice, device) && control(now, choice)
+                ? choice
+                : JSON.stringify(now),
+            );
+          }
+          return seen.join();
+        };
+        const rounds = [await round("light"), await round("dark")];
         check(
-          "collapsed: the menu opens right of the icon, bottoms aligned, the same three items",
-          near(beside.box.x, narrow.row.right + 4, 1) &&
-            near(beside.box.bottom, narrow.row.bottom, 1) &&
-            beside.items.map((item) => item.label).join() ===
-              "Light,Dark,System" &&
-            beside.items[2].checked === "true",
-          { beside, row: narrow.row },
+          "collapsed: a click goes to the next choice, Dark first on a light device and Light first on a dark one, and round to System",
+          rounds[0] === "Dark,Light,System" &&
+            rounds[1] === "Light,Dark,System",
+          rounds,
         );
-        await page
-          .getByRole("menuitemradio", { name: "Dark", exact: true })
-          .click();
-        await closed(page);
-        const narrowDark = await state(page);
-        check(
-          "collapsed: Dark from the menu; the title and the name now say Theme: Dark, the icon Moon",
-          shows(narrowDark, "Dark", "light") &&
-            narrowDark.control?.title === "Theme: Dark" &&
-            JSON.stringify(narrowDark.control?.icons) ===
-              JSON.stringify([glyph.Dark]),
-          narrowDark,
-        );
+        const column = page.evaluate<number[]>(columnTrace);
         await page.getByRole("button", { name: "Expand sidebar" }).click();
-        await until(async () => near((await rowOf()).aside.width, 216));
+        const seen = await column;
+        const again = await rowOf();
+        check(
+          "expanded again: the three buttons back where they were, and no row ever moved sideways",
+          near(again.aside.width, 216) &&
+            JSON.stringify(again.radios) === JSON.stringify(radios) &&
+            !again.wide.inert &&
+            again.narrow.inert &&
+            seen.join() === String(Math.round(open1280.navIcon.x)),
+          { seen, again },
+        );
       } finally {
         await made.close();
       }
     });
 
-    // AC 5: the phone header.
+    // The phone header.
     await step("390px", async () => {
-      const made = await context(390, { colorScheme: "light" });
+      const made = await context(390, {
+        colorScheme: "light",
+        initScripts: [writeCounter],
+      });
       try {
         const page = await open(made);
         const header = () =>
@@ -1175,6 +1304,7 @@ async function main() {
             avatar: Box | null;
             signOut: Box | null;
             label: string | null;
+            title: string | null;
             scroll: number;
             width: number;
           }>(`(() => {
@@ -1184,19 +1314,20 @@ async function main() {
               return { x: r.x, y: r.y, width: r.width, height: r.height };
             };
             const header = document.querySelector("header");
+            const theme = header.querySelector('button[aria-label^="Theme: "]');
             return {
               header: box(header),
-              theme: box(header.querySelector('button[aria-haspopup="menu"]')),
+              theme: box(theme),
               avatar: box(header.querySelector('a[href="/account"]')),
               signOut: box(header.querySelector('button[aria-label="Sign out"]')),
               label: header.querySelector("span.truncate")?.textContent ?? null,
+              title: theme?.title ?? null,
               scroll: document.documentElement.scrollWidth,
               width: innerWidth,
             };
           })()`);
         const bar = await header();
         const middle = (box: Box | null) => (box ? box.y + box.height / 2 : -1);
-        const shown = await state(page);
         check(
           "390px: the theme button left of the avatar, named Theme: System, the header one line with the page label, avatar and Sign out",
           bar.theme !== null &&
@@ -1207,181 +1338,143 @@ async function main() {
             near(middle(bar.signOut), middle(bar.avatar), 1) &&
             bar.header.height < 60 &&
             bar.label === "Overview" &&
+            bar.title === "Theme: System" &&
             bar.scroll <= bar.width &&
-            control(shown, "System", false) &&
-            shown.control?.title === "Theme: System",
-          { bar, shown },
+            control(await state(page), "System"),
+          bar,
         );
-        await trigger(page).click();
-        await placed(page);
-        const below = (await menu(page))!;
+        const seen: boolean[] = [];
+        for (const choice of ["Dark", "Light", "System"] as const) {
+          await button(page).click();
+          await rested(page);
+          const now = await state(page);
+          seen.push(shows(now, choice, "light") && control(now, choice));
+        }
+        const same = await header();
         check(
-          "390px: the menu opens below the button, 160px wide, inside the viewport, nothing scrolls sideways",
-          bar.theme !== null &&
-            below.box.y >= bar.theme.y + bar.theme.height &&
-            near(below.box.width, 160) &&
-            below.box.x >= 0 &&
-            below.box.right <= below.viewport.width &&
-            near(below.box.right, bar.theme.x + bar.theme.width, 1) &&
-            (await header()).scroll <= bar.width,
-          { below, theme: bar.theme },
+          "390px: a tap goes to Dark, the next to Light, the next back to System; the header keeps its shape",
+          seen.every(Boolean) &&
+            JSON.stringify(same) === JSON.stringify(bar) &&
+            (await page.evaluate<number>("window.__themeWrites")) === 3,
+          { seen, same },
         );
-        await page
-          .getByRole("menuitemradio", { name: "Dark", exact: true })
-          .click();
-        await closed(page);
-        const dark = await state(page);
+        // Faster than the fade.
+        const at = bar.theme!;
+        await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+        for (let i = 0; i < 6; i++) {
+          await page.mouse.down();
+          await page.mouse.up();
+          await settle(40);
+        }
+        await rested(page);
+        const ended = await state(page);
         check(
-          "390px: Dark from the header; the button now named Theme: Dark with the Moon",
-          shows(dark, "Dark", "light") && control(dark, "Dark", false),
-          dark,
+          "390px: six quick taps all count, twice round to System",
+          (await page.evaluate<number>("window.__themeWrites")) === 9 &&
+            shows(ended, "System", "light") &&
+            control(ended, "System") &&
+            ended.background === paper.light,
+          ended,
         );
       } finally {
         await made.close();
       }
     });
 
-    // AC 10: keys, focus, `[`, an outside click, the wheel.
+    // Keys, focus and `[`.
     await step("keyboard", async () => {
-      const made = await context(1280, { colorScheme: "light" });
+      const made = await context(1280, {
+        colorScheme: "light",
+        initScripts: [writeCounter],
+      });
       try {
         const page = await open(made);
         const asideWidth = () =>
           page.evaluate<number>(
             "document.querySelector('aside').getBoundingClientRect().width",
           );
-        const at = async () => (await focus(page)).name;
-        // Radix gives focus back to the trigger in a timeout after the menu
-        // has unmounted, so the walk waits for it to arrive.
-        const back = async () => {
-          await closed(page);
-          await until(async () => (await focus(page)).role === "button");
-          return focus(page);
-        };
-        const opensOn = async (key: string) => {
-          await trigger(page).focus();
-          await page.keyboard.press(key);
-          return (await placed(page)) && (await at());
+        const at = async () => {
+          const where = await focus(page);
+          const now = await state(page);
+          return `${where.name}/${now.control?.says}`;
         };
 
-        const enter = await opensOn("Enter");
+        await radio(page, "System").focus();
         const walk: string[] = [];
         for (const key of [
+          "ArrowRight",
+          "ArrowRight",
           "ArrowDown",
-          "ArrowDown",
+          "ArrowLeft",
           "ArrowUp",
           "ArrowUp",
-          "Home",
-          "End",
         ]) {
           await page.keyboard.press(key);
+          await rested(page);
           walk.push(await at());
         }
-        await page.keyboard.press("Escape");
-        const escaped = await back();
-        const unchanged = await state(page);
+        const ring = await focus(page);
         check(
-          "Enter opens on System; ↓ wraps to Light, ↓ Dark, ↑ Light, ↑ wraps to System, Home Light, End System; Esc closes with no change, focus on the row with the accent ring",
-          enter === "System" &&
-            walk.join() === "Light,Dark,Light,System,Light,System" &&
-            escaped.name === "Theme: System" &&
-            escaped.outline === `solid 2px ${rgb("#0a64d6")}` &&
-            shows(unchanged, "System", "light"),
-          { enter, walk, escaped },
+          "→ and ↓ go on, ← and ↑ back, round both ends, each choosing what it lands on; the accent ring on it",
+          walk.join() ===
+            "Light/Light,Dark/Dark,System/System,Dark/Dark,Light/Light,System/System" &&
+            ring.outline === `solid 2px ${rgb("#0a64d6")}`,
+          { walk, ring },
         );
 
-        const space = await opensOn("Space");
-        await page.keyboard.press("Tab");
-        const tabbed = (await back()).name;
-        const down = await opensOn("ArrowDown");
-        check(
-          "Space and ↓ open on the checked item too; Tab closes, focus back on the row",
-          space === "System" && tabbed === "Theme: System" && down === "System",
-          { space, tabbed, down },
-        );
-
-        // `[` in the open menu: the sidebar stays as it is.
-        const width = await asideWidth();
-        await page.keyboard.press("[");
-        await settle(400);
-        check(
-          "[ inside the menu does nothing: the sidebar keeps its width and nothing is stored",
-          (await asideWidth()) === width &&
-            width === 216 &&
-            (await menu(page)) !== null &&
-            (await page.evaluate<string | null>(
-              "localStorage.getItem('ledger:sidebar')",
-            )) === null,
-          { width },
-        );
-
-        // ↑ to Dark, Enter chooses it.
-        await page.keyboard.press("ArrowUp");
+        // Held down, a key repeats: one step, or the page would flash.
+        const hold = async (key: string) => {
+          const writes = await page.evaluate<number>("window.__themeWrites");
+          for (let i = 0; i < 5; i++) await page.keyboard.down(key);
+          await page.keyboard.up(key);
+          await rested(page);
+          return (await page.evaluate<number>("window.__themeWrites")) - writes;
+        };
+        const held = await hold("ArrowRight");
+        const writes = await page.evaluate<number>("window.__themeWrites");
         await page.keyboard.press("Enter");
-        const chose = (await back()).name;
-        const dark = await state(page);
-        await opensOn("Enter");
-        const checked = await at();
         await page.keyboard.press("Space");
-        const same = (await back()).name;
         check(
-          "↑ then Enter chooses Dark, focus back on the row; it reopens on Dark; Space on Dark only closes",
-          chose === "Theme: Dark" &&
-            shows(dark, "Dark", "light") &&
-            checked === "Dark" &&
-            same === "Theme: Dark" &&
-            shows(await state(page), "Dark", "light"),
-          { chose, checked, same },
+          "a held arrow takes one step; Enter and Space on the chosen button write nothing",
+          held === 1 &&
+            (await at()) === "Light/Light" &&
+            (await page.evaluate<number>("window.__themeWrites")) === writes,
+          { held, at: await at() },
         );
 
-        // `[` outside the menu still toggles the sidebar.
-        await page.evaluate("document.activeElement.blur()");
+        // `[` folds the sidebar from in here, and the focus goes along.
         await page.keyboard.press("[");
         const folded = await until(async () => near(await asideWidth(), 60));
+        const onButton = await focus(page);
+        await page.keyboard.press("Enter");
+        await rested(page);
+        const entered = await at();
+        await page.keyboard.press("Space");
+        await rested(page);
+        const spaced = await at();
+        const heldEnter = await hold("Enter");
+        const afterHold = await at();
+        check(
+          "[ folds the sidebar, the focus on the one button; Enter and Space go to the next choice, a held Enter one step",
+          folded &&
+            onButton.name === "Theme: Light" &&
+            entered === "Theme: System/System" &&
+            spaced === "Theme: Dark/Dark" &&
+            heldEnter === 1 &&
+            afterHold === "Theme: Light/Light",
+          { onButton, entered, spaced, heldEnter, afterHold },
+        );
+        const column = page.evaluate<number[]>(columnTrace);
         await page.keyboard.press("[");
-        const unfolded = await until(async () => near(await asideWidth(), 216));
+        const seen = await column;
+        const back = await focus(page);
         check(
-          "[ outside the menu still folds and unfolds the sidebar",
-          folded && unfolded,
-        );
-
-        // The wheel under an open menu scrolls the page.
-        await page.setViewportSize({ width: 1280, height: 360 });
-        await settle(200);
-        await opensOn("Enter");
-        const tall = await page.evaluate<boolean>(
-          "document.documentElement.scrollHeight > innerHeight + 100",
-        );
-        await page.mouse.move(800, 200);
-        await page.mouse.wheel(0, 300);
-        const scrolled = await until(
-          async () => (await page.evaluate<number>("scrollY")) > 0,
-        );
-        check(
-          "the wheel scrolls the page while the menu is open, and the menu stays",
-          tall && scrolled && (await menu(page)) !== null,
-          { tall, scrolled },
-        );
-        await page.setViewportSize({ width: 1280, height: 900 });
-        await page.evaluate("scrollTo(0, 0)");
-        await settle(200);
-
-        // An outside click closes the menu and still lands.
-        await trigger(page).click();
-        await placed(page);
-        await page.getByRole("link", { name: "Locations" }).first().click();
-        let landed = true;
-        await page
-          .waitForURL(`${origin}/manage/locations`, { timeout: 8000 })
-          .catch(() => {
-            landed = false;
-          });
-        check(
-          "a click on Locations with the menu open closes it and opens Locations, the theme unchanged",
-          landed &&
-            (await closed(page)) &&
-            shows(await state(page), "Dark", "light"),
-          page.url(),
+          "[ again unfolds it, the focus on the chosen one of the three, and no row ever moved sideways",
+          near(await asideWidth(), 216) &&
+            back.role === "radio" &&
+            back.name === "Light" &&
+            seen.length === 1,
+          { back, seen },
         );
       } finally {
         await made.close();

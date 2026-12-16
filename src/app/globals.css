@@ -80,7 +80,7 @@ body {
   --geo-3: #c9c7bd; /* spine country-3 */
   --accent-soft: rgba(10, 100, 214, 0.1); /* 焦点光晕/选中淡底 */
   --strip-grain: rgba(255, 255, 255, 0.14); /* 稠密段细条纹(叠在三档灰之上) */
-  /* 地址条排序开关的轨道:浅色等于 hover-wash */
+  /* 地址条排序开关与 Theme 开关的轨道:浅色等于 hover-wash */
   --toggle-track: rgba(0, 0, 0, 0.04);
 }
 
@@ -140,14 +140,52 @@ body {
   --toggle-track: rgba(0, 0, 0, 0.4);
 }
 
-/* Theme 开关(DESIGN.md Components·Theme)把三个图标与三个值都画出来,
-   这里按 head 脚本写在 <html> 上的 data-theme 只显示一个(没有 = System),
-   所以 React 接手之前第一眼就对。不进 layer,好压过工具类的 display。 */
-html:not([data-theme="light"]) [data-theme-show="light"],
-html:not([data-theme="dark"]) [data-theme-show="dark"],
-html[data-theme="light"] [data-theme-show="system"],
-html[data-theme="dark"] [data-theme-show="system"] {
-  display: none;
+/* Theme 开关(DESIGN.md Components·Theme)第一眼就对,靠的是 head 脚本写在 <html> 上的
+   data-theme(没有 = System),不等 React 接手:三个按钮并排时,滑块停在第几格、哪个图标
+   用正文色由它定;只有一个按钮时三个图标叠在一处,选中的露在外面,另两个落下去看不见。
+   不进 layer,好压过工具类。 */
+html {
+  --theme-at: 2;
+}
+html[data-theme="light"] {
+  --theme-at: 0;
+}
+html[data-theme="dark"] {
+  --theme-at: 1;
+}
+html[data-theme="light"] [data-theme-pick="light"],
+html[data-theme="dark"] [data-theme-pick="dark"],
+html:not([data-theme]) [data-theme-pick="system"] {
+  color: var(--foreground);
+}
+/* 换的时候旧图标先落下去,新图标再升起来,两个不叠在一起。 */
+[data-theme-show] {
+  --turn: 80ms ease-in;
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity var(--turn),
+    transform var(--turn);
+}
+html[data-theme="light"] [data-theme-show="light"],
+html[data-theme="dark"] [data-theme-show="dark"],
+html:not([data-theme]) [data-theme-show="system"] {
+  --turn: 160ms cubic-bezier(0.2, 0, 0, 1) 80ms;
+  opacity: 1;
+  transform: none;
+}
+
+/* 换外观时整页从旧颜色淡到新颜色:head 脚本让上面的颜色 token 自己在 <html> 上从旧值走到
+   新值,页面一直是活的,照样能点。走的这一会儿(data-theme-fade)关掉别的过渡,否则自己带
+   颜色过渡的元素会慢半拍;开关的滑块和图标照动,只有要立刻换好时(none:后台的标签页、
+   减少动态效果)才一起关。自动填充的输入框从不关:它靠一个走不完的过渡压住浏览器涂的底色
+   (见下面的 .sentence-blank)。 */
+html[data-theme-fade],
+html[data-theme-fade] *:not([data-theme-thumb], [data-theme-show], :autofill),
+html[data-theme-fade] *::before,
+html[data-theme-fade] *::after,
+html[data-theme-fade="none"] :is([data-theme-thumb], [data-theme-show]) {
+  transition: none !important;
 }
 
 @theme inline {

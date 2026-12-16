@@ -226,7 +226,11 @@ const statePrelude = `
     return copy.textContent.trim();
   };
   const state = () => ({
-    toggle: [...document.querySelectorAll('[role="radio"][aria-checked="true"]')]
+    toggle: [
+      ...document.querySelectorAll(
+        '[aria-label="Order the strips by"] [role="radio"][aria-checked="true"]',
+      ),
+    ]
       .map(label)
       .join(" | "),
     strips: Object.fromEntries(
@@ -596,11 +600,17 @@ async function main() {
           ? "address"
           : "none";
     };
-    // The checked radio's label in a page's raw HTML, read the same way: the
-    // opening tag's own attributes say radio and checked, in any order, and
-    // the aria-hidden copy that holds the 500-weight width is left out.
-    const checkedIn = (raw: string) =>
-      [...raw.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+    // The checked radio's label in a page's raw HTML, read the same way: in the
+    // strips' own group (the sidebar's Theme is a radio group too; neither has
+    // a div inside), the opening tag's own attributes say radio and checked, in
+    // any order, and the aria-hidden copy that holds the 500-weight width is
+    // left out.
+    const checkedIn = (raw: string) => {
+      const group =
+        raw.match(
+          /<div\b[^>]*\baria-label="Order the strips by"[^>]*>([\s\S]*?)<\/div>/,
+        )?.[1] ?? "";
+      return [...group.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
         .filter(
           ([, attributes]) =>
             /\brole="radio"/.test(attributes) &&
@@ -615,6 +625,7 @@ async function main() {
             .replace(/<[^>]*>/g, "")
             .trim(),
         );
+    };
     const stored = async (made: Context) =>
       (await made.cookies()).find((cookie) => cookie.name === cookieName);
     // Seconds until a remembered Location expires, null without one, and
@@ -808,7 +819,9 @@ async function main() {
     // its track.
     const paint = (page: Page) =>
       page.evaluate(() => {
-        const group = document.querySelector('[role="radiogroup"]')!;
+        const group = document.querySelector(
+          '[aria-label="Order the strips by"]',
+        )!;
         const thumb = group.querySelector(':scope > span[aria-hidden="true"]')!;
         let base = "rgb(255, 255, 255)";
         for (let el = group.parentElement; el; el = el.parentElement) {
@@ -1238,7 +1251,9 @@ async function main() {
         const h2 = [...document.querySelectorAll("h2")].find(
           (h) => h.textContent === "Address space",
         )!;
-        const group = document.querySelector('[role="radiogroup"]')!;
+        const group = document.querySelector(
+          '[aria-label="Order the strips by"]',
+        )!;
         const legend = h2.parentElement!.querySelector(":scope > p")!;
         // Inline on purpose: a named helper here would reach the page wrapped
         // in the build's __name, which the page does not have.
@@ -1301,7 +1316,7 @@ async function main() {
           (h) => h.textContent === "Address space",
         )!;
         const group = document
-          .querySelector('[role="radiogroup"]')!
+          .querySelector('[aria-label="Order the strips by"]')!
           .getBoundingClientRect();
         const legend = h2
           .parentElement!.querySelector(":scope > p")!
@@ -1324,7 +1339,9 @@ async function main() {
 
       // 9. The thumb slides in 120ms, and each segment fades in again.
       const motion = await widePage.evaluate(async () => {
-        const group = document.querySelector('[role="radiogroup"]')!;
+        const group = document.querySelector(
+          '[aria-label="Order the strips by"]',
+        )!;
         const thumb = group.querySelector(":scope > span")!;
         const target = [
           ...group.querySelectorAll<HTMLElement>('[role="radio"]'),
@@ -1367,7 +1384,9 @@ async function main() {
       });
       const stillPage = await open(still);
       const instant = await stillPage.evaluate(async () => {
-        const group = document.querySelector('[role="radiogroup"]')!;
+        const group = document.querySelector(
+          '[aria-label="Order the strips by"]',
+        )!;
         const thumb = group.querySelector(":scope > span")!;
         const target = [
           ...group.querySelectorAll<HTMLElement>('[role="radio"]'),

@@ -27,7 +27,7 @@ import {
 import { IntentLink } from "@/components/app/intent-link";
 import { sheetKey } from "@/components/app/page-turn";
 import { Mark } from "@/components/app/mark";
-import { ThemeSwitch } from "@/components/app/theme-switch";
+import { ThemeButton, ThemeSwitch } from "@/components/app/theme-switch";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
@@ -148,7 +148,7 @@ const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-[6px] focus-visible:ring-accent-soft";
 
 // One sidebar row: 32px high, the 16px icon at the 36px leading column's x.
-// The nav rows and the Theme row above the footer share it.
+// The nav rows share it, and the Theme button of the collapsed sidebar.
 const sidebarRow =
   "flex h-8 items-center gap-2.5 rounded-md px-2.5 transition-colors duration-[120ms]";
 
@@ -276,11 +276,10 @@ export function AppShell({
         event.altKey
       )
         return;
-      // An open menu (the Theme menu) owns its keys, as an input does.
       const target = event.target as HTMLElement | null;
       if (
         target?.closest(
-          "input, textarea, select, [contenteditable], [role=combobox], [role=menu]",
+          "input, textarea, select, [contenteditable], [role=combobox]",
         )
       )
         return;
@@ -437,8 +436,9 @@ export function AppShell({
               {currentLabel}
             </span>
           ) : null}
-          {/* The sidebar's Theme row, on a phone: its menu opens below. */}
-          <ThemeSwitch variant="icon" className={iconButton} />
+          {/* The sidebar's Theme row, on a phone: one button, a tap moves to
+              the next theme. */}
+          <ThemeButton className={iconButton} iconClassName="size-3.5" />
           {/* The account's way in on a phone: the caption beside it says
               "Account" while that page is open. */}
           <IntentLink
@@ -669,16 +669,16 @@ export function AppShell({
             that scrolls there is none: the row still keeps its height and
             16px above it, so it never reads as one more feed. It is not a
             page, so it has no place in the nav and the pill never lands on it;
-            collapsed, only its icon stays, in the leading column. */}
+            collapsed, one button takes its place, in the leading column. */}
         <div className="grow" />
         <ThemeSwitch
-          variant="row"
           collapsed={collapsed}
           fade={fade}
-          className={cn(
+          className="mb-2 mt-4 shrink-0"
+          buttonClassName={cn(
             sidebarRow,
             focusRing,
-            "mb-2 mt-4 shrink-0 hover:bg-hover-wash",
+            "w-full text-muted-foreground hover:bg-hover-wash",
           )}
         />
 
