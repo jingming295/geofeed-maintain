@@ -12,11 +12,13 @@
 // the sign-in sentence. Select: nothing typed on a closed field changes it; the
 // search finds by code or name and Enter takes the highlighted row; no match
 // leaves the list open and submits nothing; the arrows, Escape and Tab; the
-// chosen row taken again is no change; a stored retired code opens highlighted,
-// its name cut and never the word; a press beside the list closes it and still
-// works; the page scrolls under it and the list follows. Forms: submitted by
-// their button and by Enter, once. Dialogs, all eight: the focus goes in, stays
-// in and comes back; Escape, a press outside, the close button and Cancel close
+// chosen row taken again is no change; autofill is none either; another window
+// taking over leaves an open list as it was; a stored retired code opens
+// highlighted, its name cut and never the word; a press beside the list closes
+// it and still works; the page scrolls under it and the list follows. Forms:
+// submitted by their button and by Enter, once; /account's Change too, refused
+// and accepted. Overview, which has no shared control: its strip's card.
+// Dialogs, all eight: the focus goes in, stays in and comes back; Escape, a press outside, the close button and Cancel close
 // one at rest, and nothing closes or resubmits one while its request runs; a
 // failure leaves it open with its fields; success closes it. The last city and
 // the last zipcode deleted: the focus on the form's field, the page not moved.
@@ -89,6 +91,7 @@ type Locator = {
   nth(index: number): Locator;
   locator(selector: string): Locator;
   getByRole(role: string, options?: object): Locator;
+  getByLabel(label: string, options?: object): Locator;
   getByText(text: string | RegExp, options?: object): Locator;
   filter(options: object): Locator;
   click(options?: object): Promise<void>;
@@ -436,22 +439,29 @@ async function main() {
         .getByLabel("I saved my recovery codes", { exact: true })
         .check();
       const first = await code(-1);
+      const digits = page.getByLabel("Six-digit authenticator code", {
+        exact: true,
+      });
       writes.length = 0;
-      // Five digits typed, the sixth by hand: the field submits itself at six,
-      // so the button is what submits a code that is refused first.
-      await page
-        .getByLabel("Six-digit authenticator code", { exact: true })
-        .fill("000");
+      // Six digits submit themselves, so three show what the button does: it
+      // submits the form, and the browser finds the field invalid.
+      await digits.evaluate((element) =>
+        element.addEventListener("invalid", () =>
+          element.setAttribute("data-refused", ""),
+        ),
+      );
+      await digits.fill("000");
       await verify.click();
-      const refused = writes.length;
-      await page
-        .getByLabel("Six-digit authenticator code", { exact: true })
-        .fill(first);
+      const refused = await until(
+        async () => (await digits.getAttribute("data-refused")) !== null,
+      );
+      const early = writes.length;
+      await digits.fill(first);
       await page.waitForURL(`${origin}/app`);
       check(
-        "an authenticator is set up with the shared field and buttons",
-        waits && refused === 0,
-        { waits, refused },
+        "Verify waits for the box, then submits the form; three digits are refused and six set up the authenticator",
+        waits && refused && early === 0,
+        { waits, refused, early },
       );
 
       await page.context().clearCookies();
@@ -570,6 +580,69 @@ async function main() {
           (await focused(page)) === country,
         { empty, stayed },
       );
+
+      // What the window's own blur does, in the order a browser does it: the
+      // focused element stays the page's, so nothing else tells the list.
+      await openList(page, country);
+      await page.keyboard.type("hong");
+      await until(
+        async () =>
+          (await highlighted(page).allInnerTexts()).join() === "Hong Kong",
+      );
+      await page.evaluate(`(() => {
+        const at = document.activeElement;
+        at.dispatchEvent(new FocusEvent("blur"));
+        at.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        window.dispatchEvent(new FocusEvent("blur"));
+      })()`);
+      await settle(300);
+      const away = {
+        open: await lists(page).count(),
+        search: await page
+          .getByRole("combobox", { name: "Search", exact: true })
+          .inputValue()
+          .catch(() => "gone"),
+        focus: await focused(page),
+        row: (await highlighted(page).allInnerTexts()).join(),
+      };
+      await page.keyboard.press("Escape");
+      check(
+        "another window taking over leaves the list open with its search, its row and the focus, and Escape still closes it",
+        away.open === 1 &&
+          away.search === "hong" &&
+          away.focus.endsWith("Search") &&
+          away.row === "Hong Kong" &&
+          (await closed(page)) &&
+          (await focused(page)) === country,
+        away,
+      );
+
+      // Autofill writes the hidden field a form would read, and the browser
+      // sends a trusted change. Typing there does the same, once the field's
+      // own focus handler is kept from passing the focus on.
+      await page.evaluate(
+        `window.addEventListener("focus", (event) => {
+          if (event.target === document.querySelector(":has(> ${country}) > textarea")) event.stopPropagation();
+        }, true)`,
+      );
+      await page.evaluate(`(() => {
+        const field = document.querySelector(":has(> ${country}) > textarea");
+        field.addEventListener("change", (event) => { window.__filled ??= event.isTrusted + " " + field.value; }, true);
+        field.focus();
+        field.select();
+      })()`);
+      await page.keyboard.type("US");
+      await page.evaluate("document.activeElement.blur()");
+      await settle(300);
+      const filled = await page.evaluate<string>("window.__filled");
+      check(
+        "autofill writing the hidden field changes nothing, here or below",
+        filled === "true US" &&
+          (await field.innerText()) === "Hong Kong" &&
+          (await page.locator("#city-subdivision").innerText()) === subdivision,
+        { filled, now: await field.innerText() },
+      );
+
       await openList(page, country);
       const fresh = await page
         .getByRole("combobox", { name: "Search", exact: true })
@@ -704,6 +777,122 @@ async function main() {
       check(
         "taking it again keeps it",
         (await field.innerText()).includes("retired"),
+      );
+      await page.context().close();
+    });
+
+    // Overview has none of the shared controls, so its strip is worked instead.
+    await step("overview", async () => {
+      const page = await open(owner.token);
+      await page.goto(`${origin}/app`);
+      const strip = page.getByRole("group", { name: /^AS64510 address space/ });
+      await strip.waitFor();
+      const copy = button(page, "Copy line");
+      const gone = () => until(async () => (await copy.count()) === 0);
+      // Until the page answers, a key does nothing: try again.
+      const byKey = await until(async () => {
+        await strip.focus();
+        await page.keyboard.press("Home");
+        await page.keyboard.press("Enter");
+        return until(() => copy.isVisible(), 500);
+      }, 10_000);
+      await page.keyboard.press("Escape");
+      const back =
+        (await gone()) &&
+        (await strip.evaluate((element) => element === document.activeElement));
+      const at = await strip.boundingBox();
+      assert.ok(at);
+      await page.mouse.click(at.x + at.width / 2, at.y + 16);
+      const byPress = await until(() => copy.isVisible());
+      await page.keyboard.press("Escape");
+      check(
+        "on Overview a block of the strip opens its card by Enter and by a press, and Escape closes it",
+        byKey && back && byPress && (await gone()),
+        { byKey, back, byPress },
+      );
+      await page.context().close();
+    });
+
+    /* ---- The account page's form ---- */
+    await step("account", async () => {
+      const person = await account();
+      const page = await open(person.token);
+      await page.goto(`${origin}/account`);
+      const toggle = page.locator('button[aria-label="Change password"]');
+      const form = page.getByRole("form", { name: "Change password" });
+      const current = form.getByLabel("Current password", { exact: true });
+      const fresh = form.getByLabel("New password", { exact: true });
+      const submit = form.getByRole("button", {
+        name: "Change password",
+        exact: true,
+      });
+      const says = (text: string) =>
+        until(() => page.getByText(text, { exact: true }).isVisible());
+      const show = () =>
+        until(async () => {
+          if ((await toggle.getAttribute("aria-expanded")) !== "true")
+            await toggle.click();
+          return until(
+            () => current.evaluate((e) => e === document.activeElement),
+            500,
+          );
+        }, 10_000);
+      await toggle.waitFor();
+      writes.length = 0;
+      const shown = await show();
+      await page
+        .locator("label")
+        .filter({ hasText: /^New password$/ })
+        .click();
+      const named = await fresh.evaluate((e) => e === document.activeElement);
+      const next = `${password} 2`;
+
+      await current.fill(password);
+      await fresh.fill("too short");
+      await page.keyboard.press("Enter");
+      const short = await says("Use 12–128 characters for your new password.");
+      const unsent = writes.length;
+      expected = true;
+      await current.fill("not the password");
+      await fresh.fill(next);
+      await submit.click();
+      const wrong = await says(
+        "Your current password didn't match. Nothing changed.",
+      );
+      const kept = await until(() =>
+        current.evaluate((e) => e === document.activeElement),
+      );
+      expected = false;
+      check(
+        "on /account Change opens on its first field, a label leads to its own, and a refusal by Enter or by the button says why and keeps the form",
+        shown && named && short && unsent === 0 && wrong && kept,
+        { shown, named, short, unsent, wrong, kept },
+      );
+
+      await current.fill(password);
+      await fresh.fill(next);
+      await fresh.focus();
+      await page.keyboard.press("Enter");
+      const byEnter =
+        (await says("Password changed.")) &&
+        (await until(async () => (await form.count()) === 0));
+      const again = await show();
+      await current.fill(next);
+      await fresh.fill(password);
+      await submit.click();
+      const byButton =
+        (await says("Password changed.")) &&
+        (await until(async () => (await form.count()) === 0)) &&
+        (await until(() =>
+          toggle.evaluate((e) => e === document.activeElement),
+        ));
+      const sent = writes.filter(
+        (path) => path === "/api/identity/change-password",
+      ).length;
+      check(
+        "the password changes by Enter and by the button, one request each, and the focus is back on Change",
+        byEnter && again && byButton && sent === 3,
+        { byEnter, again, byButton, sent },
       );
       await page.context().close();
     });

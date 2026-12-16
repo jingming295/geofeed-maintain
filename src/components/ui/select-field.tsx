@@ -90,9 +90,15 @@ export function SelectField({
           // Only a row chosen in the open list is a change. Typing on the
           // closed field, a form reset or the browser's autofill is not: a
           // cascade clears the levels below on every change, and a stored
-          // retired code once cleared is never offered again.
-          if (details.reason !== "item-press") details.cancel();
+          // retired code once cleared is never offered again. Autofill calls
+          // itself an "item-press" too, but only a real one carries its event.
+          if (details.reason !== "item-press" || !details.event)
+            details.cancel();
           else onChange(next === NONE || next === null ? "" : next);
+        }}
+        onOpenChange={(_, details) => {
+          // Another window taking over keeps the list, its search and its place.
+          if (details.reason === "window-blur") details.cancel();
         }}
         items={rows}
         filter={matches}
