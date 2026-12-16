@@ -27,6 +27,8 @@ body {
 }
 
 :root {
+  /* 滚动条等浏览器自己画的部分跟着页面的深浅 */
+  color-scheme: light;
   --radius: 8px;
   /* Ledger 暖纸色板 — 唯一来源: ux-ledger-app-shell/DESIGN.md frontmatter */
   --background: #f5f4f0; /* canvas */
@@ -83,6 +85,7 @@ body {
 }
 
 .dark {
+  color-scheme: dark;
   --background: #1a1917; /* 暖墨纸面:与浅色同一色相,不再是冷灰 */
   --foreground: #f2f1ec;
   --card: #24231f;
@@ -135,6 +138,16 @@ body {
   /* 开关轨道是嵌进纸面的槽:叠在纸面上约 #100f0e,比纸面暗,
      滑块(--card)对它 ≈1.22:1,与浅色的 1.20:1 一样凸起 */
   --toggle-track: rgba(0, 0, 0, 0.4);
+}
+
+/* Theme 开关(DESIGN.md Components·Theme)把三个图标与三个值都画出来,
+   这里按 head 脚本写在 <html> 上的 data-theme 只显示一个(没有 = System),
+   所以 React 接手之前第一眼就对。不进 layer,好压过工具类的 display。 */
+html:not([data-theme="light"]) [data-theme-show="light"],
+html:not([data-theme="dark"]) [data-theme-show="dark"],
+html[data-theme="light"] [data-theme-show="system"],
+html[data-theme="dark"] [data-theme-show="system"] {
+  display: none;
 }
 
 @theme inline {

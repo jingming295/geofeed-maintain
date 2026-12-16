@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -595,9 +596,11 @@ export function PrefixManager({
   // Set on mount, cleared on unmount, and checked after every await of the
   // reads and writes that outlive a render (the list's reads, the deep-link
   // chase, Replace…): leaving the page stops them instead of reading on into a
-  // component nobody sees.
+  // component nobody sees. A layout effect, so it is cleared as the page leaves
+  // the document: React may hold a passive cleanup back until the page turn has
+  // ended, and an answer arriving during the turn would still read on.
   const alive = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;

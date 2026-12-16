@@ -27,6 +27,7 @@ import {
 import { IntentLink } from "@/components/app/intent-link";
 import { sheetKey } from "@/components/app/page-turn";
 import { Mark } from "@/components/app/mark";
+import { ThemeSwitch } from "@/components/app/theme-switch";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
@@ -38,7 +39,8 @@ export type ShellNavItem = { href: string; label: string };
  * keeps a fixed 36px leading column (mark, icon, feed bar, avatar) at the same
  * x in both states, so collapsing only hides what sits to the right of it —
  * nothing jumps or disappears. Below md (768px) the sidebar is hidden; a top
- * bar and a wrapping nav row keep every destination and the sign-out reachable.
+ * bar and a wrapping nav row keep every destination, the theme and the
+ * sign-out reachable.
  */
 
 /*
@@ -144,6 +146,11 @@ const sidebarPref = {
 // 2px solid accent ring (offset 2px); the accent-soft halo is decoration.
 const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-[6px] focus-visible:ring-accent-soft";
+
+// One sidebar row: 32px high, the 16px icon at the 36px leading column's x.
+// The nav rows and the Theme row above the footer share it.
+const sidebarRow =
+  "flex h-8 items-center gap-2.5 rounded-md px-2.5 transition-colors duration-[120ms]";
 
 // Icons belong to the shell, not the nav contract: the layout still sends
 // `{href, label}` only, so an unknown destination simply gets the overview
@@ -265,10 +272,11 @@ export function AppShell({
         event.altKey
       )
         return;
+      // An open menu (the Theme menu) owns its keys, as an input does.
       const target = event.target as HTMLElement | null;
       if (
         target?.closest(
-          "input, textarea, select, [contenteditable], [role=combobox]",
+          "input, textarea, select, [contenteditable], [role=combobox], [role=menu]",
         )
       )
         return;
@@ -408,9 +416,9 @@ export function AppShell({
         {motionCss}
       </style>
 
-      {/* Below md the sidebar is hidden: a top bar (mark + account) and a
-          wrapping nav row keep every destination reachable, no horizontal
-          scrolling. */}
+      {/* Below md the sidebar is hidden: a top bar (mark + theme + account)
+          and a wrapping nav row keep every destination reachable, no
+          horizontal scrolling. */}
       <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-3 md:hidden">
         <div className="flex min-w-0 items-center gap-2">
           <Mark />
@@ -425,6 +433,8 @@ export function AppShell({
               {currentLabel}
             </span>
           ) : null}
+          {/* The sidebar's Theme row, on a phone: its menu opens below. */}
+          <ThemeSwitch variant="icon" className={iconButton} />
           {/* The account's way in on a phone: the caption beside it says
               "Account" while that page is open. */}
           <IntentLink
@@ -553,7 +563,8 @@ export function AppShell({
                 aria-label={collapsed ? item.label : undefined}
                 title={collapsed ? item.label : undefined}
                 className={cn(
-                  "relative flex h-8 items-center gap-2.5 rounded-md px-2.5 transition-colors duration-[120ms]",
+                  "relative",
+                  sidebarRow,
                   focusRing,
                   active ? "font-medium" : "hover:bg-hover-wash",
                 )}
@@ -649,12 +660,30 @@ export function AppShell({
           </div>
         ) : null}
 
+        {/* Theme: a row of its own right above the footer's divider (8px
+            between), pushed down by the free space before it. In a sidebar
+            that scrolls there is none: the row still keeps its height and
+            16px above it, so it never reads as one more feed. It is not a
+            page, so it has no place in the nav and the pill never lands on it;
+            collapsed, only its icon stays, in the leading column. */}
+        <div className="grow" />
+        <ThemeSwitch
+          variant="row"
+          collapsed={collapsed}
+          fade={fade}
+          className={cn(
+            sidebarRow,
+            focusRing,
+            "mb-2 mt-4 shrink-0 hover:bg-hover-wash",
+          )}
+        />
+
         {/* Footer: always one row — the chip keeps its leading-column slot in
             both states and the sign-out keeps the right edge while expanded;
             collapsed, only the email block and the sign-out recede (the faded,
             inert sign-out sits past the sidebar's clipped edge). The row's
             aria-label keeps the account readable when collapsed. */}
-        <div className="mt-auto flex items-center gap-2 border-t border-sidebar-border px-0.5 pt-4">
+        <div className="flex items-center gap-2 border-t border-sidebar-border px-0.5 pt-4">
           {/* The account row opens the account page and is marked current
               there. The nav pill moves by row index, so the row carries its own
               current look: expanded, the white slab lies under the whole row;
