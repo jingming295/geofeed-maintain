@@ -48,12 +48,12 @@ const countries = [
 test("a picker offers only valid codes", () => {
   // Nothing selected, as a new city or zipcode starts: no retired code at all.
   assert.deepEqual(subdivisionOptions(hongKong, ""), [
-    { value: "KKC", label: "Kowloon City (KKC)" },
-    { value: "NTW", label: "Tsuen Wan District (NTW)" },
+    { value: "KKC", label: "Kowloon City (KKC)", keywords: ["KKC"] },
+    { value: "NTW", label: "Tsuen Wan District (NTW)", keywords: ["NTW"] },
   ]);
   assert.deepEqual(countryOptions(countries, ""), [
-    { value: "HK", label: "Hong Kong" },
-    { value: "US", label: "United States" },
+    { value: "HK", label: "Hong Kong", keywords: ["HK"] },
+    { value: "US", label: "United States", keywords: ["US"] },
   ]);
   // A valid selection changes nothing.
   assert.deepEqual(
@@ -67,15 +67,25 @@ test("a stored retired value stays selected and marked, and only it", () => {
   // NIS, retired too but not stored, is not. The mark is its own field, never
   // part of the label, so the picker can draw it apart from the label's text.
   assert.deepEqual(subdivisionOptions(hongKong, "NKT"), [
-    { value: "KKC", label: "Kowloon City (KKC)" },
-    { value: "NKT", label: "Kwai Tsing District (NKT)", mark: "retired" },
-    { value: "NTW", label: "Tsuen Wan District (NTW)" },
+    { value: "KKC", label: "Kowloon City (KKC)", keywords: ["KKC"] },
+    {
+      value: "NKT",
+      label: "Kwai Tsing District (NKT)",
+      mark: "retired",
+      keywords: ["NKT"],
+    },
+    { value: "NTW", label: "Tsuen Wan District (NTW)", keywords: ["NTW"] },
   ]);
   // A retired country or region is marked the same way after its name.
   assert.deepEqual(countryOptions(countries, "AN"), [
-    { value: "AN", label: "Netherlands Antilles", mark: "retired" },
-    { value: "HK", label: "Hong Kong" },
-    { value: "US", label: "United States" },
+    {
+      value: "AN",
+      label: "Netherlands Antilles",
+      mark: "retired",
+      keywords: ["AN"],
+    },
+    { value: "HK", label: "Hong Kong", keywords: ["HK"] },
+    { value: "US", label: "United States", keywords: ["US"] },
   ]);
   // Once the user picks another value, the retired one leaves the list.
   assert.ok(

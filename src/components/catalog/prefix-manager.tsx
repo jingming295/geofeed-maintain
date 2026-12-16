@@ -402,7 +402,7 @@ function RetiredSubdivisionForm({
         );
       }}
     >
-      <Label htmlFor={id}>
+      <Label id={`${id}-label`} htmlFor={id}>
         {/* One inline run: the label lays its children out as flex items. */}
         <span>
           {describeLocation(
@@ -421,6 +421,7 @@ function RetiredSubdivisionForm({
         <div className="w-full min-w-0 sm:w-[320px]">
           <SelectField
             id={id}
+            aria-labelledby={`${id}-label`}
             value={value}
             onChange={setValue}
             options={options}

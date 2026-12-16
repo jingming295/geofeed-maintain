@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { noteText } from "@/components/app/page-header";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select-field";
@@ -152,18 +152,43 @@ export function LocationFields({
   const subdivisions = useSubdivisions(value.countryCode);
   const subdivisionsPending =
     Boolean(value.countryCode) && (subdivisions.loading || subdivisions.failed);
-  const cityOptions = (cities ?? []).filter(
-    (city) =>
-      city.countryCode === value.countryCode &&
-      (city.subdivisionCode ?? "") === value.subdivisionCode,
+  const countrySelectOptions = useMemo(
+    () => countryOptions(countries ?? [], value.countryCode),
+    [countries, value.countryCode],
+  );
+  const subdivisionSelectOptions = useMemo(
+    () =>
+      subdivisionFieldOptions(
+        subdivisions.subdivisions,
+        value.subdivisionCode,
+        subdivisionsPending,
+      ),
+    [subdivisions.subdivisions, value.subdivisionCode, subdivisionsPending],
+  );
+  const citySelectOptions = useMemo(
+    () =>
+      (cities ?? [])
+        .filter(
+          (city) =>
+            city.countryCode === value.countryCode &&
+            (city.subdivisionCode ?? "") === value.subdivisionCode,
+        )
+        .map((city) => ({ value: city.id, label: city.name })),
+    [cities, value.countryCode, value.subdivisionCode],
   );
   // A zipcode stores its own country/subdivision/city, and the API requires the
   // submitted location to match all of them, so only exact matches are offered.
-  const zipcodeOptions = (zipcodes ?? []).filter(
-    (zipcode) =>
-      zipcode.countryCode === value.countryCode &&
-      (zipcode.subdivisionCode ?? "") === value.subdivisionCode &&
-      (zipcode.cityId ?? "") === value.cityId,
+  const zipcodeSelectOptions = useMemo(
+    () =>
+      (zipcodes ?? [])
+        .filter(
+          (zipcode) =>
+            zipcode.countryCode === value.countryCode &&
+            (zipcode.subdivisionCode ?? "") === value.subdivisionCode &&
+            (zipcode.cityId ?? "") === value.cityId,
+        )
+        .map((zipcode) => ({ value: zipcode.id, label: zipcode.code })),
+    [zipcodes, value.countryCode, value.subdivisionCode, value.cityId],
   );
 
   // One shrinkable column on a phone, as the two are from sm: a long name
@@ -172,9 +197,12 @@ export function LocationFields({
   return (
     <div className="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
       <div className="space-y-1.5">
-        <Label htmlFor={`${id}-country`}>Country or region</Label>
+        <Label id={`${id}-country-label`} htmlFor={`${id}-country`}>
+          Country or region
+        </Label>
         <SelectField
           id={`${id}-country`}
+          aria-labelledby={`${id}-country-label`}
           value={value.countryCode}
           disabled={disabled || countries === null}
           placeholder={
@@ -182,7 +210,7 @@ export function LocationFields({
               ? "Select a country or region"
               : "No country or region"
           }
-          options={countryOptions(countries ?? [], value.countryCode)}
+          options={countrySelectOptions}
           onChange={(countryCode) =>
             // A new country invalidates everything below it, including a city
             // that belonged to the previous one.
@@ -192,17 +220,16 @@ export function LocationFields({
       </div>
 
       <div className="space-y-1.5">
-        <Label htmlFor={`${id}-subdivision`}>Subdivision</Label>
+        <Label id={`${id}-subdivision-label`} htmlFor={`${id}-subdivision`}>
+          Subdivision
+        </Label>
         <SelectField
           id={`${id}-subdivision`}
+          aria-labelledby={`${id}-subdivision-label`}
           value={value.subdivisionCode}
           disabled={disabled || !value.countryCode || subdivisionsPending}
           placeholder="No subdivision"
-          options={subdivisionFieldOptions(
-            subdivisions.subdivisions,
-            value.subdivisionCode,
-            subdivisionsPending,
-          )}
+          options={subdivisionSelectOptions}
           onChange={(subdivisionCode) =>
             onChange({ ...value, subdivisionCode, cityId: "", zipcodeId: "" })
           }
@@ -216,18 +243,18 @@ export function LocationFields({
 
       {withCity ? (
         <div className="space-y-1.5">
-          <Label htmlFor={`${id}-city`}>City (optional)</Label>
+          <Label id={`${id}-city-label`} htmlFor={`${id}-city`}>
+            City (optional)
+          </Label>
           <SelectField
             id={`${id}-city`}
+            aria-labelledby={`${id}-city-label`}
             value={value.cityId}
             disabled={
-              disabled || !value.countryCode || cityOptions.length === 0
+              disabled || !value.countryCode || citySelectOptions.length === 0
             }
             placeholder="No city"
-            options={cityOptions.map((city) => ({
-              value: city.id,
-              label: city.name,
-            }))}
+            options={citySelectOptions}
             onChange={(cityId) => onChange({ ...value, cityId, zipcodeId: "" })}
           />
         </div>
@@ -235,18 +262,18 @@ export function LocationFields({
 
       {withZipcode ? (
         <div className="space-y-1.5">
-          <Label htmlFor={`${id}-zipcode`}>Zipcode (optional)</Label>
+          <Label id={`${id}-zipcode-label`} htmlFor={`${id}-zipcode`}>
+            Zipcode (optional)
+          </Label>
           <SelectField
             id={`${id}-zipcode`}
+            aria-labelledby={`${id}-zipcode-label`}
             value={value.zipcodeId}
             disabled={
-              disabled || !value.countryCode || zipcodeOptions.length === 0
+              disabled || !value.countryCode || zipcodeSelectOptions.length === 0
             }
             placeholder="No zipcode"
-            options={zipcodeOptions.map((zipcode) => ({
-              value: zipcode.id,
-              label: zipcode.code,
-            }))}
+            options={zipcodeSelectOptions}
             onChange={(zipcodeId) => onChange({ ...value, zipcodeId })}
           />
         </div>

@@ -133,7 +133,7 @@ export function OperatorLog({
                   </span>
                   <span className="hidden group-open:inline">Show fewer</span>
                 </summary>
-                <ol className="mt-2">
+                <ol start={foldAfter + 1} className="mt-2">
                   {events.slice(foldAfter).map((event) => (
                     <LogRow key={event.id} event={event} today={today} />
                   ))}

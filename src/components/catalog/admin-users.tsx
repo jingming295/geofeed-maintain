@@ -1501,8 +1501,12 @@ export function AdminUsers() {
           <Dialog
             open={resetOpen}
             dismissible={!resetBusy}
-            onOpenChange={(open) => {
-              if (!resetBusy) setResetOpen(open);
+            onOpenChange={(open, details) => {
+              if (resetBusy && !open) {
+                details.cancel();
+                return;
+              }
+              setResetOpen(open);
             }}
           >
             <DialogContent>
@@ -1578,8 +1582,12 @@ export function AdminUsers() {
           <Dialog
             open={disableOpen}
             dismissible={!disableBusy}
-            onOpenChange={(open) => {
-              if (!disableBusy) setDisableOpen(open);
+            onOpenChange={(open, details) => {
+              if (disableBusy && !open) {
+                details.cancel();
+                return;
+              }
+              setDisableOpen(open);
             }}
           >
             <DialogContent>
@@ -1632,8 +1640,12 @@ export function AdminUsers() {
           <Dialog
             open={enableOpen}
             dismissible={!enableBusy}
-            onOpenChange={(open) => {
-              if (!enableBusy) setEnableOpen(open);
+            onOpenChange={(open, details) => {
+              if (enableBusy && !open) {
+                details.cancel();
+                return;
+              }
+              setEnableOpen(open);
             }}
           >
             <DialogContent>
@@ -1684,8 +1696,12 @@ export function AdminUsers() {
           <Dialog
             open={asnDeleteTarget !== null}
             dismissible={!asnDeleteBusy}
-            onOpenChange={(open) => {
-              if (!asnDeleteBusy && !open) setAsnDeleteTarget(null);
+            onOpenChange={(open, details) => {
+              if (asnDeleteBusy && !open) {
+                details.cancel();
+                return;
+              }
+              if (!open) setAsnDeleteTarget(null);
             }}
           >
             <DialogContent>
@@ -1739,8 +1755,12 @@ export function AdminUsers() {
           <Dialog
             open={asnBlockTarget !== null}
             dismissible={!asnBlockBusy}
-            onOpenChange={(open) => {
-              if (!asnBlockBusy && !open) setAsnBlockTarget(null);
+            onOpenChange={(open, details) => {
+              if (asnBlockBusy && !open) {
+                details.cancel();
+                return;
+              }
+              if (!open) setAsnBlockTarget(null);
             }}
           >
             <DialogContent>
@@ -1798,63 +1818,74 @@ export function AdminUsers() {
             </DialogContent>
           </Dialog>
 
-          <Dialog
-            open={deleteOpen}
-            dismissible={!deleteBusy}
-            onOpenChange={(open) => {
-              if (!deleteBusy) setDeleteOpen(open);
-            }}
-          >
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Delete this account</DialogTitle>
-                <DialogDescription>
-                  The account is soft-deleted: its <code>f_</code> link stops
-                  being served on the very next request, the AS number address
-                  follows only when no other active account still manages that
-                  number, every session is revoked, and it disappears from this
-                  directory. Nothing is erased — the account row, every ASN
-                  record, every version, every file and every annotation are
-                  kept — but restoring a deleted account is not offered here, so
-                  treat this as the end of the account.
-                </DialogDescription>
-              </DialogHeader>
-              <form
-                className="space-y-3"
-                onSubmit={(event) => void deleteAccount(event)}
-              >
-                <p className={noteText}>
-                  The action is stored with your account, this account and the
-                  time in the audit record. It is not a disable: a disabled
-                  account can be enabled again, a deleted one cannot be restored
-                  from this page. You cannot delete your own account.
-                </p>
-                <DialogFooter>
-                  <Button
-                    type="submit"
-                    variant="destructive"
-                    disabled={deleteBusy}
-                  >
-                    {deleteBusy ? <Spinner /> : null}
-                    {deleteBusy ? "Deleting…" : "Delete account"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={deleteBusy}
-                    onClick={() => setDeleteOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                </DialogFooter>
-              </form>
-              <p role="status" aria-live="polite" className={liveLine}>
-                {deleteMessage}
-              </p>
-            </DialogContent>
-          </Dialog>
         </section>
       ) : null}
+
+      <Dialog
+        open={deleteOpen}
+        dismissible={!deleteBusy}
+        onOpenChange={(open, details) => {
+          if (deleteBusy && !open) {
+            details.cancel();
+            return;
+          }
+          setDeleteOpen(open);
+        }}
+      >
+        <DialogContent
+          // On cancel, leave default focus return to the Delete account button;
+          // on success `selected` unmounts that section, so fall back to search.
+          finalFocus={
+            selected ? undefined : () => document.getElementById("user-search")
+          }
+        >
+          <DialogHeader>
+            <DialogTitle>Delete this account</DialogTitle>
+            <DialogDescription>
+              The account is soft-deleted: its <code>f_</code> link stops being
+              served on the very next request, the AS number address follows
+              only when no other active account still manages that number, every
+              session is revoked, and it disappears from this directory. Nothing
+              is erased — the account row, every ASN record, every version,
+              every file and every annotation are kept — but restoring a deleted
+              account is not offered here, so treat this as the end of the
+              account.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(event) => void deleteAccount(event)}
+          >
+            <p className={noteText}>
+              The action is stored with your account, this account and the time
+              in the audit record. It is not a disable: a disabled account can
+              be enabled again, a deleted one cannot be restored from this page.
+              You cannot delete your own account.
+            </p>
+            <DialogFooter>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={deleteBusy}
+              >
+                {deleteBusy ? <Spinner /> : null}
+                {deleteBusy ? "Deleting…" : "Delete account"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deleteBusy}
+                onClick={() => setDeleteOpen(false)}
+              >
+                Cancel
+              </Button>
+            </DialogFooter>
+          </form>
+          <p role="status" aria-live="polite" className={liveLine}>
+            {deleteMessage}
+          </p>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

@@ -389,7 +389,7 @@ export function AdminDictionary() {
                   <p id={confirmNoteId} className={noteText}>
                     {confirmNote}
                   </p>
-                  <div className="flex items-center gap-2">
+                  <div className="relative flex items-center gap-2">
                     {/* The box's edge is ink-secondary, not the hairline, so
                         the unticked box stands at least 3:1 against the
                         sunken ground (WCAG 2.2 non-text contrast). */}

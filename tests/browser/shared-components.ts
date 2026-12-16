@@ -37,7 +37,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hash } from "@node-rs/argon2";
 import { generate } from "otplib";
-import type { Pool, PoolConfig } from "pg";
+import type { Pool, PoolClient, PoolConfig } from "pg";
 import { quoteSchema } from "../../src/infra/db/migrate";
 import locations from "../../seed/locations.json";
 import { testSchema } from "../postgres/catalog-fixture";
@@ -46,7 +46,7 @@ const database = process.env.PG_TEST_DATABASE_URL ?? "";
 assert.match(new URL(database).pathname, /^\/geofeed_test_[a-z0-9_]+$/);
 const engine = process.env.SHARED_BROWSER ?? "chromium";
 assert.match(engine, /^(chromium|firefox|webkit)$/);
-const port = 34593;
+const port = Number(process.env.SHARED_PORT) || 34593;
 const origin = `https://localhost:${port}`;
 const password = "Shared components test password";
 
@@ -190,17 +190,8 @@ async function main() {
   const pg = load("pg") as { Pool: new (config: PoolConfig) => Pool };
   const OriginalPool = pg.Pool;
   const setup = new OriginalPool({ connectionString: database });
-  const admin = await setup.connect();
-  const schema = await testSchema(admin, "browser_shared");
-  pg.Pool = class extends (OriginalPool as new (config: PoolConfig) => Pool) {
-    constructor(config: PoolConfig) {
-      super({
-        ...config,
-        options: `-c search_path=${schema} -c timezone=UTC`,
-      });
-    }
-  } as typeof pg.Pool;
-
+  let adminCleanup: PoolClient | undefined;
+  let schema: string | undefined;
   let browser: Browser | undefined;
   let server: Server | undefined;
   let next:
@@ -212,6 +203,19 @@ async function main() {
     | undefined;
   const errors: string[] = [];
   try {
+    const admin = await setup.connect();
+    adminCleanup = admin;
+    schema = await testSchema(admin, "browser_shared");
+    const activeSchema = schema;
+    pg.Pool = class extends (OriginalPool as new (config: PoolConfig) => Pool) {
+      constructor(config: PoolConfig) {
+        super({
+          ...config,
+          options: `-c search_path=${activeSchema} -c timezone=UTC`,
+        });
+      }
+    } as typeof pg.Pool;
+
     const row = async <T>(sql: string, values: unknown[] = []) =>
       (await admin.query(sql, values)).rows[0] as T;
 
@@ -408,73 +412,112 @@ async function main() {
     await step("sign-in", async () => {
       const person = await account();
       const page = await open(null);
-      const answer = await page.request.post(`${origin}/api/identity/login`, {
-        headers: { Origin: origin },
-        data: { email: person.email, password },
-      });
-      assert.equal(answer.status(), 200);
-      await page.goto(`${origin}/identity/mfa`);
-      await button(page, "Set up an authenticator app").click();
-      const secret = new URL(
-        await page
-          .getByLabel("Authenticator setup", { exact: true })
-          .inputValue(),
-      ).searchParams.get("secret");
-      assert.ok(secret);
-      // Codes count 30-second steps and each works once: the two used here are
-      // the last step's and this one's, with room to spare before the next.
-      const left = 30_000 - (Date.now() % 30_000);
-      if (left < 15_000) await settle(left + 200);
-      const code = (offset: number) =>
-        generate({
-          secret,
-          epoch: Math.floor(Date.now() / 30000) * 30 + offset * 30,
-          algorithm: "sha1",
-          digits: 6,
-          period: 30,
+      try {
+        const answer = await page.request.post(`${origin}/api/identity/login`, {
+          headers: { Origin: origin },
+          data: { email: person.email, password },
         });
-      const verify = button(page, "Verify");
-      const waits = await verify.isDisabled();
-      await page
-        .getByLabel("I saved my recovery codes", { exact: true })
-        .check();
-      const first = await code(-1);
-      const digits = page.getByLabel("Six-digit authenticator code", {
-        exact: true,
-      });
-      writes.length = 0;
-      // Six digits submit themselves, so three show what the button does: it
-      // submits the form, and the browser finds the field invalid.
-      await digits.evaluate((element) =>
-        element.addEventListener("invalid", () =>
-          element.setAttribute("data-refused", ""),
-        ),
-      );
-      await digits.fill("000");
-      await verify.click();
-      const refused = await until(
-        async () => (await digits.getAttribute("data-refused")) !== null,
-      );
-      const early = writes.length;
-      await digits.fill(first);
-      await page.waitForURL(`${origin}/app`);
-      check(
-        "Verify waits for the box, then submits the form; three digits are refused and six set up the authenticator",
-        waits && refused && early === 0,
-        { waits, refused, early },
-      );
+        assert.equal(answer.status(), 200);
+        await page.goto(`${origin}/identity/mfa`);
+        const startMfa = button(page, "Set up an authenticator app");
+        await startMfa.waitFor();
+        let releaseBegin = () => {};
+        const beginHeld = new Promise<void>(
+          (resolve) => (releaseBegin = resolve),
+        );
+        let beginContinued = () => {};
+        const beginDone = new Promise<void>(
+          (resolve) => (beginContinued = resolve),
+        );
+        let beginSeen = false;
+        let asyncButtonQuiet = false;
+        await page.route(/\/api\/identity\/mfa\/begin$/, async (route) => {
+          beginSeen = true;
+          await beginHeld;
+          try {
+            await route.continue();
+          } finally {
+            beginContinued();
+          }
+        });
+        try {
+          await startMfa.click();
+          const arrived = await until(async () => beginSeen);
+          const pendingAttr = await startMfa.getAttribute("data-pending");
+          const busyAttr = await startMfa.getAttribute("aria-busy");
+          asyncButtonQuiet =
+            arrived && pendingAttr === null && busyAttr === null;
+        } finally {
+          releaseBegin();
+          if (beginSeen) await beginDone;
+          await page.unroute(/\/api\/identity\/mfa\/begin$/);
+        }
+        check(
+          "an async Button click does not trigger UI SDK pending or aria-busy state",
+          asyncButtonQuiet,
+        );
+        const secret = new URL(
+          await page
+            .getByLabel("Authenticator setup", { exact: true })
+            .inputValue(),
+        ).searchParams.get("secret");
+        assert.ok(secret);
+        // Codes count 30-second steps and each works once: the two used here are
+        // the last step's and this one's, with room to spare before the next.
+        const left = 30_000 - (Date.now() % 30_000);
+        if (left < 15_000) await settle(left + 200);
+        const code = (offset: number) =>
+          generate({
+            secret,
+            epoch: Math.floor(Date.now() / 30000) * 30 + offset * 30,
+            algorithm: "sha1",
+            digits: 6,
+            period: 30,
+          });
+        const verify = button(page, "Verify");
+        const waits = await verify.isDisabled();
+        await page
+          .getByLabel("I saved my recovery codes", { exact: true })
+          .check();
+        const first = await code(-1);
+        const digits = page.getByLabel("Six-digit authenticator code", {
+          exact: true,
+        });
+        writes.length = 0;
+        // Six digits submit themselves, so three show what the button does: it
+        // submits the form, and the browser finds the field invalid.
+        await digits.evaluate((element) =>
+          element.addEventListener("invalid", () =>
+            element.setAttribute("data-refused", ""),
+          ),
+        );
+        await digits.fill("000");
+        await verify.click();
+        const refused = await until(
+          async () => (await digits.getAttribute("data-refused")) !== null,
+        );
+        const early = writes.length;
+        await digits.fill(first);
+        await page.waitForURL(`${origin}/app`);
+        check(
+          "Verify waits for the box, then submits the form; three digits are refused and six set up the authenticator",
+          waits && refused && early === 0,
+          { waits, refused, early },
+        );
 
-      await page.context().clearCookies();
-      await page.goto(`${origin}/identity/login`);
-      await ready(page, "#login-email");
-      await page.locator("#login-email").fill(person.email);
-      await page.locator("#login-password").fill(password);
-      await page.keyboard.press("Enter");
-      await page.locator("#login-mfa-code").waitFor();
-      await page.locator("#login-mfa-code").fill(await code(0));
-      await page.waitForURL(`${origin}/app`);
-      check("the password and a code sign in", true);
-      await page.context().close();
+        await page.context().clearCookies();
+        await page.goto(`${origin}/identity/login`);
+        await ready(page, "#login-email");
+        await page.locator("#login-email").fill(person.email);
+        await page.locator("#login-password").fill(password);
+        await page.keyboard.press("Enter");
+        await page.locator("#login-mfa-code").waitFor();
+        await page.locator("#login-mfa-code").fill(await code(0));
+        await page.waitForURL(`${origin}/app`);
+        check("the password and a code sign in", true);
+      } finally {
+        await page.context().close();
+      }
     });
 
     /* ---- Select, and the forms around it ---- */
@@ -485,7 +528,8 @@ async function main() {
     }
     await step("select", async () => {
       const page = await open(owner.token);
-      await page.goto(`${origin}/manage/locations`);
+      try {
+        await page.goto(`${origin}/manage/locations`);
       const country = "#city-country";
       await ready(page, country);
       const field = page.locator(country);
@@ -714,7 +758,75 @@ async function main() {
         one && two && byButton === 1 && posts() === 2,
         { byButton, all: posts() },
       );
-      await page.context().close();
+
+      // Short non-searchable select (<= 8 options): #zip-city holds only the
+      // two HK cities just added under `subdivision`. Wait for the second
+      // city's `refreshCities()` before opening the zipcode form.
+      await until(async () => !(await page.locator("#city-name").isDisabled()));
+      await openList(page, "#zip-country");
+      await until(async () => (await focused(page)).endsWith("Search"));
+      await page.keyboard.type("HK");
+      await until(
+        async () =>
+          (await highlighted(page).allInnerTexts()).join() === "Hong Kong",
+      );
+      await page.keyboard.press("Enter");
+      await closed(page);
+      await ready(page, "#zip-subdivision");
+      await openList(page, "#zip-subdivision");
+      await until(async () => (await focused(page)).endsWith("Search"));
+      await page.keyboard.type("HCW");
+      await until(
+        async () =>
+          (await highlighted(page).allInnerTexts()).join() === subdivision,
+      );
+      await page.keyboard.press("Enter");
+      await closed(page);
+      await ready(page, "#zip-city");
+      const zipCity = page.locator("#zip-city");
+      await zipCity.focus();
+      await page.keyboard.press("Space");
+      await lists(page).waitFor();
+      const shortNoSearch =
+        (await page
+          .getByRole("combobox", { name: "Search", exact: true })
+          .count()) === 0;
+      const shortFocusByKey = await until(async () =>
+        page.evaluate<boolean>(
+          `document.activeElement?.getAttribute("role") === "option"`,
+        ),
+      );
+      await page.keyboard.press("Escape");
+      await closed(page);
+      await openList(page, "#zip-city");
+      const shortFocusByPointer = await until(async () =>
+        page.evaluate<boolean>(
+          `document.activeElement?.getAttribute("role") === "option"`,
+        ),
+      );
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await closed(page);
+      const shortPicked = await zipCity.innerText();
+      check(
+        "a short select has no search box, focuses an option on keyboard or pointer open, and chooses with arrows + Enter",
+        shortNoSearch &&
+          shortFocusByKey &&
+          shortFocusByPointer &&
+          (shortPicked === "Added by button" ||
+            shortPicked === "Added by Enter") &&
+          (await focused(page)) === "#zip-city",
+        {
+          shortNoSearch,
+          shortFocusByKey,
+          shortFocusByPointer,
+          shortPicked,
+          focus: await focused(page),
+        },
+      );
+      } finally {
+        await page.context().close();
+      }
     });
 
     await step("a stored retired code", async () => {
@@ -728,173 +840,189 @@ async function main() {
         [owner.id, record.id],
       );
       const page = await open(owner.token, { width: 390, height: 844 });
-      await page.goto(`${origin}/manage/asns/${record.id}`);
-      await button(page, /^Edit/).first().click();
-      const field = page.locator('[id$="-subdivision"]');
-      await field.waitFor();
-      await until(async () => !(await field.isDisabled()));
-      // A field this narrow cannot hold the name: the name gives way.
-      await field.evaluate((element) => {
-        element.parentElement!.style.width = "150px";
-      });
-      const shape = await field.evaluate((element) => {
-        const [name, mark] = element.querySelector("span")!
-          .children as unknown as HTMLElement[];
-        return {
-          cut: name.scrollWidth > name.clientWidth,
-          mark: mark.scrollWidth <= mark.clientWidth && mark.innerText,
-          text: element.innerText.replace(/\s+/g, " "),
-        };
-      });
-      await field.click();
-      await lists(page).waitFor();
-      const at = (await highlighted(page).allInnerTexts())
-        .join()
-        .replace(/\s+/g, " ");
-      const box = await page
-        .locator(".ledger-settle:popover-open")
-        .boundingBox();
-      check(
-        "a stored retired code opens highlighted, marked; only its name is cut",
-        /retired$/.test(at) &&
-          /retired$/.test(shape.text) &&
-          shape.cut &&
-          /retired/.test(String(shape.mark)),
-        { at, shape },
-      );
-      check(
-        "at 390px the list is inside the screen, with no sideways scroll",
-        !!box &&
-          box.x >= 0 &&
-          box.x + box.width <= 390 &&
-          box.y >= 0 &&
-          box.y + box.height <= 844 &&
-          (await noSideScroll(page)),
-        box,
-      );
-      await page.keyboard.press("Enter");
-      await closed(page);
-      check(
-        "taking it again keeps it",
-        (await field.innerText()).includes("retired"),
-      );
-      await page.context().close();
+      try {
+        await page.goto(`${origin}/manage/asns/${record.id}`);
+        await button(page, /^Edit/).first().click();
+        const field = page.locator('[id$="-subdivision"]');
+        await field.waitFor();
+        await until(async () => !(await field.isDisabled()));
+        // A field this narrow cannot hold the name: the name gives way.
+        await field.evaluate((element) => {
+          element.parentElement!.style.width = "150px";
+        });
+        const shape = await field.evaluate((element) => {
+          const [name, mark] = element.querySelector("span")!
+            .children as unknown as HTMLElement[];
+          return {
+            cut: name.scrollWidth > name.clientWidth,
+            mark: mark.scrollWidth <= mark.clientWidth && mark.innerText,
+            text: element.innerText.replace(/\s+/g, " "),
+          };
+        });
+        await field.click();
+        await lists(page).waitFor();
+        const at = (await highlighted(page).allInnerTexts())
+          .join()
+          .replace(/\s+/g, " ");
+        const box = await page
+          .locator(".ledger-settle:popover-open")
+          .boundingBox();
+        check(
+          "a stored retired code opens highlighted, marked; only its name is cut",
+          /retired$/.test(at) &&
+            /retired$/.test(shape.text) &&
+            shape.cut &&
+            /retired/.test(String(shape.mark)),
+          { at, shape },
+        );
+        check(
+          "at 390px the list is inside the screen, with no sideways scroll",
+          !!box &&
+            box.x >= 0 &&
+            box.x + box.width <= 390 &&
+            box.y >= 0 &&
+            box.y + box.height <= 844 &&
+            (await noSideScroll(page)),
+          box,
+        );
+        await page.keyboard.press("Enter");
+        await closed(page);
+        check(
+          "taking it again keeps it",
+          (await field.innerText()).includes("retired"),
+        );
+      } finally {
+        await page.context().close();
+      }
     });
 
     // Overview has none of the shared controls, so its strip is worked instead.
     await step("overview", async () => {
       const page = await open(owner.token);
-      await page.goto(`${origin}/app`);
-      const strip = page.getByRole("group", { name: /^AS64510 address space/ });
-      await strip.waitFor();
-      const copy = button(page, "Copy line");
-      const gone = () => until(async () => (await copy.count()) === 0);
-      // Until the page answers, a key does nothing: try again.
-      const byKey = await until(async () => {
-        await strip.focus();
-        await page.keyboard.press("Home");
-        await page.keyboard.press("Enter");
-        return until(() => copy.isVisible(), 500);
-      }, 10_000);
-      await page.keyboard.press("Escape");
-      const back =
-        (await gone()) &&
-        (await strip.evaluate((element) => element === document.activeElement));
-      const at = await strip.boundingBox();
-      assert.ok(at);
-      await page.mouse.click(at.x + at.width / 2, at.y + 16);
-      const byPress = await until(() => copy.isVisible());
-      await page.keyboard.press("Escape");
-      check(
-        "on Overview a block of the strip opens its card by Enter and by a press, and Escape closes it",
-        byKey && back && byPress && (await gone()),
-        { byKey, back, byPress },
-      );
-      await page.context().close();
+      try {
+        await page.goto(`${origin}/app`);
+        const strip = page.getByRole("group", { name: /^AS64510 address space/ });
+        await strip.waitFor();
+        const copy = button(page, "Copy line");
+        const gone = () => until(async () => (await copy.count()) === 0);
+        // Until the page answers, a key does nothing: try again.
+        const byKey = await until(async () => {
+          await strip.focus();
+          await page.keyboard.press("Home");
+          await page.keyboard.press("Enter");
+          return until(() => copy.isVisible(), 500);
+        }, 10_000);
+        await page.keyboard.press("Escape");
+        const back =
+          (await gone()) &&
+          (await strip.evaluate((element) => element === document.activeElement));
+        const at = await strip.boundingBox();
+        assert.ok(at);
+        await page.mouse.click(at.x + at.width / 2, at.y + 16);
+        const byPress = await until(() => copy.isVisible());
+        await page.keyboard.press("Escape");
+        check(
+          "on Overview a block of the strip opens its card by Enter and by a press, and Escape closes it",
+          byKey && back && byPress && (await gone()),
+          { byKey, back, byPress },
+        );
+      } finally {
+        await page.context().close();
+      }
     });
 
     /* ---- The account page's form ---- */
     await step("account", async () => {
       const person = await account();
       const page = await open(person.token);
-      await page.goto(`${origin}/account`);
-      const toggle = page.locator('button[aria-label="Change password"]');
-      const form = page.getByRole("form", { name: "Change password" });
-      const current = form.getByLabel("Current password", { exact: true });
-      const fresh = form.getByLabel("New password", { exact: true });
-      const submit = form.getByRole("button", {
-        name: "Change password",
-        exact: true,
-      });
-      const says = (text: string) =>
-        until(() => page.getByText(text, { exact: true }).isVisible());
-      const show = () =>
-        until(async () => {
-          if ((await toggle.getAttribute("aria-expanded")) !== "true")
-            await toggle.click();
-          return until(
-            () => current.evaluate((e) => e === document.activeElement),
-            500,
+      try {
+        await page.goto(`${origin}/account`);
+        const toggle = page.locator('button[aria-label="Change password"]');
+        const form = page.getByRole("form", { name: "Change password" });
+        const current = form.getByLabel("Current password", { exact: true });
+        const fresh = form.getByLabel("New password", { exact: true });
+        const submit = form.getByRole("button", {
+          name: "Change password",
+          exact: true,
+        });
+        const says = (text: string) =>
+          until(() => page.getByText(text, { exact: true }).isVisible());
+        const show = () =>
+          until(async () => {
+            if ((await toggle.getAttribute("aria-expanded")) !== "true")
+              await toggle.click();
+            return until(
+              () => current.evaluate((e) => e === document.activeElement),
+              500,
+            );
+          }, 10_000);
+        await toggle.waitFor();
+        writes.length = 0;
+        const shown = await show();
+        await page
+          .locator("label")
+          .filter({ hasText: /^New password$/ })
+          .click();
+        const named = await fresh.evaluate((e) => e === document.activeElement);
+        const next = `${password} 2`;
+
+        await current.fill(password);
+        await fresh.fill("too short");
+        await page.keyboard.press("Enter");
+        const short = await says(
+          "Use 12–128 characters for your new password.",
+        );
+        const unsent = writes.length;
+        let wrong = false;
+        let kept = false;
+        expected = true;
+        try {
+          await current.fill("not the password");
+          await fresh.fill(next);
+          await submit.click();
+          wrong = await says(
+            "Your current password didn't match. Nothing changed.",
           );
-        }, 10_000);
-      await toggle.waitFor();
-      writes.length = 0;
-      const shown = await show();
-      await page
-        .locator("label")
-        .filter({ hasText: /^New password$/ })
-        .click();
-      const named = await fresh.evaluate((e) => e === document.activeElement);
-      const next = `${password} 2`;
+          kept = await until(() =>
+            current.evaluate((e) => e === document.activeElement),
+          );
+        } finally {
+          expected = false;
+        }
+        check(
+          "on /account Change opens on its first field, a label leads to its own, and a refusal by Enter or by the button says why and keeps the form",
+          shown && named && short && unsent === 0 && wrong && kept,
+          { shown, named, short, unsent, wrong, kept },
+        );
 
-      await current.fill(password);
-      await fresh.fill("too short");
-      await page.keyboard.press("Enter");
-      const short = await says("Use 12–128 characters for your new password.");
-      const unsent = writes.length;
-      expected = true;
-      await current.fill("not the password");
-      await fresh.fill(next);
-      await submit.click();
-      const wrong = await says(
-        "Your current password didn't match. Nothing changed.",
-      );
-      const kept = await until(() =>
-        current.evaluate((e) => e === document.activeElement),
-      );
-      expected = false;
-      check(
-        "on /account Change opens on its first field, a label leads to its own, and a refusal by Enter or by the button says why and keeps the form",
-        shown && named && short && unsent === 0 && wrong && kept,
-        { shown, named, short, unsent, wrong, kept },
-      );
-
-      await current.fill(password);
-      await fresh.fill(next);
-      await fresh.focus();
-      await page.keyboard.press("Enter");
-      const byEnter =
-        (await says("Password changed.")) &&
-        (await until(async () => (await form.count()) === 0));
-      const again = await show();
-      await current.fill(next);
-      await fresh.fill(password);
-      await submit.click();
-      const byButton =
-        (await says("Password changed.")) &&
-        (await until(async () => (await form.count()) === 0)) &&
-        (await until(() =>
-          toggle.evaluate((e) => e === document.activeElement),
-        ));
-      const sent = writes.filter(
-        (path) => path === "/api/identity/change-password",
-      ).length;
-      check(
-        "the password changes by Enter and by the button, one request each, and the focus is back on Change",
-        byEnter && again && byButton && sent === 3,
-        { byEnter, again, byButton, sent },
-      );
-      await page.context().close();
+        await current.fill(password);
+        await fresh.fill(next);
+        await fresh.focus();
+        await page.keyboard.press("Enter");
+        const byEnter =
+          (await says("Password changed.")) &&
+          (await until(async () => (await form.count()) === 0));
+        const again = await show();
+        await current.fill(next);
+        await fresh.fill(password);
+        await submit.click();
+        const byButton =
+          (await says("Password changed.")) &&
+          (await until(async () => (await form.count()) === 0)) &&
+          (await until(() =>
+            toggle.evaluate((e) => e === document.activeElement),
+          ));
+        const sent = writes.filter(
+          (path) => path === "/api/identity/change-password",
+        ).length;
+        check(
+          "the password changes by Enter and by the button, one request each, and the focus is back on Change",
+          byEnter && again && byButton && sent === 3,
+          { byEnter, again, byButton, sent },
+        );
+      } finally {
+        await page.context().close();
+      }
     });
 
     /* ---- Dialogs ---- */
@@ -911,6 +1039,7 @@ async function main() {
         fields = {},
         done,
         returns = true,
+        focusAfter,
       }: {
         label: string;
         opener: () => Locator;
@@ -921,6 +1050,8 @@ async function main() {
         done: () => Promise<boolean>;
         /** The button that opened it is still there after success. */
         returns?: boolean;
+        /** Optional focus assertion when `returns` is false. */
+        focusAfter?: () => Promise<boolean>;
       },
     ) => {
       const box = page.getByRole("dialog", { name: title });
@@ -937,7 +1068,16 @@ async function main() {
           opener().evaluate((element) => element === document.activeElement),
         );
 
+      const mainHeightBefore = await page.evaluate<number>(
+        `document.querySelector("main")?.getBoundingClientRect().height ?? 0`,
+      );
       await show();
+      const inBody = await box.evaluate(
+        (element) => element.parentElement === document.body,
+      );
+      const mainHeightOpen = await page.evaluate<number>(
+        `document.querySelector("main")?.getBoundingClientRect().height ?? 0`,
+      );
       const entered = await focusInDialog(page);
       let kept = true;
       for (let i = 0; i < 6; i++) {
@@ -959,9 +1099,20 @@ async function main() {
         box.getByRole("button", { name: "Cancel", exact: true }).click(),
       );
       check(
-        `${label}: the focus goes in and stays in; Escape, outside, close and Cancel close it and give it back`,
-        entered && kept && Object.values(ways).every(Boolean),
-        { entered, kept, ways },
+        `${label}: mounted in body without shifting main; the focus goes in and stays in; Escape, outside, close and Cancel close it and give it back`,
+        inBody &&
+          Math.abs(mainHeightOpen - mainHeightBefore) < 0.5 &&
+          entered &&
+          kept &&
+          Object.values(ways).every(Boolean),
+        {
+          inBody,
+          mainHeightBefore,
+          mainHeightOpen,
+          entered,
+          kept,
+          ways,
+        },
       );
 
       await show();
@@ -970,60 +1121,78 @@ async function main() {
       let release = () => {};
       const held = new Promise<void>((resolve) => (release = resolve));
       let requests = 0;
+      let busy = false;
+      let closeDisabled = false;
+      let once = 0;
+      let told = false;
+      let values: string[] = [];
       await page.route(path, async (route) => {
         requests += 1;
         await held;
-        await route.fulfill({
-          status: 503,
-          contentType: "application/json",
-          body: "{}",
-        });
+        await route
+          .fulfill({
+            status: 503,
+            contentType: "application/json",
+            body: "{}",
+          })
+          .catch(() => undefined);
       });
       expected = true;
-      await box.getByRole("button", { name: submit, exact: true }).click();
-      await until(async () => requests === 1);
-      // Chromium lets a page refuse Escape once and then closes a native
-      // dialog all the same, so it is pressed often.
-      for (let i = 0; i < 4; i++) await page.keyboard.press("Escape");
-      await page.mouse.click(5, 450);
-      await box
-        .getByRole("button", { name: "Close", exact: true })
-        .click({ force: true });
-      for (const key of ["Escape", "Enter", "Escape", "Enter", "Escape"])
-        await page.keyboard.press(key);
-      await settle(300);
-      const busy = await box.isVisible();
-      const once = requests;
-      release();
-      const told = await until(
-        async () =>
-          !(await box
-            .getByRole("button", { name: submit, exact: true })
-            .isDisabled()),
-      );
-      const values = await Promise.all(
-        Object.keys(fields).map((id) => page.locator(`#${id}`).inputValue()),
-      );
-      await settle(250);
+      try {
+        await box.getByRole("button", { name: submit, exact: true }).click();
+        await until(async () => requests === 1);
+        const closeButton = box.getByRole("button", {
+          name: "Close",
+          exact: true,
+        });
+        closeDisabled = await closeButton.isDisabled();
+        // Chromium lets a page refuse Escape once and then closes a native
+        // dialog all the same, so it is pressed often.
+        for (let i = 0; i < 4; i++) await page.keyboard.press("Escape");
+        await page.mouse.click(5, 450);
+        await closeButton.click({ force: true });
+        for (const key of ["Escape", "Enter", "Escape", "Enter", "Escape"])
+          await page.keyboard.press(key);
+        await settle(300);
+        busy = await box.isVisible();
+        once = requests;
+        release();
+        told = await until(
+          async () =>
+            !(await box
+              .getByRole("button", { name: submit, exact: true })
+              .isDisabled()),
+        );
+        values = await Promise.all(
+          Object.keys(fields).map((id) => page.locator(`#${id}`).inputValue()),
+        );
+        await settle(250);
+      } finally {
+        release();
+        await page.unroute(path);
+        expected = false;
+      }
       check(
         `${label}: nothing closes or resubmits it while its request runs, and a failure leaves it open as it was`,
         busy &&
+          closeDisabled &&
           once === 1 &&
           told &&
           (await box.isVisible()) &&
           values.join() === Object.values(fields).join(),
-        { busy, once, told, values },
+        { busy, closeDisabled, once, told, values },
       );
-      await page.unroute(path);
-      expected = false;
       writes.length = 0;
       await box.getByRole("button", { name: submit, exact: true }).click();
       const ended = (await gone()) && (await until(done));
+      const focusOk = focusAfter
+        ? await focusAfter()
+        : !returns || (await back());
       check(
         `${label}: success closes it`,
         ended &&
           writes.filter((sent) => path.test(sent)).length === 1 &&
-          (!returns || (await back())),
+          focusOk,
         { ended, writes, focus: await focused(page) },
       );
     };
@@ -1032,43 +1201,74 @@ async function main() {
 
     await step("the owner's dialogs", async () => {
       const page = await open(owner.token);
-      await page.goto(`${origin}/manage/locations`);
-      await ready(page, "#city-country");
-      const first = button(page, /^Delete/).first();
-      const name = await first.getAttribute("aria-label");
-      const cities = "SELECT count(*) AS n FROM cities WHERE user_id = $1";
-      const had = await count(cities, [owner.id]);
-      await dialog(page, {
-        label: "a city",
-        opener: () => first,
-        title: /^Delete city /,
-        submit: "Delete city",
-        path: /\/api\/manage\/cities\/[^/]+\/delete$/,
-        done: async () => (await count(cities, [owner.id])) === had - 1,
-      });
-      check(
-        "the focus went on to the next city's button",
-        (await first.getAttribute("aria-label")) !== name,
-        { was: name, now: await first.getAttribute("aria-label") },
-      );
-      await page.goto(`${origin}/manage/asns`);
-      const remove = button(page, /^Delete/).first();
-      await remove.waitFor();
-      await settle(500);
-      await dialog(page, {
-        label: "an ASN record",
-        opener: () => remove,
-        title: "Delete AS64510",
-        submit: "Delete record",
-        path: /\/api\/manage\/asns\/[^/]+\/delete$/,
-        done: async () =>
-          (await count(
-            "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND deleted_at IS NULL",
-            [owner.id],
-          )) === 0,
-        returns: false,
-      });
-      await page.context().close();
+      try {
+        await page.goto(`${origin}/manage/locations`);
+        await ready(page, "#city-country");
+        const first = button(page, /^Delete/).first();
+        const name = await first.getAttribute("aria-label");
+        const cities = "SELECT count(*) AS n FROM cities WHERE user_id = $1";
+        const had = await count(cities, [owner.id]);
+        await dialog(page, {
+          label: "a city",
+          opener: () => first,
+          title: /^Delete city /,
+          submit: "Delete city",
+          path: /\/api\/manage\/cities\/[^/]+\/delete$/,
+          done: async () => (await count(cities, [owner.id])) === had - 1,
+        });
+        check(
+          "the focus went on to the next city's button",
+          (await first.getAttribute("aria-label")) !== name,
+          { was: name, now: await first.getAttribute("aria-label") },
+        );
+        await page.goto(`${origin}/manage/asns`);
+        const remove = button(page, /^Delete/).first();
+        await remove.waitFor();
+        await settle(500);
+        const prefixesLink = page
+          .getByRole("link", { name: "Prefixes", exact: true })
+          .first();
+        const versionsLink = page
+          .getByRole("link", { name: "Versions", exact: true })
+          .first();
+        const prefixesHref = await prefixesLink.getAttribute("href");
+        const versionsHref = await versionsLink.getAttribute("href");
+        const linkTypes = [
+          await prefixesLink.getAttribute("type"),
+          await versionsLink.getAttribute("type"),
+        ];
+        await prefixesLink.click();
+        await page.waitForURL(`${origin}${prefixesHref}`);
+        check(
+          "ASN Prefixes and Versions are plain links without type='button' and navigate",
+          Boolean(prefixesHref && /^\/manage\/asns\/[^/]+$/.test(prefixesHref)) &&
+            Boolean(
+              versionsHref &&
+                versionsHref === `${prefixesHref}/versions`,
+            ) &&
+            linkTypes.every((type) => type === null) &&
+            page.url() === `${origin}${prefixesHref}`,
+          { prefixesHref, versionsHref, linkTypes, url: page.url() },
+        );
+        await page.goto(`${origin}/manage/asns`);
+        await remove.waitFor();
+        await settle(500);
+        await dialog(page, {
+          label: "an ASN record",
+          opener: () => remove,
+          title: "Delete AS64510",
+          submit: "Delete record",
+          path: /\/api\/manage\/asns\/[^/]+\/delete$/,
+          done: async () =>
+            (await count(
+              "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND deleted_at IS NULL",
+              [owner.id],
+            )) === 0,
+          returns: false,
+        });
+      } finally {
+        await page.context().close();
+      }
     });
 
     await step("the administrator's dialogs", async () => {
@@ -1080,97 +1280,102 @@ async function main() {
           [target.id, asNumber],
         );
       const page = await open(operator.token);
-      await page.goto(`${origin}/admin/users`);
-      await page.locator("tr").filter({ hasText: target.email }).waitFor();
-      await page
-        .locator("tr")
-        .filter({ hasText: target.email })
-        .getByRole("button", { name: "Inspect" })
-        .click();
-      const record = page.locator("tr").filter({ hasText: "AS64511" });
-      await record.waitFor();
-      const status = async () =>
-        (
-          await row<{ status: string }>(
-            "SELECT status FROM users WHERE id = $1",
+      try {
+        await page.goto(`${origin}/admin/users`);
+        await page.locator("tr").filter({ hasText: target.email }).waitFor();
+        await page
+          .locator("tr")
+          .filter({ hasText: target.email })
+          .getByRole("button", { name: "Inspect" })
+          .click();
+        const record = page.locator("tr").filter({ hasText: "AS64511" });
+        await record.waitFor();
+        const status = async () =>
+          (
+            await row<{ status: string }>(
+              "SELECT status FROM users WHERE id = $1",
+              [target.id],
+            )
+          ).status;
+        const blocked = async () =>
+          count(
+            "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND moderation_block",
             [target.id],
-          )
-        ).status;
-      const blocked = async () =>
-        count(
-          "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND moderation_block",
-          [target.id],
-        );
-      const open1 = (name: string) => () => button(page, name);
-      await dialog(page, {
-        label: "block a record",
-        opener: () => record.getByRole("button", { name: "Block" }),
-        title: "Block AS64511",
-        submit: "Block record",
-        path: /\/asns\/[^/]+\/block$/,
-        done: async () => (await blocked()) === 1,
-        returns: false,
-      });
-      await dialog(page, {
-        label: "delete a record",
-        opener: () => record.getByRole("button", { name: "Delete" }),
-        title: "Delete AS64511",
-        submit: "Delete record",
-        path: /\/asns\/[^/]+\/delete$/,
-        done: async () =>
-          (await count(
-            "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND deleted_at IS NULL",
-            [target.id],
-          )) === 1,
-        returns: false,
-      });
-      await dialog(page, {
-        label: "reset two-step",
-        opener: open1("Reset MFA"),
-        title: "Reset two-step verification",
-        submit: "Reset MFA",
-        path: /\/mfa-reset$/,
-        fields: {
-          "mfa-reset-reason": "Lost phone",
-          "mfa-reset-verification": "Called back",
-        },
-        done: async () =>
-          await page
-            .getByText(/^Two-step verification was reset and audited/)
-            .isVisible(),
-      });
-      await dialog(page, {
-        label: "disable an account",
-        opener: open1("Disable account"),
-        title: "Disable this account",
-        submit: "Disable account",
-        path: /\/disable$/,
-        done: async () => (await status()) === "disabled",
-        returns: false,
-      });
-      await dialog(page, {
-        label: "enable an account",
-        opener: open1("Enable account"),
-        title: "Enable this account",
-        submit: "Enable account",
-        path: /\/enable$/,
-        done: async () => (await status()) === "active",
-        returns: false,
-      });
-      await dialog(page, {
-        label: "delete an account",
-        opener: open1("Delete account"),
-        title: "Delete this account",
-        submit: "Delete account",
-        path: new RegExp(`/users/${target.id}/delete$`),
-        done: async () =>
-          (await page
-            .locator("tr")
-            .filter({ hasText: target.email })
-            .count()) === 0,
-        returns: false,
-      });
-      await page.context().close();
+          );
+        const open1 = (name: string) => () => button(page, name);
+        await dialog(page, {
+          label: "block a record",
+          opener: () => record.getByRole("button", { name: "Block" }),
+          title: "Block AS64511",
+          submit: "Block record",
+          path: /\/asns\/[^/]+\/block$/,
+          done: async () => (await blocked()) === 1,
+          returns: false,
+        });
+        await dialog(page, {
+          label: "delete a record",
+          opener: () => record.getByRole("button", { name: "Delete" }),
+          title: "Delete AS64511",
+          submit: "Delete record",
+          path: /\/asns\/[^/]+\/delete$/,
+          done: async () =>
+            (await count(
+              "SELECT count(*) AS n FROM user_asns WHERE user_id = $1 AND deleted_at IS NULL",
+              [target.id],
+            )) === 1,
+          returns: false,
+        });
+        await dialog(page, {
+          label: "reset two-step",
+          opener: open1("Reset MFA"),
+          title: "Reset two-step verification",
+          submit: "Reset MFA",
+          path: /\/mfa-reset$/,
+          fields: {
+            "mfa-reset-reason": "Lost phone",
+            "mfa-reset-verification": "Called back",
+          },
+          done: async () =>
+            await page
+              .getByText(/^Two-step verification was reset and audited/)
+              .isVisible(),
+        });
+        await dialog(page, {
+          label: "disable an account",
+          opener: open1("Disable account"),
+          title: "Disable this account",
+          submit: "Disable account",
+          path: /\/disable$/,
+          done: async () => (await status()) === "disabled",
+          returns: false,
+        });
+        await dialog(page, {
+          label: "enable an account",
+          opener: open1("Enable account"),
+          title: "Enable this account",
+          submit: "Enable account",
+          path: /\/enable$/,
+          done: async () => (await status()) === "active",
+          returns: false,
+        });
+        await dialog(page, {
+          label: "delete an account",
+          opener: open1("Delete account"),
+          title: "Delete this account",
+          submit: "Delete account",
+          path: new RegExp(`/users/${target.id}/delete$`),
+          done: async () =>
+            (await page
+              .locator("tr")
+              .filter({ hasText: target.email })
+              .count()) === 0,
+          returns: false,
+          focusAfter: () =>
+            until(async () => (await focused(page)) === "#user-search"),
+        });
+      } finally {
+        await page.context().close();
+      }
     });
 
     await step("the last entry", async () => {
@@ -1183,32 +1388,37 @@ async function main() {
         else await zipcode(person.id, "99999");
         const name = kind === "city" ? "Lastville" : "99999";
         const page = await open(person.token, { height: 620 });
-        await page.goto(`${origin}/manage/locations`);
-        await ready(page, "#city-country");
-        await page.evaluate("scrollTo(0, 130)");
-        await page
-          .locator("tr")
-          .filter({ hasText: name })
-          .getByRole("button")
-          .click();
-        const box = page.getByRole("dialog");
-        await box.waitFor();
-        await settle(250);
-        const before = await page.evaluate<number>("scrollY");
-        await box
-          .getByRole("button", { name: `Delete ${kind}`, exact: true })
-          .click();
-        await until(async () => (await box.count()) === 0);
-        const field = kind === "city" ? "#city-name" : "#zip-code";
-        const there = await until(async () => (await focused(page)) === field);
-        await settle(300);
-        const after = await page.evaluate<number>("scrollY");
-        check(
-          `the last ${kind} deleted: the focus is on ${field} and the page has not moved`,
-          there && before === 130 && after === before,
-          { focus: await focused(page), before, after },
-        );
-        await page.context().close();
+        try {
+          await page.goto(`${origin}/manage/locations`);
+          await ready(page, "#city-country");
+          await page.evaluate("scrollTo(0, 130)");
+          await page
+            .locator("tr")
+            .filter({ hasText: name })
+            .getByRole("button")
+            .click();
+          const box = page.getByRole("dialog");
+          await box.waitFor();
+          await settle(250);
+          const before = await page.evaluate<number>("scrollY");
+          await box
+            .getByRole("button", { name: `Delete ${kind}`, exact: true })
+            .click();
+          await until(async () => (await box.count()) === 0);
+          const field = kind === "city" ? "#city-name" : "#zip-code";
+          const there = await until(
+            async () => (await focused(page)) === field,
+          );
+          await settle(300);
+          const after = await page.evaluate<number>("scrollY");
+          check(
+            `the last ${kind} deleted: the focus is on ${field} and the page has not moved`,
+            there && before === 130 && after === before,
+            { focus: await focused(page), before, after },
+          );
+        } finally {
+          await page.context().close();
+        }
       }
     });
 
@@ -1216,74 +1426,87 @@ async function main() {
     await step("the checkbox", async () => {
       const operator = await account("platform_admin");
       const page = await open(operator.token);
-      await page.route(/\/api\/admin\/dictionary\/check$/, (route) =>
-        route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            code: 0,
-            data: {
-              check: {
-                version: "9.9.9",
-                digest: "0".repeat(64),
-                upToDate: false,
-                needsConfirmation: true,
-                countries: {
-                  added: [],
-                  renamed: [],
-                  retired: [
-                    {
-                      code: "BV",
-                      name: "Bouvet Island",
-                      prefixes: 0,
-                      routed: 0,
-                      cities: 0,
-                      zipcodes: 0,
-                    },
-                  ],
-                  restored: [],
+      try {
+        await page.route(/\/api\/admin\/dictionary\/check$/, (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              code: 0,
+              data: {
+                check: {
+                  version: "9.9.9",
+                  digest: "0".repeat(64),
+                  upToDate: false,
+                  needsConfirmation: true,
+                  countries: {
+                    added: [],
+                    renamed: [],
+                    retired: [
+                      {
+                        code: "BV",
+                        name: "Bouvet Island",
+                        prefixes: 0,
+                        routed: 0,
+                        cities: 0,
+                        zipcodes: 0,
+                      },
+                    ],
+                    restored: [],
+                  },
+                  subdivisions: { added: [], retired: [], restored: [] },
+                  affected: { records: 0, owners: 0 },
                 },
-                subdivisions: { added: [], retired: [], restored: [] },
-                affected: { records: 0, owners: 0 },
               },
-            },
+            }),
           }),
-        }),
-      );
-      await page.goto(`${origin}/admin/dictionary`);
-      const find = button(page, "Check for updates");
-      await find.waitFor();
-      await settle(500);
-      await find.click();
-      const tick = page.getByRole("checkbox", {
-        name: "I've checked the list.",
-      });
-      const apply = button(page, "Apply iso-codes 9.9.9");
-      await tick.waitFor();
-      const state = async () =>
-        `${(await tick.isChecked()) ? "ticked" : "empty"}, Apply ${(await apply.isDisabled()) ? "waits" : "ready"}`;
-      const seen = [await state()];
-      await tick.click();
-      seen.push(await state());
-      await tick.focus();
-      await page.keyboard.press("Space");
-      seen.push(await state());
-      await page.getByText("I've checked the list.", { exact: true }).click();
-      seen.push(await state());
-      const note = await tick.evaluate(
-        (element) =>
-          document.getElementById(
-            element.getAttribute("aria-describedby") ?? "",
-          )?.innerText ?? "",
-      );
-      check(
-        "the checkbox is ticked by pointer, Space and label, Apply follows it, and its note describes it",
-        seen.join("; ") ===
-          "empty, Apply waits; ticked, Apply ready; empty, Apply waits; ticked, Apply ready" &&
-          note.startsWith("This release retires a country or region"),
-        { seen, note },
-      );
-      await page.context().close();
+        );
+        await page.goto(`${origin}/admin/dictionary`);
+        const find = button(page, "Check for updates");
+        await find.waitFor();
+        await settle(500);
+        await find.click();
+        const tick = page.getByRole("checkbox", {
+          name: "I've checked the list.",
+        });
+        const apply = button(page, "Apply iso-codes 9.9.9");
+        await tick.waitFor();
+        const look = () =>
+          tick.evaluate((element) => ({
+            bg: getComputedStyle(element).backgroundColor,
+            svgs: element.querySelectorAll("svg").length,
+          }));
+        const state = async () =>
+          `${(await tick.isChecked()) ? "ticked" : "empty"}, Apply ${(await apply.isDisabled()) ? "waits" : "ready"}`;
+        const uncheckedLook = await look();
+        const seen = [await state()];
+        await tick.click();
+        seen.push(await state());
+        const checkedLook = await look();
+        await tick.focus();
+        await page.keyboard.press("Space");
+        seen.push(await state());
+        await page.getByText("I've checked the list.", { exact: true }).click();
+        seen.push(await state());
+        const note = await tick.evaluate(
+          (element) =>
+            document.getElementById(
+              element.getAttribute("aria-describedby") ?? "",
+            )?.innerText ?? "",
+        );
+        check(
+          "the checkbox is ticked by pointer, Space and label, paints its checked mark, Apply follows it, and its note describes it",
+          seen.join("; ") ===
+            "empty, Apply waits; ticked, Apply ready; empty, Apply waits; ticked, Apply ready" &&
+            uncheckedLook.svgs === 0 &&
+            checkedLook.svgs === 1 &&
+            checkedLook.bg !== uncheckedLook.bg &&
+            note.startsWith("This release retires a country or region"),
+          { seen, uncheckedLook, checkedLook, note },
+        );
+      } finally {
+        await page.context().close();
+      }
     });
 
     /* ---- Before the scripts, and on a phone ---- */
@@ -1291,91 +1514,113 @@ async function main() {
       const page = await open(owner.token);
       let release = () => {};
       const held = new Promise<void>((resolve) => (release = resolve));
-      await page.route(/\/_next\/static\/.*\.js/, async (route) => {
-        await held;
-        await route.continue();
-      });
-      await page.goto(`${origin}/manage/locations`, { waitUntil: "commit" });
-      await page.locator("#city-name").waitFor();
-      await settle(600);
-      const look = `JSON.stringify(
-        [...document.querySelectorAll("main button, main input, main label")].map((e) => {
-          const b = e.getBoundingClientRect(), s = getComputedStyle(e);
-          return [e.id || e.innerText, b.x, b.y, b.width, b.height, s.color,
-            s.backgroundColor, s.borderTopColor, s.borderRadius, s.fontSize, s.opacity];
-        }))`;
-      const early = await page.evaluate<string>(look);
-      const strays = await page.evaluate<number>(
-        `document.querySelectorAll('[role="listbox"], [role="dialog"], main textarea:not([aria-hidden="true"])').length`,
-      );
-      const inert = await page.evaluate<boolean>(
-        `!Object.keys(document.querySelector("#city-country")).some((k) => k.startsWith("__react"))`,
-      );
-      release();
-      await ready(page, "#city-country");
-      await settle(400);
-      const late = await page.evaluate<string>(look);
-      check(
-        "with the scripts held back every control is drawn where and as it stays",
-        inert && strays === 0 && early.length > 1000 && early === late,
-        { inert, strays, controls: (JSON.parse(early) as unknown[]).length },
-      );
-      await page.context().close();
+      try {
+        await page.route(/\/_next\/static\/.*\.js/, async (route) => {
+          await held;
+          await route.continue();
+        });
+        await page.goto(`${origin}/manage/locations`, { waitUntil: "commit" });
+        await page.locator("#city-name").waitFor();
+        await settle(600);
+        const look = `JSON.stringify(
+          [...document.querySelectorAll("main button, main input, main label")].map((e) => {
+            const b = e.getBoundingClientRect(), s = getComputedStyle(e);
+            return [e.id || e.innerText, b.x, b.y, b.width, b.height, s.color,
+              s.backgroundColor, s.borderTopColor, s.borderRadius, s.fontSize, s.opacity];
+          }))`;
+        const early = await page.evaluate<string>(look);
+        const strays = await page.evaluate<number>(
+          `document.querySelectorAll('[role="listbox"], [role="dialog"], main textarea:not([aria-hidden="true"])').length`,
+        );
+        const inert = await page.evaluate<boolean>(
+          `!Object.keys(document.querySelector("#city-country")).some((k) => k.startsWith("__react"))`,
+        );
+        release();
+        await ready(page, "#city-country");
+        await settle(400);
+        const late = await page.evaluate<string>(look);
+        check(
+          "with the scripts held back every control is drawn where and as it stays",
+          inert && strays === 0 && early.length > 1000 && early === late,
+          { inert, strays, controls: (JSON.parse(early) as unknown[]).length },
+        );
+      } finally {
+        release();
+        await page.context().close();
+      }
     });
 
     await step("390px", async () => {
       const page = await open(owner.token, { width: 390, height: 844 });
-      await page.goto(`${origin}/manage/locations`);
-      await ready(page, "#city-country");
-      const rest = await noSideScroll(page);
-      await openList(page, "#city-country");
-      await settle(250);
-      const list = await page
-        .locator(".ledger-settle:popover-open")
-        .boundingBox();
-      const withList = await noSideScroll(page);
-      await page.getByRole("option", { name: "Afghanistan" }).click();
-      const picked = await until(
-        async () =>
-          (await page.locator("#city-country").innerText()) === "Afghanistan",
-      );
-      await button(page, /^Delete/)
-        .first()
-        .click();
-      const box = page.getByRole("dialog");
-      await box.waitFor();
-      await settle(300);
-      const at = await box.boundingBox();
-      const inside = (b: Box | null) =>
-        !!b &&
-        b.x >= 0 &&
-        b.x + b.width <= 390.5 &&
-        b.y >= 0 &&
-        b.y + b.height <= 844.5;
-      check(
-        "at 390px a list and a dialog are inside the screen, and nothing scrolls sideways",
-        rest &&
-          withList &&
-          picked &&
-          inside(list) &&
-          inside(at) &&
-          (await noSideScroll(page)),
-        { list, at, picked },
-      );
-      await page.context().close();
+      try {
+        await page.goto(`${origin}/manage/locations`);
+        await ready(page, "#city-country");
+        const rest = await noSideScroll(page);
+        await openList(page, "#city-country");
+        await settle(250);
+        const list = await page
+          .locator(".ledger-settle:popover-open")
+          .boundingBox();
+        const withList = await noSideScroll(page);
+        await page.getByRole("option", { name: "Afghanistan" }).click();
+        const picked = await until(
+          async () =>
+            (await page.locator("#city-country").innerText()) === "Afghanistan",
+        );
+        await button(page, /^Delete/)
+          .first()
+          .click();
+        const box = page.getByRole("dialog");
+        await box.waitFor();
+        await settle(300);
+        const at = await box.boundingBox();
+        const inside = (b: Box | null) =>
+          !!b &&
+          b.x >= 0 &&
+          b.x + b.width <= 390.5 &&
+          b.y >= 0 &&
+          b.y + b.height <= 844.5;
+        check(
+          "at 390px a list and a dialog are inside the screen, and nothing scrolls sideways",
+          rest &&
+            withList &&
+            picked &&
+            inside(list) &&
+            inside(at) &&
+            (await noSideScroll(page)),
+          { list, at, picked },
+        );
+      } finally {
+        await page.context().close();
+      }
     });
 
     check("no page or console errors", errors.length === 0, errors);
   } finally {
-    await browser?.close();
+    await Promise.allSettled([browser?.close(), next?.close()]);
     if (server) {
-      server.closeAllConnections();
-      await new Promise((resolve) => server?.close(resolve));
+      try {
+        server.closeAllConnections();
+        await new Promise((resolve) => server?.close(resolve));
+      } catch {
+        // ignore close errors during teardown
+      }
     }
-    await next?.close();
-    await admin.query(`DROP SCHEMA IF EXISTS ${quoteSchema(schema)} CASCADE`);
-    admin.release();
-    await setup.end();
+    if (adminCleanup && schema) {
+      try {
+        await adminCleanup.query(
+          `DROP SCHEMA IF EXISTS ${quoteSchema(schema)} CASCADE`,
+        );
+      } catch {
+        // ignore drop errors during teardown
+      }
+    }
+    try {
+      adminCleanup?.release();
+    } catch {
+      // ignore release errors
+    }
+    await setup.end().catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
   }
   if (failed.length > 0) console.log(`# ${failed.length} NOT OK`);

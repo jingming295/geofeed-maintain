@@ -83,10 +83,7 @@ export function SessionActions({
     (target.isConnected ? target : card.current)?.focus();
   }, [busy]);
 
-  async function signOut(
-    target: Target,
-    event: MouseEvent<HTMLButtonElement>,
-  ) {
+  async function signOut(target: Target, event: MouseEvent<HTMLElement>) {
     if (working.current) return;
     working.current = true;
     const button = event.currentTarget;

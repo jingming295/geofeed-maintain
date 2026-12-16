@@ -10,7 +10,7 @@ import {
 import Link from "next/link";
 import { IntentLink } from "@/components/app/intent-link";
 import { useRouter } from "next/navigation";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { asNumberMax, asNumberMin } from "@/modules/catalog/domain/user-asn";
 import { publicFeedPath } from "@/modules/publication/domain/feed";
 import { Input } from "@/components/ui/input";
@@ -819,22 +819,18 @@ export function AsnManager({
                     {busyAsn === asn.id ? <Spinner /> : null}
                     {busyAsn === asn.id ? "Publishing…" : "Publish"}
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    render={<IntentLink href={`/manage/asns/${asn.id}`} />}
+                  <IntentLink
+                    href={`/manage/asns/${asn.id}`}
+                    className={buttonVariants({ variant: "ghost", size: "sm" })}
                   >
                     Prefixes
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    render={
-                      <IntentLink href={`/manage/asns/${asn.id}/versions`} />
-                    }
+                  </IntentLink>
+                  <IntentLink
+                    href={`/manage/asns/${asn.id}/versions`}
+                    className={buttonVariants({ variant: "ghost", size: "sm" })}
                   >
                     Versions
-                  </Button>
+                  </IntentLink>
                   <Button
                     type="button"
                     variant="ghost"
@@ -857,8 +853,12 @@ export function AsnManager({
       <Dialog
         open={deleteTarget !== null}
         dismissible={!deleteBusy}
-        onOpenChange={(open) => {
-          if (!deleteBusy && !open) {
+        onOpenChange={(open, details) => {
+          if (deleteBusy && !open) {
+            details.cancel();
+            return;
+          }
+          if (!open) {
             setDeleteTarget(null);
             setDeleteMessage("");
           }

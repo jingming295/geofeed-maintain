@@ -31,20 +31,27 @@ export function offeredEntries<T extends DictionaryEntry>(
 }
 
 // The mark rides beside the label, never inside it: the picker draws it as its
-// own ink-secondary element, which the label's truncation cannot cut.
+// own ink-secondary element, which the label's truncation cannot cut. Codes
+// ride as explicit search keywords so searching "HK" or "CA" finds them without
+// ever searching internal UUID values or the empty-choice sentinel.
 const option = (
   value: string,
   label: string,
   retired: boolean,
-): SelectOption =>
-  retired ? { value, label, mark: retiredWord } : { value, label };
+  keywords?: string[],
+): SelectOption => ({
+  value,
+  label,
+  ...(retired ? { mark: retiredWord } : {}),
+  ...(keywords && keywords.length > 0 ? { keywords } : {}),
+});
 
 export function countryOptions(
   countries: readonly DictionaryEntry[],
   selected: string,
 ): SelectOption[] {
   return offeredEntries(countries, selected).map((country) =>
-    option(country.code, country.name, country.retired),
+    option(country.code, country.name, country.retired, [country.code]),
   );
 }
 
@@ -57,6 +64,7 @@ export function subdivisionOptions(
       subdivision.code,
       `${subdivision.name} (${subdivision.code})`,
       subdivision.retired,
+      [subdivision.code],
     ),
   );
 }

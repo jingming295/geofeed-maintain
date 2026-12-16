@@ -1,37 +1,36 @@
 "use client";
 
+import * as React from "react";
 import {
   Select,
   SelectContent,
   SelectEmpty,
   SelectInput,
   SelectItem,
-  SelectItemIndicator,
   SelectList,
   SelectTrigger,
 } from "@ui-sdk/react/select";
 import { Check, ChevronDown, Search } from "lucide-react";
-import { searchScore } from "@/lib/client/option-search";
+import { optionMatchScore } from "@/lib/client/option-search";
 import { cn } from "@/lib/utils";
 
 export type SelectOption = {
   value: string;
   label: string;
-  /**
-   * A word that qualifies the option, such as "retired" (epic 10, story 3).
-   * It is drawn after the label as its own `ink-secondary` 12px element that
-   * never shrinks, so a label too long for the field is cut, never the mark.
-   */
+  /** Short muted note drawn after the label, never inside it (e.g. "retired"). */
   mark?: string;
+  /** Additional search terms (e.g. ISO codes) searched alongside the label. */
+  keywords?: string[];
 };
 
-// The mark beside a label. The dot is only visual; a screen reader hears the
-// label and then the word.
 function OptionMark({ mark }: { mark: string }) {
+  // Trailing note beside a label in the trigger and in the menu: a plain word
+  // in ink-secondary so it never competes with the option text or gets cut
+  // when a long name truncates.
   return (
     <>
       {" "}
-      <span className="shrink-0 text-[12px] text-muted-foreground">
+      <span className="shrink-0 font-sans text-[12px] font-normal text-muted-foreground">
         <span aria-hidden="true">· </span>
         {mark}
       </span>
@@ -45,9 +44,10 @@ const NONE = "__none__";
 // Past this many rows the list is searched rather than scrolled.
 const SEARCH_FROM = 8;
 
-// The search reads a row's code and its name: "HK" and "hong" both find it.
-const matches = (row: { value: string; label: string }, query: string) =>
-  searchScore(`${row.value} ${row.label}`, query);
+// The search reads a row's visible label, explicit keywords (like ISO codes),
+// and optional status mark — never internal values such as UUIDs or `NONE`.
+const matches = (row: SelectOption, query: string) =>
+  optionMatchScore(row, query);
 
 /*
  * The Ledger's select, in place of the browser's native dropdown: a white
@@ -67,6 +67,7 @@ export function SelectField({
   options,
   placeholder,
   disabled = false,
+  "aria-labelledby": ariaLabelledBy,
 }: {
   id: string;
   value: string;
@@ -74,13 +75,14 @@ export function SelectField({
   options: SelectOption[];
   placeholder: string;
   disabled?: boolean;
+  "aria-labelledby"?: string;
 }) {
   const searchable = options.length > SEARCH_FROM;
   const selected = options.find((option) => option.value === value);
-  const rows: SelectOption[] = [
-    { value: NONE, label: placeholder },
-    ...options,
-  ];
+  const rows = React.useMemo<SelectOption[]>(
+    () => [{ value: NONE, label: placeholder }, ...options],
+    [placeholder, options],
+  );
 
   return (
     <div className="relative w-full min-w-0">
@@ -109,6 +111,7 @@ export function SelectField({
       >
         <SelectTrigger
           id={id}
+          aria-labelledby={ariaLabelledBy}
           onKeyDown={(event) => {
             // Typing on the closed field would look a row up by itself, and the
             // next Space would go on with that search instead of opening.
@@ -148,12 +151,14 @@ export function SelectField({
           sideOffset={4}
           collisionPadding={12}
           // The list takes the keys straight away, after a tap too: the search
-          // box when there is one, otherwise the row it opens on.
-          initialFocus={searchable ? "input" : undefined}
-          className="ledger-settle w-[max(var(--anchor-width),220px)] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-[12px] border-0 bg-popover p-0 text-popover-foreground shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_12px_32px_-12px_rgba(0,0,0,0.28)] outline-none"
+          // box when there is one, otherwise the selected option row.
+          initialFocus={
+            searchable ? "input" : '[role="option"][aria-selected="true"]'
+          }
+          className="ledger-settle flex max-h-[min(300px,var(--available-height))] w-[max(var(--anchor-width),220px)] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-[12px] border-0 bg-popover p-0 text-popover-foreground shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_12px_32px_-12px_rgba(0,0,0,0.28)] outline-none"
         >
           {searchable ? (
-            <div className="flex h-9 items-center gap-2 border-b border-border px-3">
+            <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
               <Search
                 aria-hidden="true"
                 className="size-3.5 shrink-0 text-muted-foreground"
@@ -161,17 +166,18 @@ export function SelectField({
               <SelectInput
                 aria-label="Search"
                 placeholder="Search"
+                maxLength={120}
                 className="h-full w-full bg-transparent text-[13px] outline-none placeholder:text-ink-tertiary"
               />
             </div>
           ) : null}
           {searchable ? (
             // A live region: always there, and taking no room until it speaks.
-            <SelectEmpty className="text-[12.5px] text-muted-foreground data-empty:px-3 data-empty:pt-4 data-empty:pb-2">
+            <SelectEmpty className="text-[12.5px] text-muted-foreground data-empty:px-3 data-empty:py-4">
               No matches.
             </SelectEmpty>
           ) : null}
-          <SelectList className="max-h-[264px] scroll-py-1 overflow-y-auto overscroll-contain p-1">
+          <SelectList className="min-h-0 flex-1 scroll-py-1 overflow-y-auto overscroll-contain p-1 empty:p-0">
             {({ items }) =>
               (items as SelectOption[]).map((row) => (
                 <SelectItem
@@ -179,22 +185,20 @@ export function SelectField({
                   value={row.value}
                   label={row.label}
                   className={cn(
-                    "flex h-8 cursor-default items-center justify-between gap-2 rounded-md px-2 text-[13px] outline-none select-none data-highlighted:bg-hover-wash",
-                    row.value === NONE && "text-muted-foreground",
+                    "relative flex w-full cursor-pointer items-center rounded-[7px] px-2.5 py-[7px] pr-7 text-[13px] leading-[1.35] outline-none select-none data-highlighted:bg-accent",
+                    row.value === NONE && "text-ink-tertiary",
                   )}
                 >
                   <span className="flex min-w-0 items-baseline gap-1">
                     <span className="min-w-0 truncate">{row.label}</span>
                     {row.mark ? <OptionMark mark={row.mark} /> : null}
                   </span>
-                  {row.value === NONE ? null : (
-                    <SelectItemIndicator>
-                      <Check
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-primary"
-                      />
-                    </SelectItemIndicator>
-                  )}
+                  {row.value === (value || NONE) ? (
+                    <Check
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-2.5 size-3.5 shrink-0 text-primary"
+                    />
+                  ) : null}
                 </SelectItem>
               ))
             }

@@ -58,7 +58,8 @@ export function OperatorLogFresh({ topId }: { topId: string }) {
       const seenIndex = items.findIndex((item) => item.dataset.logId === seen);
       const upTo = seenIndex >= 0 ? seenIndex : 1;
       for (const item of items.slice(0, upTo))
-        item.classList.add("ledger-log-new");
+        if (!item.closest("details:not([open])"))
+          item.classList.add("ledger-log-new");
     }
     try {
       sessionStorage.setItem(seenKey, topId);

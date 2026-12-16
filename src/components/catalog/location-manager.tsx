@@ -712,8 +712,12 @@ export function LocationManager({
       <Dialog
         open={deleteOpen}
         dismissible={!deleteBusy}
-        onOpenChange={(open) => {
-          if (!deleteBusy && !open) {
+        onOpenChange={(open, details) => {
+          if (deleteBusy && !open) {
+            details.cancel();
+            return;
+          }
+          if (!open) {
             setDeleteOpen(false);
             setDeleteMessage("");
           }
