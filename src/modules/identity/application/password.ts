@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { hash, verify } from "@node-rs/argon2";
+import { emailAddress } from "../../shared/email";
 import { IdentityFailure } from "../domain/policy";
 
 export type CredentialScheme =
@@ -15,15 +16,8 @@ export const passwordOptions = {
   parallelism: 1,
 };
 export function normalizeEmail(value: unknown): string {
-  if (typeof value !== "string") throw new IdentityFailure("invalid_request");
-  const email = value.trim().toLowerCase();
-  if (
-    email.length > 254 ||
-    !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/.test(
-      email,
-    )
-  )
-    throw new IdentityFailure("invalid_request");
+  const email = emailAddress(value);
+  if (email === null) throw new IdentityFailure("invalid_request");
   return email;
 }
 export function validatePassword(value: unknown, fresh = true): string {

@@ -190,6 +190,13 @@
       "when": 1796374896441,
       "tag": "0026_tan_weapon_omega",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797491123838,
+      "tag": "0027_special_smiling_tiger",
+      "breakpoints": true
     }
   ]
 }

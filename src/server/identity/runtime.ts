@@ -8,7 +8,6 @@ import {
   readIdentityRateLimits,
 } from "@/infra/db/identity-credentials";
 import { readMailKeys } from "@/infra/mail/crypto";
-import { readSmtpConfig } from "@/infra/mail/smtp";
 import { readSourceConfig } from "./password-http";
 import { PostgresMfa } from "@/infra/db/identity-mfa";
 import { readMfaKeys } from "@/infra/security/totp";
@@ -20,6 +19,7 @@ import { PostgresStripPrefix } from "@/infra/db/strip-prefix";
 import { PostgresLocations } from "@/infra/db/locations";
 import { PostgresAdmin } from "@/infra/db/admin";
 import { PostgresDictionary } from "@/infra/db/dictionary";
+import { PostgresEmailSettings } from "@/infra/db/email-settings";
 import {
   IsoCodesReleaseSource,
   readIsoCodesConfig,
@@ -90,7 +90,6 @@ export function identityDependencies() {
 export function passwordDependencies() {
   const config = readIdentityRuntimeConfig();
   const keys = readMailKeys();
-  readSmtpConfig(); // Validate delivery configuration without opening a connection.
   const source = readSourceConfig();
   const limits = readIdentityRateLimits();
   const store = getIdentityStore();
@@ -206,6 +205,26 @@ export function dictionaryDependencies() {
       () => new IsoCodesReleaseSource(readIsoCodesConfig()),
     ),
     origin: config.origin,
+  };
+}
+
+// The site's email settings (ticket 9). The password is encrypted with the mail
+// keys the identity mail already uses, and a save counts its tries through the
+// credentials adapter. Where the tries come from is read only by a save, so a
+// wrong source setting cannot keep the page from showing what is saved.
+export function emailSettingsDependencies() {
+  const config = readIdentityRuntimeConfig();
+  const mail = { keys: readMailKeys(), origin: config.origin };
+  const store = getIdentityStore();
+  return {
+    settings: new PostgresEmailSettings(
+      pool!,
+      store,
+      new PostgresCredentials(pool!, store, mail),
+      mail,
+    ),
+    origin: config.origin,
+    source: readSourceConfig,
   };
 }
 

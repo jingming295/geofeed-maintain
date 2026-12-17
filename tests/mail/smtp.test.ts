@@ -1,176 +1,380 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer as netServer, type Socket } from "node:net";
-import {
-  createServer as tlsServer,
-  createSecureContext,
-  TLSSocket,
-} from "node:tls";
-import { join } from "node:path";
-import { promisify } from "node:util";
+import { createServer as netServer, type Server, type Socket } from "node:net";
+import { createServer as tlsServer } from "node:tls";
 import test from "node:test";
-import { createSmtpSender, readSmtpConfig } from "../../src/infra/mail/smtp";
-const exec = promisify(execFile);
+import {
+  createSmtpSender,
+  readSmtpConfig,
+  SmtpFailure,
+  type SmtpConfig,
+} from "../../src/infra/mail/smtp";
+import { startGateway, testCertificate, type GatewayScript } from "./gateway";
 
-test("real local TLS SMTP adapter", { timeout: 45000 }, async (t) => {
-  const directory = await mkdtemp("/tmp/opencode/identity-smtp-");
+const from = "sender@example.test";
+const to = "receiver@example.test";
+const password = "fixture-only-password";
+const message = {
+  to,
+  subject: "Local test only",
+  text: "Local fixture bearer never sent externally",
+  messageId: "<stable-fixture@identity.geofeed.invalid>",
+};
+// Every refusal the scripts below make carries this, so a test can tell the
+// gateway's words from the site's own.
+const gatewayWords = "gateway-said-this";
+
+const configFor = (
+  mode: SmtpConfig["mode"],
+  port: number,
+  host = "127.0.0.1",
+): SmtpConfig => ({ host, port, mode, user: "fixture", password, from });
+
+/** Sends one email and answers its typed failure, or "sent". */
+async function outcome(
+  config: SmtpConfig,
+  ca: Buffer | undefined,
+): Promise<string> {
   try {
-    await exec(
-      "openssl",
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        join(directory, "key.pem"),
-        "-out",
-        join(directory, "cert.pem"),
-        "-days",
-        "1",
-        "-subj",
-        "/CN=localhost",
-        "-addext",
-        "subjectAltName=DNS:localhost,IP:127.0.0.1",
-      ],
-      { timeout: 10000 },
-    );
-    const key = await readFile(join(directory, "key.pem")),
-      cert = await readFile(join(directory, "cert.pem"));
-    const context = createSecureContext({ key, cert });
-    async function fixture(
-      mode: "tls" | "starttls" | "plaintext",
-      callback: (port: number, messages: string[]) => Promise<void>,
-    ) {
-      const messages: string[] = [],
-        sockets = new Set<Socket>();
-      function protocol(socket: Socket, secure: boolean, greeting = true) {
-        sockets.add(socket);
-        socket.on("error", () => {});
-        socket.on("close", () => sockets.delete(socket));
-        let input = "",
-          data = false,
-          message = "";
-        const onData = (chunk: Buffer) => {
-          input += chunk.toString();
-          let index: number;
-          while ((index = input.indexOf("\r\n")) >= 0) {
-            const line = input.slice(0, index);
-            input = input.slice(index + 2);
-            if (data) {
-              if (line === ".") {
-                messages.push(message);
-                message = "";
-                data = false;
-                socket.write("250 queued\r\n");
-              } else message += line + "\n";
-            } else if (/^EHLO/.test(line))
-              socket.write(
-                `250-localhost\r\n${!secure && mode === "starttls" ? "250-STARTTLS\r\n" : ""}250 AUTH PLAIN\r\n`,
-              );
-            else if (line === "STARTTLS" && mode === "starttls" && !secure) {
-              socket.removeListener("data", onData);
-              socket.write("220 ready for TLS\r\n", () => {
-                const tls = new TLSSocket(socket, {
-                  isServer: true,
-                  secureContext: context,
-                });
-                protocol(tls, true, false);
-              });
-              return;
-            } else if (line.startsWith("AUTH PLAIN")) {
-              assert.equal(secure, true);
-              socket.write("235 authenticated\r\n");
-            } else if (
-              line.startsWith("MAIL FROM") ||
-              line.startsWith("RCPT TO") ||
-              line === "RSET"
-            )
-              socket.write("250 ok\r\n");
-            else if (line === "DATA") {
-              assert.equal(secure, true);
-              data = true;
-              socket.write("354 send data\r\n");
-            } else if (line === "QUIT") socket.end("221 bye\r\n");
-            else socket.write("500 unsupported\r\n");
-          }
-        };
-        socket.on("data", onData);
-        if (greeting) socket.write("220 localhost SMTP fixture\r\n");
-      }
-      const server =
-        mode === "tls"
-          ? tlsServer({ key, cert }, (socket) => protocol(socket, true))
-          : netServer((socket) => protocol(socket, false));
-      server.on("tlsClientError", () => {});
-      await new Promise<void>((resolve) =>
-        server.listen(0, "127.0.0.1", resolve),
-      );
-      const address = server.address();
-      assert.ok(address && typeof address !== "string");
-      try {
-        await callback(address.port, messages);
-      } finally {
-        for (const socket of sockets) socket.destroy();
-        await new Promise<void>((resolve, reject) =>
-          server.close((e) => (e ? reject(e) : resolve())),
-        );
-      }
-    }
-    const message = {
-      to: "receiver@example.test",
-      subject: "Local test only",
-      text: "Local fixture bearer never sent externally",
-      messageId: "<stable-fixture@identity.geofeed.invalid>",
-    };
+    await createSmtpSender(config, ca)(message);
+    return "sent";
+  } catch (error) {
+    assert.ok(error instanceof SmtpFailure, String(error));
+    // Whatever this error reaches may be logged.
+    const everything = `${error.stack} ${JSON.stringify(error)} ${String(error.cause)}`;
+    assert.ok(!everything.includes(gatewayWords), everything);
+    assert.ok(!everything.includes(password), everything);
+    assert.ok(!everything.includes(message.text), everything);
+    return `${error.kind}, ${error.fault}`;
+  }
+}
+
+/** A server that is no mail server, for the time of one callback. */
+async function listening<T>(
+  server: Server,
+  callback: (port: number) => Promise<T>,
+): Promise<T> {
+  const sockets = new Set<Socket>();
+  server.on("connection", (socket: Socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    return await callback(address.port);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+test("real local TLS SMTP adapter", { timeout: 60_000 }, async (t) => {
+  const certificate = await testCertificate();
+  const { cert } = certificate;
+  try {
     for (const mode of ["tls", "starttls"] as const)
       await t.test(
-        `${mode} verifies certificates and sends stable Message-ID`,
+        `${mode} verifies certificates, logs in and sends a stable Message-ID`,
         async () => {
-          await fixture(mode, async (port, messages) => {
-            const config = {
-              host: "127.0.0.1",
-              port,
-              mode,
-              user: "fixture",
-              password: "fixture-only",
-              from: "sender@example.test",
-            };
+          const gateway = await startGateway(mode, certificate);
+          try {
+            const config = configFor(mode, gateway.port);
             await createSmtpSender(config, cert)(message);
-            assert.equal(messages.length, 1);
+            assert.deepEqual(gateway.logins, [{ user: "fixture", password }]);
+            assert.equal(gateway.messages.length, 1);
+            assert.equal(gateway.messages[0].from, from);
+            assert.equal(gateway.messages[0].to, to);
             assert.match(
-              messages[0],
+              gateway.messages[0].content,
               /Message-ID: <stable-fixture@identity.geofeed.invalid>/i,
             );
-            assert.match(messages[0], /Local fixture bearer/);
-            await assert.rejects(createSmtpSender(config)(message));
-            assert.equal(messages.length, 1);
-          });
+            assert.match(gateway.messages[0].content, /Local fixture bearer/);
+            // Without the test's CA the certificate is nobody's: no login.
+            assert.equal(
+              await outcome(config, undefined),
+              "encryption, gateway",
+            );
+            assert.equal(gateway.logins.length, 1);
+            assert.equal(gateway.messages.length, 1);
+            // Only the greeting's answer and the upgrade are ever in the clear.
+            for (const line of gateway.inTheClear)
+              assert.match(line, /^(EHLO .*|STARTTLS)$/);
+          } finally {
+            await gateway.close();
+          }
         },
       );
+
     await t.test(
       "STARTTLS cannot silently downgrade to plaintext",
       async () => {
-        await fixture("plaintext", async (port, messages) => {
-          await assert.rejects(
-            createSmtpSender(
-              {
-                host: "127.0.0.1",
-                port,
-                mode: "starttls",
-                user: "fixture",
-                password: "fixture-only",
-                from: "sender@example.test",
-              },
-              cert,
-            )(message),
-          );
-          assert.equal(messages.length, 0);
-        });
+        for (const script of [
+          { withholds: ["STARTTLS"] },
+          { reply: { starttls: `454 ${gatewayWords}` } },
+        ] satisfies GatewayScript[]) {
+          const gateway = await startGateway("starttls", certificate, {
+            script,
+          });
+          try {
+            assert.equal(
+              await outcome(configFor("starttls", gateway.port), cert),
+              "encryption, gateway",
+            );
+            assert.deepEqual(gateway.logins, []);
+            assert.deepEqual(gateway.messages, []);
+            for (const line of gateway.inTheClear)
+              assert.match(line, /^(EHLO .*|STARTTLS)$/);
+          } finally {
+            await gateway.close();
+          }
+        }
       },
     );
+
+    // Each failure as a real gateway makes it, in both modes: the class the
+    // Settings page has words for, and whether the next email would fail too.
+    const refused = (code: string, words = "") =>
+      `${code} ${gatewayWords} ${words}`.trim();
+    const pipelined = { offers: ["PIPELINING"] };
+    const scripted: [string, GatewayScript, string][] = [
+      ["everything pipelined", pipelined, "sent"],
+      [
+        "greeting refused",
+        { reply: { greeting: refused("554") } },
+        "rejected, gateway",
+      ],
+      [
+        "greeting says busy",
+        { reply: { greeting: refused("421") } },
+        "rejected, gateway",
+      ],
+      [
+        "greeting of another protocol",
+        { reply: { greeting: `HTTP/1.1 400 ${gatewayWords}` } },
+        "unreachable, gateway",
+      ],
+      ["no greeting", { reply: { greeting: null } }, "unreachable, gateway"],
+      ["hangs up at once", { drop: "greeting" }, "unreachable, gateway"],
+      [
+        "EHLO refused",
+        { reply: { ehlo: refused("550") } },
+        "rejected, gateway",
+      ],
+      [
+        "EHLO says busy",
+        { reply: { ehlo: refused("421") } },
+        "rejected, gateway",
+      ],
+      ["hangs up at EHLO", { drop: "ehlo" }, "unreachable, gateway"],
+      [
+        "login refused",
+        { reply: { auth: refused("535", "5.7.8") } },
+        "login, gateway",
+      ],
+      [
+        "login refused, naming the sender",
+        { reply: { auth: refused("535", `<${from}>`) } },
+        "login, gateway",
+      ],
+      ["no login offered", { withholds: ["AUTH"] }, "login, gateway"],
+      ["hangs up at the login", { drop: "auth" }, "unreachable, gateway"],
+      [
+        "sender refused",
+        { reply: { mail: refused("553") } },
+        "sender, gateway",
+      ],
+      [
+        "sender refused for now",
+        { reply: { mail: refused("451") } },
+        "sender, gateway",
+      ],
+      [
+        "sender refused, pipelined",
+        {
+          ...pipelined,
+          reply: {
+            mail: refused("553"),
+            rcpt: refused("503"),
+            data: refused("503"),
+          },
+        },
+        "sender, gateway",
+      ],
+      ["hangs up at the sender", { drop: "mail" }, "unreachable, gateway"],
+      [
+        "recipient refused",
+        { reply: { rcpt: refused("550", `<${to}>: unknown`) } },
+        "recipient, mail",
+      ],
+      [
+        "recipient refused, unnamed",
+        { reply: { rcpt: refused("450", "try later") } },
+        "recipient, mail",
+      ],
+      [
+        "recipient refused, pipelined",
+        {
+          ...pipelined,
+          reply: { rcpt: refused("550"), data: refused("554") },
+        },
+        "recipient, mail",
+      ],
+      // Postfix makes its sender check here.
+      [
+        "sender refused at the recipient",
+        {
+          reply: {
+            rcpt: refused("553", `5.7.1 <${from}>: Sender address rejected`),
+          },
+        },
+        "sender, gateway",
+      ],
+      [
+        "recipient refused, naming both",
+        { reply: { rcpt: refused("550", `<${to}> from <${from}>`) } },
+        "recipient, mail",
+      ],
+      [
+        "recipient refused, naming a longer address",
+        { reply: { rcpt: refused("550", `not-a-${from}`) } },
+        "recipient, mail",
+      ],
+      ["hangs up at the recipient", { drop: "rcpt" }, "unreachable, gateway"],
+      [
+        "content refused before it is sent",
+        { reply: { data: refused("554") } },
+        "rejected, mail",
+      ],
+      ["hangs up before the content", { drop: "data" }, "unreachable, gateway"],
+      ["content refused", { reply: { end: refused("554") } }, "rejected, mail"],
+      [
+        "content refused for now",
+        { reply: { end: refused("451") } },
+        "rejected, mail",
+      ],
+      [
+        "content refused, goodbye",
+        { reply: { end: refused("421") } },
+        "rejected, mail",
+      ],
+      [
+        "sender refused after the content",
+        { reply: { end: refused("554", `not verified: ${from}`) } },
+        "sender, gateway",
+      ],
+      // From here on the email may have arrived: never "nothing was sent".
+      ["no answer to the content", { reply: { end: null } }, "unknown, mail"],
+      ["hangs up after the content", { drop: "end" }, "unknown, mail"],
+      ["never done with the content", { drip: "end" }, "unknown, mail"],
+      // A gateway that keeps talking is cut off at 30 seconds.
+      ["never done with EHLO", { drip: "ehlo" }, "unreachable, gateway"],
+    ];
+    const upgrades: [string, GatewayScript, string][] = [
+      ["hangs up at STARTTLS", { drop: "starttls" }, "unreachable, gateway"],
+      [
+        "hangs up in the handshake",
+        { drop: "handshake" },
+        "unreachable, gateway",
+      ],
+      [
+        "silent in the handshake",
+        { reply: { handshake: null } },
+        "encryption, gateway",
+      ],
+    ];
+    await t.test("names every failure by class, in 30 seconds", async () => {
+      const cases = (["tls", "starttls"] as const).flatMap((mode) =>
+        [...scripted, ...(mode === "starttls" ? upgrades : [])].map(
+          ([name, script, expected]) => ({ mode, name, script, expected }),
+        ),
+      );
+      // All at once: some of them only end when a timeout does.
+      const started = Date.now();
+      const actual = await Promise.all(
+        cases.map(async ({ mode, name, script }) => {
+          const gateway = await startGateway(mode, certificate, { script });
+          try {
+            return [
+              `${mode}: ${name}`,
+              await outcome(configFor(mode, gateway.port), cert),
+            ];
+          } finally {
+            await gateway.close();
+          }
+        }),
+      );
+      assert.ok(Date.now() - started < 34_000, "the page waits 35 seconds");
+      assert.deepEqual(
+        Object.fromEntries(actual),
+        Object.fromEntries(
+          cases.map(({ mode, name, expected }) => [
+            `${mode}: ${name}`,
+            expected,
+          ]),
+        ),
+      );
+    });
+
+    await t.test("names what is wrong with the connection itself", async () => {
+      const silent = () => netServer(() => {});
+      const [wrongName, tls11, crossed, crossedBack, speechless, closed, dns] =
+        await Promise.all([
+          // The certificate is for 127.0.0.1, not for its neighbour.
+          startGateway("tls", certificate, { host: "127.0.0.2" }).then(
+            async (gateway) => {
+              const config = configFor("tls", gateway.port, gateway.host);
+              const result = await outcome(config, cert);
+              assert.deepEqual(gateway.logins, []);
+              await gateway.close();
+              return result;
+            },
+          ),
+          listening(
+            tlsServer({
+              key: certificate.key,
+              cert,
+              minVersion: "TLSv1",
+              maxVersion: "TLSv1.1",
+              ciphers: "DEFAULT:@SECLEVEL=0",
+            }).on("tlsClientError", () => {}),
+            (port) => outcome(configFor("tls", port), cert),
+          ),
+          // Each mode on the other one's port.
+          startGateway("starttls", certificate).then(async (gateway) => {
+            const result = await outcome(configFor("tls", gateway.port), cert);
+            await gateway.close();
+            return result;
+          }),
+          startGateway("tls", certificate).then(async (gateway) => {
+            const result = await outcome(
+              configFor("starttls", gateway.port),
+              cert,
+            );
+            await gateway.close();
+            return result;
+          }),
+          listening(silent(), (port) => outcome(configFor("tls", port), cert)),
+          // Nothing listens on a port that was just given back.
+          listening(silent(), async (port) => port).then((port) =>
+            outcome(configFor("tls", port), cert),
+          ),
+          outcome(configFor("tls", 465, "no-such-host.invalid"), cert),
+        ]);
+      assert.deepEqual(
+        { wrongName, tls11, crossed, crossedBack, speechless, closed, dns },
+        {
+          wrongName: "encryption, gateway",
+          tls11: "encryption, gateway",
+          crossed: "encryption, gateway",
+          crossedBack: "unreachable, gateway",
+          speechless: "unreachable, gateway",
+          closed: "unreachable, gateway",
+          dns: "unreachable, gateway",
+        },
+      );
+    });
+
     await t.test(
       "missing/contradictory SMTP configuration fails closed",
       () => {
@@ -192,6 +396,6 @@ test("real local TLS SMTP adapter", { timeout: 45000 }, async (t) => {
       },
     );
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await certificate.remove();
   }
 });

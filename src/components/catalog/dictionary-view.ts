@@ -20,6 +20,7 @@ import {
   originBlockedMessage,
   signInMessage,
 } from "@/modules/catalog/messages";
+import { utcMinute } from "@/modules/shared/utc-time";
 
 /*
  * Epic 10 stories 1 and 2: how `/admin/dictionary` speaks. Pure on purpose (no
@@ -35,21 +36,6 @@ export type DictionaryHeadlineState = {
   syncedAt: Date | null;
   syncedBy: string | null;
 };
-
-// When the newest sync was applied, in UTC like every time in the
-// application: "17 Nov 2026 08:12 UTC".
-const syncDay = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-});
-const syncTime = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
 
 /** The sentence and its note: which release the dictionary follows, since when, and by whom. */
 export function dictionaryHeadline(state: DictionaryHeadlineState | null): {
@@ -69,7 +55,7 @@ export function dictionaryHeadline(state: DictionaryHeadlineState | null): {
   const at = state.syncedAt;
   return {
     title: `The dictionary follows iso-codes ${state.version}.`,
-    note: `Last synced ${syncDay.format(at)} ${syncTime.format(at)} UTC by ${state.syncedBy}.`,
+    note: `Last synced ${utcMinute(at)} UTC by ${state.syncedBy}.`,
   };
 }
 

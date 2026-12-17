@@ -290,12 +290,6 @@ async function main() {
       IDENTITY_MFA_KEYS: JSON.stringify({ browser: key }),
       IDENTITY_MAIL_KEY_ID: "browser",
       IDENTITY_MAIL_KEYS: JSON.stringify({ browser: key }),
-      IDENTITY_SMTP_HOST: "127.0.0.1",
-      IDENTITY_SMTP_MODE: "tls",
-      IDENTITY_SMTP_PORT: "465",
-      IDENTITY_SMTP_USER: "fixture",
-      IDENTITY_SMTP_PASSWORD: "fixture-only",
-      IDENTITY_SMTP_FROM: "fixture@example.test",
       DATA_DIR: join(dir, "data"),
       SESSION_SECRET: randomBytes(48).toString("base64"),
     });

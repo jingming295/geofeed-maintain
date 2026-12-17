@@ -17,6 +17,7 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Settings,
   Users,
 } from "lucide-react";
 import {
@@ -47,9 +48,10 @@ export type ShellNavItem = { href: string; label: string };
  * Motion library (UX-DR-L16): 120ms hover/press lives in Tailwind classes;
  * these are the entrances/exits. opacity/transform only, backwards fill so a
  * finished entrance never pins a property. DESIGN.md exempts two layout
- * animations: the sidebar width transition, and the account page's row
- * panels unfolding and folding (`components/app/unfold.tsx`, a grid row's
- * height with a fade, in Tailwind classes there). Under prefers-reduced-motion
+ * animations: the sidebar width transition, and the panels that unfold and
+ * fold inside the account page's and the Settings page's cards
+ * (`components/app/unfold.tsx`, a grid row's height with a fade, in Tailwind
+ * classes there). Under prefers-reduced-motion
  * everything inside `.ledger` drops to 0ms (the sidebar switches instantly,
  * a panel opens or goes at once).
  *
@@ -161,6 +163,7 @@ const navIcons: Record<string, ComponentType<{ className?: string }>> = {
   "/manage/locations": MapPin,
   "/admin/users": Users,
   "/admin/dictionary": Globe,
+  "/admin/settings": Settings,
 };
 
 /*

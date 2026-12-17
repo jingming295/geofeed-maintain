@@ -1,6 +1,14 @@
 import type { Pool } from "pg";
+import { readSiteGateway, type GatewayGap } from "../db/email-settings";
+import type { MailFailure } from "../../modules/settings/domain/email";
 import { decryptMail, mailAAD, type MailKeys } from "./crypto";
-import type { MailMessage, MailSender } from "./smtp";
+import {
+  createSmtpSender,
+  SmtpFailure,
+  type MailMessage,
+  type MailSender,
+  type SmtpConfig,
+} from "./smtp";
 
 type Claim = {
   id: string;
@@ -10,6 +18,39 @@ type Claim = {
   fence: number;
   attempts: number;
 };
+
+/**
+ * What one run did. `waiting` is there only when the queue could not move: the
+ * email settings are missing or unreadable, or the gateway refuses everyone,
+ * and then it names the class, never the gateway's words.
+ */
+export type MailRun = {
+  processed: number;
+  sent: number;
+  waiting?: GatewayGap | MailFailure;
+};
+
+/**
+ * One run of the mail worker through the gateway saved on the Settings page
+ * (ticket 9), read now so a save needs no restart. Without usable settings the
+ * queue waits: expired mail is still cleaned up, but nothing is claimed, so no
+ * email loses a try.
+ */
+export async function runSiteMail(
+  pool: Pool,
+  keys: MailKeys,
+  limit?: number,
+  senderFor: (gateway: SmtpConfig) => MailSender = createSmtpSender,
+): Promise<MailRun> {
+  const site = await readSiteGateway(pool, keys);
+  if ("gateway" in site)
+    return new MailOutbox(pool, keys, senderFor(site.gateway)).run(limit);
+  await new MailOutbox(pool, keys, () =>
+    Promise.reject(new Error("No email settings")),
+  ).sweep();
+  return { processed: 0, sent: 0, waiting: site.waiting };
+}
+
 export class MailOutbox {
   constructor(
     private readonly pool: Pool,
@@ -93,6 +134,14 @@ export class MailOutbox {
     return result.rows[0] ?? null;
   }
   async deliver(claim: Claim): Promise<boolean> {
+    return (await this.attempt(claim)) === true;
+  }
+  /**
+   * Whether one claimed email went out, or the class of the gateway's failure
+   * when no other email would fare better: that one then goes back into the
+   * queue as it was, its try returned.
+   */
+  private async attempt(claim: Claim): Promise<boolean | MailFailure> {
     // Check immediately before SMTP. Concurrent consumption after this check can
     // still deliver an unusable link; delivery is at least once, never authority.
     // The reset notice is the one payload that is not a link, so the
@@ -132,8 +181,12 @@ export class MailOutbox {
         messageId: `<${claim.id}@geofeed-maintain>`,
       });
       succeeded = true;
-    } catch {
+    } catch (error) {
       /* Record a bounded code, never SMTP errors or bearer material. */
+      if (error instanceof SmtpFailure && error.fault === "gateway") {
+        await this.giveBack(claim);
+        return error.kind;
+      }
     }
     const result = await this.pool.query(
       `UPDATE mail_outbox SET
@@ -147,7 +200,26 @@ export class MailOutbox {
     );
     return result.rowCount === 1 && succeeded;
   }
-  async run(limit = 20): Promise<{ processed: number; sent: number }> {
+  // Undoes the claim: the try it took is returned, and the email joins the back
+  // of the queue, so one the gateway dislikes cannot hold up the rest. Its
+  // expiry stands; like every completion, it counts only while the lease does.
+  private async giveBack(claim: Claim): Promise<void> {
+    await this.pool.query(
+      `UPDATE mail_outbox SET
+      state=CASE WHEN expires_at<=clock_timestamp() THEN 'expired' ELSE 'queued' END,
+      ciphertext=CASE WHEN expires_at<=clock_timestamp() THEN NULL ELSE ciphertext END,
+      finished_at=CASE WHEN expires_at<=clock_timestamp() THEN clock_timestamp() ELSE NULL END,
+      attempts=attempts-1,lease_until=NULL,available_at=clock_timestamp()
+      WHERE id=$1 AND fence=$2 AND state='running' AND lease_until>clock_timestamp()`,
+      [claim.id, claim.fence],
+    );
+  }
+  /**
+   * Sends up to `limit` emails. One failed contact with the gateway ends the
+   * run: the rest would fail the same way, and the next run, 30 seconds later,
+   * tries again. The email it was trying is not counted as processed.
+   */
+  async run(limit = 20): Promise<MailRun> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
       throw new Error("Mail batch must be 1..100");
     let processed = 0,
@@ -155,7 +227,10 @@ export class MailOutbox {
     for (; processed < limit; processed++) {
       const claim = await this.claim();
       if (!claim) break;
-      if (await this.deliver(claim)) sent++;
+      const outcome = await this.attempt(claim);
+      if (typeof outcome === "string")
+        return { processed, sent, waiting: outcome };
+      if (outcome) sent++;
     }
     return { processed, sent };
   }

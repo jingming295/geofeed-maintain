@@ -10,9 +10,14 @@ export type ApiResult = {
   code: number | string;
   /**
    * Why a failure happened, where a page must tell it apart from the rest of
-   * its code: today only a location write's `retired_code`.
+   * its code: a location write's `retired_code`, or what is wrong with the
+   * email setting that `field` names.
    */
   reason?: string;
+  /** The email setting the server refused. */
+  field?: string;
+  /** With the reason `new_server`: the server the saved password is for. */
+  savedHost?: unknown;
   /**
    * The stored spelling of the entry a duplicate city or zipcode add hit, as
    * the server sent it; read as untrusted (`locationAddFailureMessage`).

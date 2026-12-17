@@ -3,13 +3,16 @@
 # 使用前准备 `.env`（参考 `.env.example` 与 `.env.postgres.example`），
 # 至少配置：POSTGRES_USER、POSTGRES_PASSWORD、POSTGRES_DB、PG_DATABASE_URL、
 # SESSION_SECRET、IDENTITY_ORIGIN、IDENTITY_PASSKEY_RP_ID、
-# IDENTITY_MFA_KEY_ID、IDENTITY_MFA_KEYS、IDENTITY_MAIL_KEY_ID、IDENTITY_MAIL_KEYS、
-# 以及 IDENTITY_SMTP_*。
+# IDENTITY_MFA_KEY_ID、IDENTITY_MFA_KEYS、IDENTITY_MAIL_KEY_ID、IDENTITY_MAIL_KEYS。
+# 发信设置（SMTP）不在这里配：登录后由平台管理员在 Settings 页填写（docs/admin-settings.md）。
+# IDENTITY_SMTP_* 只用于服务器故障告警和换回旧版本，不需要就不填。
 #
 # 首次部署初始化（启动 postgres 后执行）：
 #   docker compose run --rm app node worker/pg-migrate.mjs
 #   docker compose run --rm app node worker/seed-locations.mjs
 #   docker compose run --rm app node worker/bootstrap-admin.mjs   # 一次性，完成后移除 BOOTSTRAP 环境变量
+# 然后启动全部服务，用首个管理员登录（不用验证邮箱）、绑定两步验证，先去 Settings 填发信设置：
+# 填好之前 mail-worker 不发信，邮件在队列里等。
 #
 # 从旧 SQLite 迁移（将旧 data 目录只读挂载后执行）：
 #   docker compose run --rm -v /path/to/legacy-data:/legacy:ro \

@@ -26,6 +26,7 @@ export default async function AppLayout({
       ? [
           { href: "/admin/users", label: "Administration" },
           { href: "/admin/dictionary", label: "Dictionary" },
+          { href: "/admin/settings", label: "Settings" },
         ]
       : []),
   ];

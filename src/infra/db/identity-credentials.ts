@@ -6,6 +6,7 @@ import {
   countBuckets,
   hashBucketPart,
   RateLimitFailure,
+  type Queryable,
   type RateBucket,
 } from "./rate-limit";
 import { enqueueIdentityToken, type TokenPurpose } from "./identity-tokens";
@@ -147,6 +148,57 @@ export function perClientKey(source: string): string {
 const clientSource = (from: Source) =>
   typeof from === "string" ? { value: from, perClient: false } : from;
 
+/** The credential a sign-in password just matched; `confirmPassword` takes it back. */
+export type ProvenPassword = Pick<
+  User,
+  "id" | "passwordHash" | "credentialScheme" | "authVersion"
+>;
+
+/**
+ * Proves a signed-in account's own password before a write that asks for it
+ * again (change the password, save the email settings). Outside every lock,
+ * because Argon2 is slow, whatever the credential's scheme; the write then
+ * hands the result to `confirmPassword`. The caller counts the try first.
+ * The password is only checked for its bounds (an older one may be shorter
+ * than today's rule); a wrong one is `unauthenticated`.
+ */
+export async function provePassword(
+  q: Queryable,
+  userId: string,
+  input: unknown,
+): Promise<ProvenPassword> {
+  const password = validatePassword(input, false);
+  const user = (
+    await q.query<User>(`SELECT ${columns} FROM users WHERE id=$1`, [userId])
+  ).rows[0];
+  if (!user || !(await verifyPlainPassword(password, user)))
+    throw new IdentityFailure("unauthenticated");
+  return user;
+}
+
+/**
+ * Under the write's locks: the credential must still be exactly the one just
+ * proved (account, hash, scheme and `auth_version`). A change that committed in
+ * between has moved it, and wins: the write is refused and nothing is written.
+ */
+export async function confirmPassword(
+  tx: Queryable,
+  userId: string,
+  proven: ProvenPassword,
+): Promise<void> {
+  const row = (
+    await tx.query<User>(`SELECT ${columns} FROM users WHERE id=$1`, [userId])
+  ).rows[0];
+  if (
+    !row ||
+    row.id !== proven.id ||
+    row.passwordHash !== proven.passwordHash ||
+    row.credentialScheme !== proven.credentialScheme ||
+    row.authVersion !== proven.authVersion
+  )
+    throw new IdentityFailure("unauthenticated");
+}
+
 export class PostgresCredentials {
   constructor(
     private readonly pool: Pool,
@@ -185,7 +237,8 @@ export class PostgresCredentials {
   // Answers the longest wait among the buckets this try filled (0 for none),
   // which `throttleMail` carries on.
   async throttle(
-    action: PasswordAction | "mfa" | "mfa_discovery" | "mfa_begin",
+    action:
+      PasswordAction | "email-settings" | "mfa" | "mfa_discovery" | "mfa_begin",
     from: Source,
     account: string,
   ): Promise<number> {
@@ -578,37 +631,17 @@ export class PostgresCredentials {
       hint?.user_id ?? "invalid-session",
     );
     if (!hint) throw new IdentityFailure("unauthenticated");
-    const currentPassword = validatePassword(currentInput, false);
     const newPassword = validatePassword(newInput);
-    const verified = (
-      await this.pool.query<User>(`SELECT ${columns} FROM users WHERE id=$1`, [
-        hint.user_id,
-      ])
-    ).rows[0];
-    if (!verified || !(await verifyPlainPassword(currentPassword, verified)))
-      throw new IdentityFailure("unauthenticated");
+    const proven = await provePassword(this.pool, hint.user_id, currentInput);
     const passwordHash = await hashPlainPassword(newPassword);
     return this.sessions.changePassword(token, async (tx, owner) => {
-      // The store holds the users row locked: a change that committed after
-      // the verification above has moved the credential, and wins.
-      const row = (
-        await tx.query<User>(`SELECT ${columns} FROM users WHERE id=$1`, [
-          owner.id,
-        ])
-      ).rows[0];
-      if (
-        !row ||
-        row.id !== verified.id ||
-        row.passwordHash !== verified.passwordHash ||
-        row.credentialScheme !== verified.credentialScheme ||
-        row.authVersion !== verified.authVersion
-      )
-        throw new IdentityFailure("unauthenticated");
+      // The store holds the users row locked.
+      await confirmPassword(tx, owner.id, proven);
       await tx.query(
         "UPDATE users SET password_hash=$2,credential_scheme='argon2id',updated_at=clock_timestamp() WHERE id=$1",
-        [row.id, passwordHash],
+        [owner.id, passwordHash],
       );
-      await this.revokeTokens(tx, row.id);
+      await this.revokeTokens(tx, owner.id);
     });
   }
 }

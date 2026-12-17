@@ -13,12 +13,12 @@ async function main() {
       );
       return;
     }
-    // Only the address is echoed; the password, hash, token and ciphertext stay
-    // in the environment, the database and the encrypted outbox row.
+    // Only the address is echoed; the password and its hash stay in the
+    // environment and the database.
     console.log(
       [
-        `Created pending platform administrator ${result.email}.`,
-        "Next: run the mail worker to deliver the verification email, then verify the email and sign in to set up TOTP or a Passkey.",
+        `Created platform administrator ${result.email}; the email needs no verification.`,
+        "Next: sign in, set up two-step verification, then open Settings and fill in the email settings. Sign-up and password reset emails wait until then.",
         "Remove IDENTITY_BOOTSTRAP_EMAIL and IDENTITY_BOOTSTRAP_PASSWORD from the deployment configuration and from any running container environment.",
       ].join("\n"),
     );

@@ -1,11 +1,12 @@
 // Failure alert script for a systemd `OnFailure=` template unit
 // (`geofeed-alert@<failed unit>.service`), invoked with the failed unit's name
-// as the only argument (`%i`). It mails OPS_ALERT_EMAIL through the app's SMTP
-// settings (IDENTITY_SMTP_*): the unit, the host, the UTC time and the
-// journalctl command, never log text. One mail per unit per hour; the throttle
-// state lives in STATE_DIRECTORY. Exit 0 when the mail went out or was counted;
-// otherwise one redacted line on stderr and exit 1. Can be bundled into
-// `worker/ops-alert.mjs` via `npm run build:worker`.
+// as the only argument (`%i`). It mails OPS_ALERT_EMAIL through the host's own
+// SMTP settings (IDENTITY_SMTP_*, not the ones saved on the Settings page: an
+// alert must go out with the database down): the unit, the host, the UTC time
+// and the journalctl command, never log text. One mail per unit per hour; the
+// throttle state lives in STATE_DIRECTORY. Exit 0 when the mail went out or was
+// counted; otherwise one redacted line on stderr and exit 1. Can be bundled
+// into `worker/ops-alert.mjs` via `npm run build:worker`.
 import { hostname } from "node:os";
 import { logLine } from "../src/infra/logging/redact";
 import { createSmtpSender, readSmtpConfig } from "../src/infra/mail/smtp";

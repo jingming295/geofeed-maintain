@@ -70,7 +70,7 @@ export const users = pgTable(
     check("users_role", sql`${t.role} IN ('user', 'platform_admin')`),
     check(
       "users_verification",
-      sql`(${t.emailVerifiedAt} IS NULL AND ${t.verificationSource} IS NULL) OR (${t.emailVerifiedAt} IS NOT NULL AND ${t.verificationSource} IS NOT NULL AND ${t.verificationSource} IN ('email', 'migration'))`,
+      sql`(${t.emailVerifiedAt} IS NULL AND ${t.verificationSource} IS NULL) OR (${t.emailVerifiedAt} IS NOT NULL AND ${t.verificationSource} IS NOT NULL AND ${t.verificationSource} IN ('email', 'migration', 'bootstrap'))`,
     ),
     check("users_auth_version", sql`${t.authVersion} > 0`),
   ],
@@ -234,6 +234,56 @@ export const mailOutbox = pgTable(
     ),
     index("mail_outbox_ready_idx").on(t.state, t.availableAt, t.leaseUntil),
     index("mail_outbox_expiry_idx").on(t.expiresAt),
+  ],
+);
+
+// Ticket 9: the SMTP gateway the site sends its email through, saved by a
+// platform admin on the Settings page. At most one row, and none until somebody
+// sets it up: the queue above waits for it. `host` is kept in lower case because
+// the password's encryption is bound to it: a row edited in the database cannot
+// send the password to another server. `password_key_id` names the mail key
+// (IDENTITY_MAIL_KEYS) the ciphertext was made with.
+//
+// The key is the singleton constraint, as in `backup_barrier` below.
+export const emailSettings = pgTable(
+  "email_settings",
+  {
+    key: text("key").primaryKey(),
+    host: text("host").notNull(),
+    port: integer("port").notNull(),
+    mode: text("mode").notNull(),
+    username: text("username").notNull(),
+    passwordKeyId: text("password_key_id").notNull(),
+    passwordCiphertext: text("password_ciphertext").notNull(),
+    fromAddress: text("from_address").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    changedBy: uuid("changed_by")
+      .notNull()
+      .references(() => users.id),
+  },
+  (t) => [
+    check("email_settings_key", sql`${t.key} = 'global'`),
+    check(
+      "email_settings_host",
+      sql`${t.host} <> '' AND ${t.host} = lower(btrim(${t.host}))`,
+    ),
+    check("email_settings_mode", sql`${t.mode} IN ('tls', 'starttls')`),
+    check("email_settings_port", sql`${t.port} BETWEEN 1 AND 65535`),
+    // Each mode's usual port is never the other mode's.
+    check(
+      "email_settings_pairing",
+      sql`NOT (${t.mode} = 'tls' AND ${t.port} = 587) AND NOT (${t.mode} = 'starttls' AND ${t.port} = 465)`,
+    ),
+    check(
+      "email_settings_text",
+      sql`${t.username} <> '' AND ${t.fromAddress} <> ''`,
+    ),
+    check(
+      "email_settings_password",
+      sql`${t.passwordKeyId} ~ '^[a-zA-Z0-9_-]{1,40}$' AND ${t.passwordCiphertext} <> ''`,
+    ),
   ],
 );
 

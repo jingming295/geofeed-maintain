@@ -1,14 +1,12 @@
 import type { Pool, PoolClient } from "pg";
 import { createPostgresPool } from "./client";
-import { PostgresConfigError, readPostgresConfig } from "./config";
-import { enqueueIdentityToken, type TokenMail } from "./identity-tokens";
+import { readPostgresConfig } from "./config";
 import {
   hashPlainPassword,
   normalizeEmail,
   validatePassword,
 } from "../../modules/identity/application/password";
 import { IdentityFailure } from "../../modules/identity/domain/policy";
-import { readMailKeys, type MailKeys } from "../mail/crypto";
 import { redactAuditMetadata } from "../logging/redact";
 
 /** The single permanent marker row; its presence ends every later bootstrap. */
@@ -71,54 +69,6 @@ function readPassword(env: Record<string, string | undefined>): string {
   }
 }
 
-function readOrigin(env: Record<string, string | undefined>): string {
-  const value = env.IDENTITY_ORIGIN;
-  if (!value)
-    throw invalid(
-      "IDENTITY_ORIGIN",
-      "is required so the verification email links to the deployed site.",
-    );
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw invalid(
-      "IDENTITY_ORIGIN",
-      "must be an absolute origin without a path; HTTPS is required except for loopback development addresses.",
-    );
-  }
-  const loopback = ["localhost", "127.0.0.1", "[::1]"];
-  if (
-    !/^https?:$/.test(parsed.protocol) ||
-    parsed.pathname !== "/" ||
-    parsed.search ||
-    parsed.hash ||
-    parsed.username ||
-    parsed.password ||
-    (parsed.protocol !== "https:" &&
-      (env.NODE_ENV === "production" || !loopback.includes(parsed.hostname)))
-  )
-    throw invalid(
-      "IDENTITY_ORIGIN",
-      "must be an absolute origin without a path; HTTPS is required except for loopback development addresses outside production.",
-    );
-  return parsed.origin;
-}
-
-function readMail(env: Record<string, string | undefined>): TokenMail {
-  const origin = readOrigin(env);
-  let keys: MailKeys;
-  try {
-    keys = readMailKeys(env);
-  } catch (error) {
-    // readMailKeys names the variables and never echoes their values.
-    if (error instanceof PostgresConfigError)
-      throw new BootstrapFailure(error.message);
-    throw error;
-  }
-  return { keys, origin };
-}
-
 async function transaction<T>(
   pool: Pool,
   callback: (tx: PoolClient) => Promise<T>,
@@ -156,9 +106,12 @@ async function initialized(tx: PoolClient): Promise<boolean> {
 /**
  * Creates the single first `platform_admin` from environment values.
  *
- * The account stays `pending` with no verified email and no MFA factor, so the
- * normal email-verification and mandatory-MFA paths still apply. A run on an
- * initialized database succeeds without touching any row; an email already in
+ * The account is active and its email counts as verified, because the site can
+ * send no email until this very administrator has signed in and filled in the
+ * email settings (ticket 9). Whoever runs this command vouches for the address,
+ * and the row and its audit event say so. Two-step verification is still
+ * mandatory: there is no factor yet, so the first sign-in sets one up. A run on
+ * an initialized database succeeds without touching any row; an email already in
  * use or any existing platform administrator aborts before any write.
  */
 export async function runBootstrapAdmin(
@@ -181,7 +134,6 @@ export async function runBootstrapAdmin(
 
       const email = readEmail(env);
       const password = readPassword(env);
-      const mail = readMail(env);
       // Expensive hashing stays outside the advisory lock.
       const passwordHash = await hashPlainPassword(password);
 
@@ -206,14 +158,13 @@ export async function runBootstrapAdmin(
           );
 
         const user = (
-          await tx.query<{ id: string; email: string; authVersion: number }>(
-            `INSERT INTO users(email,password_hash,credential_scheme,role,status)
-           VALUES($1,$2,'argon2id','platform_admin','pending')
-           RETURNING id,email,auth_version AS "authVersion"`,
+          await tx.query<{ id: string }>(
+            `INSERT INTO users(email,password_hash,credential_scheme,role,status,email_verified_at,verification_source)
+           VALUES($1,$2,'argon2id','platform_admin','active',clock_timestamp(),'bootstrap')
+           RETURNING id`,
             [email, passwordHash],
           )
         ).rows[0];
-        await enqueueIdentityToken(tx, user, "verify_email", mail);
         await tx.query("INSERT INTO bootstrap_state(name) VALUES($1)", [
           bootstrapMarker,
         ]);
@@ -221,7 +172,12 @@ export async function runBootstrapAdmin(
           "INSERT INTO identity_audit_events(target_user_id,action,metadata) VALUES($1,'bootstrap_admin_created',$2::jsonb)",
           [
             user.id,
-            JSON.stringify(redactAuditMetadata({ marker: bootstrapMarker })),
+            JSON.stringify(
+              redactAuditMetadata({
+                marker: bootstrapMarker,
+                verification: "email verified by bootstrap",
+              }),
+            ),
           ],
         );
         return { status: "created", email };
