@@ -926,14 +926,21 @@ read -r go || kill "$PPID"
             };
           };
 
-          // What an erased account leaves: a directory no row names.
-          const orphan = randomUUID();
-          await files.writeFeedVersion(
-            orphan,
-            Buffer.from("192.0.2.0/24,US,,erased,\n", "utf8"),
-          );
-          const long = new Date(Date.now() - 2 * 3_600_000);
-          await utimes(join(storage, orphan), long, long);
+          // What an erased account leaves: a directory no row names, here old
+          // enough to collect.
+          const orphans: string[] = [];
+          const leaveOrphan = async () => {
+            const id = randomUUID();
+            orphans.push(id);
+            await files.writeFeedVersion(
+              id,
+              Buffer.from("192.0.2.0/24,US,,erased,\n", "utf8"),
+            );
+            const long = new Date(Date.now() - 2 * 3_600_000);
+            await utimes(join(storage, id), long, long);
+            return join(storage, id);
+          };
+          const orphan = await leaveOrphan();
           const holder = randomUUID();
           try {
             assert.ok(await beginBackupRun(database.pool, holder, 600));
@@ -941,12 +948,27 @@ read -r go || kill "$PPID"
             try {
               assert.equal(await loop.next(), "exit 75");
               assert.equal(await loop.next(), "sleep 300");
-              assert.equal(await exists(join(storage, orphan)), true);
+              assert.equal(await exists(orphan), true);
               await releaseBarrier(database.pool, holder);
               loop.wake();
               assert.equal(await loop.next(), "exit 0");
               assert.equal(await loop.next(), "sleep 86400");
-              assert.equal(await exists(join(storage, orphan)), false);
+              assert.equal(await exists(orphan), false);
+
+              // A backup that was killed never lets go: its window running out
+              // is enough.
+              const second = await leaveOrphan();
+              await database.pool.query(
+                `UPDATE backup_barrier
+                    SET holder = $1, acquired_at = clock_timestamp() - interval '2 hours',
+                        expires_at = clock_timestamp() - interval '1 hour'
+                  WHERE key = 'global'`,
+                [holder],
+              );
+              loop.wake();
+              assert.equal(await loop.next(), "exit 0");
+              assert.equal(await loop.next(), "sleep 86400");
+              assert.equal(await exists(second), false);
             } finally {
               await loop.stop();
             }
@@ -967,8 +989,8 @@ read -r go || kill "$PPID"
           } finally {
             await releaseBarrier(database.pool, holder);
             await failBackupRun(database.pool, holder, "aborted");
-            // Left behind by a failure, it would fail the subtests after this one.
-            await files.discardFeedVersion(orphan);
+            // Left behind by a failure, they would fail the subtests after this one.
+            for (const id of orphans) await files.discardFeedVersion(id);
             await rm(bin, { recursive: true, force: true });
           }
         },
