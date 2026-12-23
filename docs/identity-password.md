@@ -75,7 +75,7 @@ worker 输出仅包含 processed/sent、`waiting` 和各状态数量，失败存
 | `/api/identity/reset-password`                        | token, password              |
 | `/api/identity/change-password`（身份来自会话 Cookie）| currentPassword, newPassword |
 
-注册、重新发送和找回的成功提示不区分存在/不存在/不可用账号。邮箱 trim+lowercase，使用有界 ASCII 邮箱格式。新密码为 12..128 Unicode code points、最多 1024 UTF-8 字节，不 trim，不做 Unicode 规范化；拒绝孤立 surrogate。旧密码登录允许短密码但仍受 1024 字节上限约束。
+注册、重新发送和找回的成功提示不区分存在/不存在/不可用账号。一直没验证的账号不会永远占着邮箱：注册满 30 天、手上也没有能用的验证链接时由发布 worker 彻底抹掉，被管理员删除的账号从删除算起也是 30 天，之后同一个邮箱可以重新注册（[account-cleanup.md](account-cleanup.md)）。停用而没有被删除的账号不抹，邮箱一直由它占着。账号还在时再注册一次，提示照旧，但不会寄信。邮箱 trim+lowercase，使用有界 ASCII 邮箱格式。新密码为 12..128 Unicode code points、最多 1024 UTF-8 字节，不 trim，不做 Unicode 规范化；拒绝孤立 surrogate。旧密码登录允许短密码但仍受 1024 字节上限约束。
 
 新凭据使用 Argon2id（19456 KiB、2 次、parallelism=1）；显式支持 legacy_double_sha256（sha256(sha256(plain).hex + 历史固定盐)）与 argon2id_sha256。成功旧密码登录升级为原文 Argon2id。昂贵哈希在事务外完成，用户锁内重新核对刚验证的 hash/scheme/auth_version；变化则拒绝签发。未知账号进行 dummy Argon2 校验。密码重置锁定用户后原子消费 token、更新密码、递增 auth_version、撤销全部会话/token、取消邮件并写审计；任何失败全部回滚。不会修改 MFA 因素。
 

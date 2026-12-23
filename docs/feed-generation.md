@@ -79,7 +79,7 @@
 PG_DATABASE_URL=... FEED_STORAGE_DIR=/srv/geofeed/feeds npm run feed:worker
 ```
 
-生产环境建议通过进程管理器常驻运行 `scripts/feed-worker.ts --loop`（可使用 `npm run build:worker` 将 worker 打包为 `.next/standalone/worker/feed-worker.mjs` 与应用同构建运行）；本地开发可直接用 `npm run feed:worker`。`--loop` 模式每 1.5 秒发起一次同样的单任务运行，最多 3 个并行（`FEED_WORKER_TICK_MS`、`FEED_WORKER_CONCURRENCY`），收到 SIGTERM 后等进行中的任务结束再退出。
+生产环境建议通过进程管理器常驻运行 `scripts/feed-worker.ts --loop`（可使用 `npm run build:worker` 将 worker 打包为 `.next/standalone/worker/feed-worker.mjs` 与应用同构建运行）；本地开发可直接用 `npm run feed:worker`。`--loop` 模式每 1.5 秒发起一次同样的单任务运行，最多 3 个并行（`FEED_WORKER_TICK_MS`、`FEED_WORKER_CONCURRENCY`），收到 SIGTERM 后等进行中的任务结束再退出。`--loop` 模式还顺带做一件与发布无关的事：启动时和每小时一次，抹掉满 30 天的没验证和被管理员删除的账号；它有自己的连接和循环，不占发布的名额，日志是另一个 `scope`（[account-cleanup.md](account-cleanup.md)）。
 
 一次运行只领取并处理**一个**任务（与 `mail:worker` 的批量不同：每个点击有自己的期限，排队到别的记录后面没有意义）。领取先取**剩余预算最多**的任务（`ORDER BY deadline_at DESC, id`，2026-11-25 所有者的决定，此前按 `received_at` 先到先得）：每个任务都从接收起算同样的 60 秒，积压时最老的那个最可能反正赶不上期限，先做它只会把名额花在一个大概率的失败上，并让排在后面的新任务也一起过期。租约已过期、等待接管的 `running` 任务照样可被领取，按它自己的期限排在同一个顺序里。部分索引 `feed_jobs_deadline_active_idx`（`deadline_at`，只含 `queued`/`running`，迁移 `0025`）服务这次扫描与 worker 的全表清扫：这两处的期限比较用 `statement_timestamp()`（同一语句内稳定，能作索引条件；易变的 `clock_timestamp()` 不能），租约判断与 `UPDATE` 仍读 `clock_timestamp()`。入队与轮询里的过期判断按记录（轮询再加任务 id）找到那几行，不走这个索引。领取是一条短事务里的 `FOR UPDATE SKIP LOCKED`，同时把 `attempts` 加一，并给这次领取一个**短租约**（`FEED_JOB_LEASE_MS`，默认 60 秒预算的五分之一，即 12 秒；由 `LEAST(now + 租约, deadline_at)` 算，永不越过期限）。`attempts` 既是重试计数也是 fence，只有当前那次 attempt 能在租约有效且未过期时提交：
 

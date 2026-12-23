@@ -39,4 +39,4 @@ PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_loc
 - 两个序列化方向都同时在两个适配器上复现：撤权先提交时，排队写入在事务内复核失败并回滚（ASN 0 行，Prefix 的 `country_code` 不变）；写先提交时（`user_asns` 行 `FOR UPDATE` 阻塞 `lockOwnAsn` 的 `FOR UPDATE`、未提交冲突唯一键阻塞 ASN 插入），写入提交（ASN 201，Prefix 标注 200），撤权随后完成，之后旧会话全部 `401`。顺序协调只使用 PostgreSQL 锁队列（`pg_locks`），不使用事务内回调屏障。
 - `auth_version` 递增杀死 Cookie 后，经密码 + MFA 重新签发的 `full` 会话在两个适配器上正常写入（ASN 201，Prefix 标注 200），旧 Cookie 保持失效。
 - 非 `platform_admin` 会话调用 `disable` / `soft_delete`（无论目标是自己还是他人）被拒绝，`auth_version`、会话与审计均无变化。
-- Story 5.3 的账号软删除接口把 `soft_delete` 送上面向管理员的生产路径：删除后旧会话在下一次私有读写返回 `401` 且零业务写入，两条公开路径同时 `404`，数据的保留由 `tests/postgres/admin-delete.test.ts` 逐项断言。
+- Story 5.3 的账号软删除接口把 `soft_delete` 送上面向管理员的生产路径：删除后旧会话在下一次私有读写返回 `401` 且零业务写入，两条公开路径同时 `404`，数据的保留由 `tests/postgres/admin-delete.test.ts` 逐项断言；保留 30 天，之后[全部抹掉](account-cleanup.md)。

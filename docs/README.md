@@ -10,6 +10,7 @@
 - [两步验证（TOTP 与恢复码）](identity-mfa.md) — 身份验证器绑定与恢复码
 - [Passkey（WebAuthn）](identity-passkey.md) — Passkey 注册与登录
 - [用户彻底删除自己的账号](account-delete.md) — 账号页自助删除：抹掉什么、留下什么、公开链接与文件何时消失
+- [没验证的和被删除的账号自动抹掉](account-cleanup.md) — 满 30 天由发布 worker 抹掉：谁到期、日志怎么看、删错了怎么救回来
 - [实时撤权与门禁](revocation-enforcement.md) — 角色变更、停用与会话失效
 - [初始化首个管理员](bootstrap-admin.md) — 首次启动引导管理员账号（不用验证邮箱，登录后先填发信设置）
 
@@ -26,7 +27,7 @@
 ## 平台管理与工具
 
 - [管理员用户目录与代改标注](admin-resources.md) — 用户与资源检索及审计
-- [管理员停用账号与下架](admin-disable.md) — 账号停用、软删除与单条记录下架
+- [管理员停用账号与下架](admin-disable.md) — 账号停用、软删除（保留 30 天）与单条记录下架
 - [管理员 MFA 重置](admin-mfa-reset.md) — 人工核验后重置两步验证
 - [ISO 3166 地理字典同步](admin-dictionary.md) — 跟随 Debian iso-codes 正式版同步国家与地区
 - [Settings 页](admin-settings.md) — 在网页上填写、测试并保存网站的发信设置（SMTP）

@@ -73,7 +73,7 @@
 ```
 
 - 审计行在同一次 `BEGIN`/`COMMIT` 中写入：审计插入失败会让因素、恢复码、会话、token、outbox 与版本全部回滚（测试用注入的 CHECK 约束与注入的 outbox 触发器验证）。审计只记录这两段文本、版本号与关联，不记录 Cookie、token、种子或恢复码（NFR4）。
-- 目标以后[彻底删除自己的账号](account-delete.md)时，这一行留下动作、时间和操作的管理员，`metadata`（含这两段文本）清成 `{}`，`target_user_id` 清空。
+- 目标以后[彻底删除自己的账号](account-delete.md)，或被管理员删除满 30 天后[自动抹掉](account-cleanup.md)时，这一行留下动作、时间和操作的管理员，`metadata`（含这两段文本）清成 `{}`，`target_user_id` 清空。
 
 ## 通知
 

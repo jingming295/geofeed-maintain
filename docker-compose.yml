@@ -95,6 +95,8 @@ services:
       start_period: 20s
     # 单实例约束：不要加 replicas / --scale
 
+  # 发布，一直在跑。每次启动和每小时还会抹掉满 30 天的账号：注册后没验证邮箱的，
+  # 和被管理员删除的（docs/account-cleanup.md）。
   feed-worker:
     <<: *app-common
     container_name: geofeed-feed-worker

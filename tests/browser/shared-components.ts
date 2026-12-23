@@ -20,8 +20,10 @@
 // and accepted. Overview, which has no shared control: its strip's card.
 // Dialogs, all eight: the focus goes in, stays in and comes back; Escape, a press outside, the close button and Cancel close
 // one at rest, and nothing closes or resubmits one while its request runs; a
-// failure leaves it open with its fields; success closes it. The last city and
-// the last zipcode deleted: the focus on the form's field, the page not moved.
+// failure leaves it open with its fields; success closes it. The one that
+// deletes an account, at 1280 and 390px: its words, and the page's afterwards,
+// say it is erased 30 days later. The last city and the last zipcode deleted:
+// the focus on the form's field, the page not moved.
 // The dictionary's checkbox: by pointer, Space and label, and Apply waits for
 // it. Scripts held back: the controls already drawn as they will stay. 390px: a
 // list and a dialog inside the screen, no sideways scroll. No page or console
@@ -1376,6 +1378,78 @@ async function main() {
         });
       } finally {
         await page.context().close();
+      }
+    });
+
+    await step("the words around deleting an account", async () => {
+      const operator = await account("platform_admin");
+      for (const width of [1280, 390]) {
+        const target = await account();
+        const page = await open(operator.token, { width, height: 844 });
+        try {
+          await page.goto(`${origin}/admin/users`);
+          await page
+            .locator("tr")
+            .filter({ hasText: target.email })
+            .getByRole("button", { name: "Inspect" })
+            .click();
+          await button(page, "Delete account").click();
+          const box = page.getByRole("dialog", { name: "Delete this account" });
+          await box.waitFor();
+          await settle(250);
+          const shown = (from: Page | Locator, words: string) =>
+            until(() => from.getByText(words, { exact: true }).isVisible());
+          const before = [
+            await shown(
+              box,
+              "Its public links and AS number addresses stop working at once, and every session is signed out. After 30 days the account and everything in it is erased. It cannot be restored. To only block this person, use Disable account instead.",
+            ),
+            await shown(
+              box,
+              "The deletion is recorded with your account and the time. You cannot delete your own account.",
+            ),
+          ];
+          const at = await box.boundingBox();
+          const inside =
+            !!at &&
+            at.x >= 0 &&
+            at.x + at.width <= width + 0.5 &&
+            at.y >= 0 &&
+            at.y + at.height <= 844.5 &&
+            (await noSideScroll(page));
+          await box
+            .getByRole("button", { name: "Delete account", exact: true })
+            .click();
+          const result =
+            "Account deleted. Its public links and AS number addresses no longer work, and every session was signed out. After 30 days the account and everything in it is erased; it cannot be restored.";
+          const after = await shown(page, result);
+          check(
+            `at ${width}px the dialog says what stops now and what is erased after 30 days, and the page says it once more when it is done`,
+            before.every(Boolean) &&
+              inside &&
+              after &&
+              (await noSideScroll(page)),
+            { before, at, after },
+          );
+          const [search, line, list] = await Promise.all(
+            [
+              page.locator("#user-search"),
+              page.getByText(result, { exact: true }),
+              page.locator("main table").first(),
+            ].map((part) => part.boundingBox()),
+          );
+          check(
+            `at ${width}px what it says afterwards covers neither the search nor the list`,
+            !!search &&
+              !!line &&
+              !!list &&
+              search.y + search.height <= line.y &&
+              line.y + line.height <= list.y,
+            { search, line, list },
+          );
+        } finally {
+          await page.context().close();
+        }
       }
     });
 

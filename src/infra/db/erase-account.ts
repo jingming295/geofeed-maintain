@@ -6,10 +6,10 @@ import { writeAudit } from "./identity-store";
 export const eraseAuditAction = "delete_account";
 
 /**
- * Who erased the account: its owner, on the account page. The clean-up of
- * stale accounts (ticket 11) adds itself here.
+ * Who erased the account: its owner, on the account page, or the clean-up of
+ * stale accounts (`account-cleanup.ts`).
  */
-export type ErasedBy = "owner";
+export type ErasedBy = "owner" | "cleanup";
 
 /**
  * Erases one account for good (ticket 10): every row it owns, whatever state it

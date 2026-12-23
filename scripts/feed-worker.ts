@@ -1,3 +1,4 @@
+import { loopAccountCleanup } from "../src/infra/db/account-cleanup";
 import { createPostgresPool } from "../src/infra/db/client";
 import { readPostgresConfig } from "../src/infra/db/config";
 import { PostgresFeedQueue } from "../src/infra/db/feed-jobs";
@@ -113,6 +114,15 @@ async function main() {
    * overlap up to a small limit, for the reason above: a click must not wait
    * behind another record's 60 seconds. SIGTERM stops new runs and lets the
    * ones in flight finish.
+   *
+   * The clean-up of stale accounts lives here too, because this process always
+   * runs. It has its own loop and its own connection, so however badly it goes
+   * no publish waits for it. That goes for the next process as well, which takes
+   * the publishes: SIGTERM lets the clean-up finish the account it is at, but no
+   * longer than 5 seconds after the last job. A run stuck at a lock or at a slow
+   * statement then ends with the process and leaves no line of its own.
+   * PostgreSQL rolls its open erase back, so the account stays whole and the
+   * next process begins with it.
    */
   async function loop(): Promise<void> {
     const limit = integer(process.env, "FEED_WORKER_CONCURRENCY", 3, 1, 16);
@@ -124,16 +134,21 @@ async function main() {
       60_000,
     );
     const running = new Set<Promise<void>>();
-    let stopping = false;
+    const stopping = new AbortController();
     let wake = () => {};
     const stop = () => {
-      stopping = true;
+      stopping.abort();
       wake();
     };
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
     console.log(logLine("feed-worker", "started", { state: "started" }));
-    while (!stopping) {
+    const cleanupPool = createPostgresPool(readPostgresConfig(), { max: 1 });
+    const cleaning = loopAccountCleanup(cleanupPool, {
+      signal: stopping.signal,
+      log: (line) => console.log(line),
+    }).finally(() => cleanupPool.end());
+    while (!stopping.signal.aborted) {
       if (running.size < limit) {
         const run: Promise<void> = runOne(false)
           .catch((error) => {
@@ -157,6 +172,8 @@ async function main() {
       });
     }
     await Promise.all(running);
+    setTimeout(() => process.exit(), 5_000).unref();
+    await cleaning;
   }
 
   try {

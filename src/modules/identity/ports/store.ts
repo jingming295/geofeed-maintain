@@ -144,10 +144,11 @@ export interface IdentityStore {
    * surface at once). The write is one guarded update — `deleted_at`, an
    * `auth_version` bump and `updated_at`, only while the row is still undeleted —
    * plus the revoke of every session and one `soft_delete` audit row, committed
-   * together or not at all. Physical deletion, pointers, version rows, files,
-   * `user_asns` rows and annotations are deliberately untouched: every public and
-   * private gate already reads `users.deleted_at`, so the account goes dark on
-   * the next request and stays recoverable for a later story.
+   * together or not at all. Pointers, version rows, files, `user_asns` rows and
+   * annotations are untouched here: every public and private gate already reads
+   * `users.deleted_at`, so the account goes dark on the next request. Nothing
+   * restores it. 30 days later the clean-up of stale accounts erases its rows,
+   * and the version collector then removes its files.
    */
   deleteAccount(
     token: string,

@@ -6,7 +6,7 @@ import {
 } from "../../modules/identity/application/mfa";
 import { IdentityFailure } from "../../modules/identity/domain/policy";
 import { RateLimitFailure } from "../../infra/db/identity-credentials";
-import { logLine } from "../../infra/logging/redact";
+import { faultCode, logLine } from "../../infra/logging/redact";
 import {
   boundedJson,
   BodyTooLarge,
@@ -34,16 +34,9 @@ function eraseFailureResponse(
   log: (line: string) => void,
 ): Response {
   const unknown = error instanceof EraseOutcomeUnknown;
-  const fault = unknown ? error.cause : error;
-  const code =
-    fault && typeof fault === "object" && "code" in fault
-      ? String(fault.code)
-      : fault instanceof Error
-        ? fault.name
-        : "unknown";
   log(
     logLine("identity", unknown ? "delete_outcome_unknown" : "delete_failed", {
-      error: code,
+      error: faultCode(unknown ? error.cause : error),
     }),
   );
   return unknown

@@ -620,7 +620,7 @@ export class PostgresIdentityStore implements IdentityStore {
    * disable already revoked every session and an enable issues none. The guarded
    * update carries the state check, so "already active" (or `pending`) is a
    * refusal with nothing written rather than a second audit row, and the target
-   * must still be present — a soft-deleted account is 5.3's to restore.
+   * must still be present — nothing restores a soft-deleted account.
    *
    * Only the status moves. The pointer, every version row, every file and every
    * annotation stay exactly as the disable left them, so the public gate

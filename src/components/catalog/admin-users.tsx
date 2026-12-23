@@ -249,8 +249,8 @@ export function AdminUsers() {
   const [enableBusy, setEnableBusy] = useState(false);
   const [enableMessage, setEnableMessage] = useState("");
 
-  // The soft delete of the whole account: irreversible here, and it removes the
-  // account from the directory, so the dialog says so before it runs.
+  // The delete of the whole account: it goes dark at once and is erased 30 days
+  // later, with no way back, so the dialog says so before it runs.
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteMessage, setDeleteMessage] = useState("");
@@ -782,7 +782,7 @@ export function AdminUsers() {
         setLocationMessage("");
         setResourcesMessage(
           restored === "pending"
-            ? "Account enabled and audited, but it returns to pending: it stays without management access and its public links stay 404 until its email is verified. The version it had published was kept and nothing was regenerated."
+            ? "Account enabled and audited, but it returns to pending: it stays without management access and its public links stay 404 until its email is verified. If it signed up more than 30 days ago, it is erased within the hour, unless the person asks for a new verification email first. The version it had published was kept and nothing was regenerated."
             : "Account enabled and audited. Nothing was regenerated and no new version was created: whatever it had already published is served again from the version it had, and an account that never published keeps answering 404. Signing in still needs the password and the second factor.",
         );
         return;
@@ -803,13 +803,12 @@ export function AdminUsers() {
   }
 
   // One audited soft delete of the whole account: `deleted_at` and a version bump,
-  // every session revoked, one audit row — and nothing physical. Every public and
-  // private gate already reads that column, so the account's `f_` links answer 404
-  // on the next request (the digit address only when no other active account
-  // manages that number) while the pointer, every version, every file and every
-  // annotation stay. The server refuses the operator's own account, and the
-  // directory hides deleted accounts, so the row and the selection leave this page
-  // together.
+  // every session revoked, one audit row. Every public and private gate already
+  // reads that column, so the account's `f_` links and its AS number addresses
+  // answer 404 on the next request. What it owns stays until the clean-up of stale
+  // accounts erases it, 30 days later. The server refuses the operator's own
+  // account, and the directory hides deleted accounts, so the row and the selection
+  // leave this page together.
   async function deleteAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (deleting.current || !selected) return;
@@ -848,7 +847,7 @@ export function AdminUsers() {
         setEditingId(null);
         setLocationMessage("");
         setMessage(
-          "Account deleted and audited. Every session was revoked; the account's f_ links answer 404 from the next request, and the AS number address only once no other active account manages that number. The account, its ASN records, versions, files and annotations were kept. Deleted accounts are hidden from this directory, and restoring one is not offered here.",
+          "Account deleted. Its public links and AS number addresses no longer work, and every session was signed out. After 30 days the account and everything in it is erased; it cannot be restored.",
         );
         return;
       }
@@ -1021,7 +1020,7 @@ export function AdminUsers() {
             ? "Accounts"
             : `${users.length.toLocaleString("en-US")}${nextAfter === null ? "" : "+"} ${users.length === 1 ? "account" : "accounts"}.`
         }
-        className="md:mb-8"
+        className="mb-8"
         note="Shows account identity only. Every annotation you change is audited under your name."
       >
         <form onSubmit={searchUsers} className="flex items-center gap-2">
@@ -1045,10 +1044,18 @@ export function AdminUsers() {
         </form>
       </PageHeader>
 
+      {/* Floats in the gap above the table, in two lines at most. Below 1280px the
+          search can sit under the sentence, which leaves that gap room for one:
+          any further line then moves the table down, rather than cover the
+          search. */}
       <p
         role="status"
         aria-live="polite"
-        className={cn(floatLine, "-translate-y-[calc(100%+2px)]")}
+        className={cn(
+          floatLine,
+          "-translate-y-[calc(100%+2px)] xl:max-w-[760px]",
+          "max-xl:static max-xl:-mt-[calc(1lh+2px)] max-xl:mb-0.5 max-xl:min-h-[1lh] max-xl:translate-y-0",
+        )}
       >
         {message}
       </p>
@@ -1660,7 +1667,9 @@ export function AdminUsers() {
                   move, so annotations changed while it was disabled do not
                   reach the published file. An account that never verified its
                   email returns to <code>pending</code> instead of{" "}
-                  <code>active</code>.
+                  <code>active</code>. If it signed up more than 30 days ago, it
+                  is erased within the hour, unless the person asks for a new
+                  verification email first.
                 </DialogDescription>
               </DialogHeader>
               <form
@@ -1817,7 +1826,6 @@ export function AdminUsers() {
               </p>
             </DialogContent>
           </Dialog>
-
         </section>
       ) : null}
 
@@ -1842,14 +1850,10 @@ export function AdminUsers() {
           <DialogHeader>
             <DialogTitle>Delete this account</DialogTitle>
             <DialogDescription>
-              The account is soft-deleted: its <code>f_</code> link stops being
-              served on the very next request, the AS number address follows
-              only when no other active account still manages that number, every
-              session is revoked, and it disappears from this directory. Nothing
-              is erased — the account row, every ASN record, every version,
-              every file and every annotation are kept — but restoring a deleted
-              account is not offered here, so treat this as the end of the
-              account.
+              Its public links and AS number addresses stop working at once, and
+              every session is signed out. After 30 days the account and
+              everything in it is erased. It cannot be restored. To only block
+              this person, use Disable account instead.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -1857,17 +1861,11 @@ export function AdminUsers() {
             onSubmit={(event) => void deleteAccount(event)}
           >
             <p className={noteText}>
-              The action is stored with your account, this account and the time
-              in the audit record. It is not a disable: a disabled account can
-              be enabled again, a deleted one cannot be restored from this page.
-              You cannot delete your own account.
+              The deletion is recorded with your account and the time. You
+              cannot delete your own account.
             </p>
             <DialogFooter>
-              <Button
-                type="submit"
-                variant="destructive"
-                disabled={deleteBusy}
-              >
+              <Button type="submit" variant="destructive" disabled={deleteBusy}>
                 {deleteBusy ? <Spinner /> : null}
                 {deleteBusy ? "Deleting…" : "Delete account"}
               </Button>

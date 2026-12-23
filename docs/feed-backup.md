@@ -44,7 +44,7 @@ PG_DATABASE_URL='postgresql://…' \
 
 1. 取得屏障并写运行行（拿不到 → `busy`，不写任何行、不读任何东西）。
 2. 开一个 `REPEATABLE READ READ ONLY` 事务并 `pg_export_snapshot()`，随后的 `pg_dump -Fc --snapshot <id>` 到 `<BACKUP_DIR>/.staging-<runId>/database.dump` 用的就是这份快照（导出事务在 dump 期间保持打开，这一段的 `idle_in_transaction_session_timeout` 被临时取消）。所以 dump 与第 4 步的计数是同一个一致的时间点，不需要停写；**保护它引用到的文件是屏障的工作**。
-3. 在同一份导出快照里列出 `successful` 的版本，以及任何被指针指名的版本，dump 完成后逐个用 `readFeedVersion` 读原始字节，写进 `.staging-<runId>/feed/<version id>/geofeed.csv`。清单和 dump 是同一个瞬间：dump 期间有用户[彻底删除自己的账号](account-delete.md)时，版本行会从库里消失，但这份备份仍带着 dump 指名的每一个文件（屏障在，GC 不会删）。`deleting` 与 `staged` 不备：前者已经是垃圾，后者是别的事务里的预约，没有字节。读到空文件或与行里的 `content_sha256` 不符 → `corrupt`，整次运行失败（不会把一份已经损坏的存储当成备份）。
+3. 在同一份导出快照里列出 `successful` 的版本，以及任何被指针指名的版本，dump 完成后逐个用 `readFeedVersion` 读原始字节，写进 `.staging-<runId>/feed/<version id>/geofeed.csv`。清单和 dump 是同一个瞬间：dump 期间有账号被彻底抹掉时（[用户自己删除](account-delete.md)，或[满 30 天自动抹掉](account-cleanup.md)），版本行会从库里消失，但这份备份仍带着 dump 指名的每一个文件（屏障在，GC 不会删）。`deleting` 与 `staged` 不备：前者已经是垃圾，后者是别的事务里的预约，没有字节。读到空文件或与行里的 `content_sha256` 不符 → `corrupt`，整次运行失败（不会把一份已经损坏的存储当成备份）。
 4. 写 `manifest.json`：`schemaVersion`（当前为 2）、`runId`、`createdAt`（dump 完成的时刻，也就是可恢复时间点）、来源库名（只有库名，不含主机、角色或 URL）、屏障窗口、dump 与每个文件的 `{path, sha256, bytes}`（每个产物的 sha256 + 整体 `digest`，按 `path\0length\0digest` 顺序算出）、计数、**下架状态的四个计数**（`deletedUsers`/`disabledUsers`/`deletedRecords`/`blockedRecords`）与**身份材料的两个计数**（`identity.sessions`/`identity.passkeys`）。六个计数都读自同一份导出快照，所以它们和第 2 步的 dump 是同一个瞬间——在两者之间登录、登出或下架都既不在计数里也不在 dump 里，不会让一份健康的备份在演练里失败。`identity` 不在摘要里：它是“这份备份应该包含什么”的记录，和四个下架计数一样，只有演练的比对能发现丢失。
 5. 从磁盘重新读每个产物并比对 size/sha256 与整体 `digest`——任何一项不符 → `corrupt`。
 6. 再确认屏障仍是自己且未过期（否则 → `expired`，什么都不发布），然后把 `.staging-<runId>` 改名成 `<BACKUP_DIR>/<UTC 时间戳>-<runId 前 8 位>`。
@@ -99,7 +99,7 @@ PG_DATABASE_URL='postgresql://…' \
 - `state = 'deleting'` 且 `deleting_at <= now() - FEED_GC_GRACE_SECONDS`（默认 3600 秒）。宽限期从**被标成 deleting 的时刻**算，而不是从版本创建时间算：一个刚发布就被淘汰的版本正是读取方可能正在打开的那一个，必须由它来等。
 - `state = 'staged'` 且 `created_at <= now() - FEED_GC_LEASE_SECONDS`（默认 900 秒）。`staged` 是发布事务里的预约，正常情况下外部根本看不到；可见且过了租约，说明写它的那个事务已经死了。
 - 任何状态的行只要被 `feed_pointers` 指名，就永远不是候选；`successful` 也永远不是候选（因此停用账号恢复所需的版本不会被回收）。
-- **没有任何行引用的版本目录**（`<FEED_STORAGE_DIR>/<version id>/`，名字必须像版本 id）：只有当 `feed_versions` 里没有一行用这个 id、且目录自身的修改时间早于 `now() - FEED_GC_GRACE_SECONDS` 时才删除。这正是“worker 在写文件与提交之间被杀”留下的那种孤儿——行驱动的扫描看不到它，别的事务也可能正要写它，所以宽限期与“没有行”两个条件缺一不可。owner 硬删除一条记录、或用户[彻底删除自己的账号](account-delete.md)之后，版本行没了，目录也这样回收。两个窗口的时钟都取自数据库（`clock_timestamp()`），与行驱动部分同源。
+- **没有任何行引用的版本目录**（`<FEED_STORAGE_DIR>/<version id>/`，名字必须像版本 id）：只有当 `feed_versions` 里没有一行用这个 id、且目录自身的修改时间早于 `now() - FEED_GC_GRACE_SECONDS` 时才删除。这正是“worker 在写文件与提交之间被杀”留下的那种孤儿——行驱动的扫描看不到它，别的事务也可能正要写它，所以宽限期与“没有行”两个条件缺一不可。owner 硬删除一条记录、用户[彻底删除自己的账号](account-delete.md)、或被管理员删除的账号[满 30 天自动抹掉](account-cleanup.md)之后，版本行没了，目录也这样回收。两个窗口的时钟都取自数据库（`clock_timestamp()`），与行驱动部分同源。
 - 只删 `<FEED_STORAGE_DIR>/<version id>/` 这一份文件，**不删行**：`feed_versions` 仍是「这条版本曾经存在」的记录，演练据此比对指针与字节。
 - 幂等：文件已经不在的候选只计入 `alreadyGone`，不会每次都被报成「刚删除」；孤儿目录单独计入报告的 `orphans.deleted`（被行指名或仍在宽限期内的计入 `orphans.kept`）。
 
@@ -219,7 +219,7 @@ PG_DATABASE_URL='postgresql://…' \
 
 - **同机，不是异机灾备**（SPEC / NFR6）：主机、盘或整机丢失时这份备份一起丢失，不做整机/整盘恢复承诺。
 - **不承诺 RPO/RTO**：只有演练实测的耗时和 dump 的时间点，二者都不是承诺。周期由部署时装的计时器决定，没装的网站就没有备份；保留期是 `BACKUP_KEEP`（默认 14 份）。
-- **彻底删除的账号在备份里还有**：每天一份、留 14 份时最多再留约 14 天。用旧备份恢复网站会把之后删掉的账号带回来，而操作记录里看不出是谁，没有办法自动挑出来再删（[account-delete.md](account-delete.md#已知边界)）。
+- **彻底抹掉的账号在备份里还有**：每天一份、留 14 份时最多再留约 14 天。用旧备份恢复网站会把之后删掉的账号带回来，而操作记录里看不出是谁，没有办法自动挑出来再删（[account-delete.md](account-delete.md#已知边界)）。只有备份那一刻已经被管理员删除、或一直没验证的，恢复之后会按 30 天的规则再自动抹一次（[account-cleanup.md](account-cleanup.md)）。
 - **密钥不在备份里**：TOTP 密文由 `IDENTITY_MFA_KEY_ID`/`IDENTITY_MFA_KEYS` 保护，恢复需要同一套密钥；备份只证明「用这套密钥能解开」，不能代替密钥本身的保管。
 - **真正把备份恢复成生产库仍是人工步骤**，而且 AD-16 要求的隔离恢复模式（撤销会话/挑战/恢复码、让 running 任务与待发邮件过期、核对有效因素后进入重绑待核验）本仓库尚未提供命令。演练只证明材料是可恢复的，不证明这些运维动作已经做完。
 - **dump 里包含备份管理表本身**，其中包括**正在进行的那次备份持有的屏障行**。恢复后 GC 会一直跳过、备份会报 `busy`，直到那个窗口过期（最多 `BACKUP_BARRIER_SECONDS`）。真的把备份恢复成生产库时，请把这一步算进恢复动作：

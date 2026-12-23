@@ -81,6 +81,17 @@ export function faultText(error: unknown): string {
   }
 }
 
+/**
+ * The same as a code, for a line that may say nothing else about the fault: the
+ * error's own code (a SQLSTATE, or a network error's) or its class. A message is
+ * never read, so whatever it carries stays out.
+ */
+export function faultCode(error: unknown): string {
+  if (error && typeof error === "object" && "code" in error)
+    return String(error.code);
+  return error instanceof Error ? error.name : "unknown";
+}
+
 /** How deep a value is walked before it is replaced by the marker outright. */
 const maxDepth = 4;
 
@@ -218,6 +229,7 @@ export function redactAuditMetadata(
 /** The commands and routes that write to stdout/stderr. */
 export type LogScope =
   | "feed-worker"
+  | "account-cleanup"
   | "feed-gc"
   | "backup"
   | "backup-drill"
@@ -242,6 +254,15 @@ const logFields: Record<LogScope, ReadonlySet<string>> = {
     "jobId",
     "states",
     "error",
+  ]),
+  // One run over the stale accounts: how many, and which error codes. Never
+  // whose account it was.
+  "account-cleanup": new Set([
+    "erased",
+    "failed",
+    "overdue",
+    "errors",
+    "durationMs",
   ]),
   "feed-gc": new Set([
     "state",

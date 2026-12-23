@@ -377,6 +377,10 @@ test(
           noStore(response);
           const body = await response.json();
           assert.equal(body.code, 0);
+          assert.equal(
+            body.message,
+            "Account deleted. Its public links and AS number addresses no longer work, and every session was signed out. After 30 days the account and everything in it is erased; it cannot be restored.",
+          );
           assert.equal(body.data.userId, owner.id);
           assert.equal(body.data.authVersion, 2);
 
@@ -840,8 +844,8 @@ test(
             200,
           );
           // Deleting the account does not cascade `deleted_at` onto its records:
-          // they stay exactly as they were, which is what leaves a later restore
-          // story something to work with.
+          // they stay exactly as they were until the clean-up of stale accounts
+          // erases all of it.
           assert.equal((await asnRow(owned.id)).deleted_at, null);
           const rows = await audits(target.id);
           assert.equal(rows.length, 1);

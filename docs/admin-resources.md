@@ -77,10 +77,10 @@
 
 ### `POST /api/admin/users/[userId]/delete`
 
-- 管理员**软删除**整个账号（FR33）：顺序同样是 `Origin` → Cookie → 空对象正文；成功 `200`，`data` 为 `{userId,authVersion}`。这里用 `POST` 而不是 `DELETE`：没有任何物理删除，请求只是追加一次可审计的状态变更。
+- 管理员**软删除**整个账号（FR33）：顺序同样是 `Origin` → Cookie → 空对象正文；成功 `200`，`data` 为 `{userId,authVersion}`。这里用 `POST` 而不是 `DELETE`：请求本身没有任何物理删除，只是追加一次可审计的状态变更；账号保留 30 天，然后连同里面的一切[全部抹掉](account-cleanup.md)，应答的 `message` 也这样写。
 - 未知 uuid 与**已经软删除**的账号都是 `404 not_found`（与目录、资源、代改共用同一句文案，且逐字节相同），因此重复删除既不写第二条审计也不改写任何行；非管理员/受限会话/已撤销角色/**删除自己** `403`，正文不是 `{}` `400`，正文超 8 KiB `413`。
-- 同一事务只写四件事：`users.deleted_at = clock_timestamp()`、`auth_version = auth_version + 1`（`updated_at` 同事务更新）、撤销该账号全部活动会话，以及一条 `action='soft_delete'` 的审计（`metadata` 为空）。`status`、`role`、`email`、`email_verified_at` 与任何认证材料都不变，也没有任何物理删除或级联：`user_asns`、`prefixes`、`feed_versions`、`feed_pointers` 与版本文件全部保留。
-- 该账号的 `f_` 链接在下一次请求就 `404`（`recordAuthority` 与可见性谓词已经读取 `users.deleted_at`，所以本切片不需要新增门禁）；旧数字 ASN 地址没有迁移别名时一律 `404`（旧 SQLite 栈于 2026-11-21 下线，旧文件不再提供）。**迁移过的号例外**：`legacy_feed_aliases` 指向该账号的记录时，地址一律解析到那条记录，所以账号一被删除它就返回旧读取器的固定 `404`，既不看该号是否还有别的活跃负责人，也不读旧文件（FR22，见 `docs/migration-import.md`）。旧会话在下一次私有读写返回 `401`。已被删除的账号**不会**出现在目录里，软删除的恢复不在本 Story 范围。
+- 同一事务只写四件事：`users.deleted_at = clock_timestamp()`、`auth_version = auth_version + 1`（`updated_at` 同事务更新）、撤销该账号全部活动会话，以及一条 `action='soft_delete'` 的审计（`metadata` 为空）。`status`、`role`、`email`、`email_verified_at` 与任何认证材料都不变，也没有任何物理删除或级联：`user_asns`、`prefixes`、`feed_versions`、`feed_pointers` 与版本文件在这 30 天里全部保留。
+- 该账号的 `f_` 链接在下一次请求就 `404`（`recordAuthority` 与可见性谓词已经读取 `users.deleted_at`，所以本切片不需要新增门禁）；旧数字 ASN 地址没有迁移别名时一律 `404`（旧 SQLite 栈于 2026-11-21 下线，旧文件不再提供）。**迁移过的号例外**：`legacy_feed_aliases` 指向该账号的记录时，地址一律解析到那条记录，所以账号一被删除它就返回旧读取器的固定 `404`，既不看该号是否还有别的活跃负责人，也不读旧文件（FR22，见 `docs/migration-import.md`）。旧会话在下一次私有读写返回 `401`。已被删除的账号**不会**出现在目录里，也没有恢复入口（30 天之内可以[在数据库里人工救回来](account-cleanup.md#删错了怎么救回来)）。
 
 ### `POST /api/admin/users/[userId]/asns/[asnId]/delete`
 
@@ -89,7 +89,7 @@
 - 只写该行的 `deleted_at`（与 `user_asns.updated_at`）：`public_id`、`revision`、`status` 与它下面的 Prefix、版本行、指针、文件与标注全部保留。保留不等于可编辑：该记录下的 Prefix 已不在在线资源里，管理员对它的代改与所有者路径一样回答 `404`，也不会再递增这条已删除记录的 `revision`。审计动作是 `soft_delete_asn`，`metadata = {"asnId"}`。
 - 影响范围严格限于这一行：同一 AS 号在**其他账号**下的记录继续正常服务——`f_` 链接按记录判定，旧数字地址在该号仍有活跃负责人时继续可读——目标账号的其他记录也不受影响。该账号自己的列表下一次请求起不再包含这条记录；管理视图仍返回它并标记 `deletedAt`。**迁移过的号例外**：别名指向这条记录时，旧数字地址同样在下一次请求就 `404`（固定文案、不读文件），与别的账号是否还有同号活跃记录无关。
 - 它是目标作用域上的**行政写**（`authorizedWrite(…, { administrative: true })`），因此目标账号为 `disabled` 或未验证时会被拒绝（`403`），与代改标注一致；删除整个账号不要求目标处于 `active`，停用中的账号仍可被删除。
-- 删除后重新添加同号 ASN 由所有者接口回答 `409 conflict`，文案说明记录已被删除且可恢复，并仍只有一行（见 [用户自有 ASN](user-asns.md#post-apimanageasns)）。恢复软删除记录不在本 Story 范围。
+- 删除后重新添加同号 ASN 由所有者接口回答 `409 conflict`，文案说明记录已被删除且可恢复，并仍只有一行（见 [用户自有 ASN](user-asns.md#post-apimanageasns)）。恢复软删除记录不在本 Story 范围；这一行没有自己的期限，等它的账号被抹掉时一起消失。
 - 与 owner 的**硬删除**分工明确，两者不可互相替代：软删除只置 `deleted_at`，行、前缀、版本与文件全保留，同号从此无法再添加（唯一键覆盖软删行），因此管理员仍能在资源视图里看见并处理它；硬删除由记录所有者自己在 `/manage/asns` 发起，物理删除记录与全部从属行、无恢复，但允许同号重新添加，且在该号已无任何记录时写一条永久的号级退役标记，使旧数字地址固定 `404`。管理员没有硬删除入口，也不能代替 owner 硬删除；被 `moderation_block` 的记录 owner 也不能删除（`409`），必须先由管理员解除下架。对照表见 [用户自有 ASN](user-asns.md#软删除与硬删除的分工)。
 
 ### `POST /api/admin/users/[userId]/asns/[asnId]/block` 与 `…/unblock`
@@ -134,7 +134,7 @@
 - 「Clear」直接提交 `{}` 清空；保存成功后就地合并返回行并提示已写入审计；403/404/413/503 的文案分别指向角色/目标状态、不可用记录、正文过大与服务不可用。
 - 「Reset MFA」入口在选中账号的标题区，打开原因/核验记录两个必填字段的对话框，见 [管理员 MFA 重置](admin-mfa-reset.md#页面)。
 - 同一标题区还有「Disable account」：确认后停用该账号，立即下架它的全部公开 Feed 并撤销所有会话，见 [管理员停用账号与立即下架](admin-disable.md#页面)。已停用的账号显示状态与说明，操作按钮变成「Enable account」：确认后只恢复账号状态，两条公开路径重新提供停用前那一版，不重新生成、不产生版本、不签发会话。
-- 「Delete account」与它并列，但语义不同：确认对话框写明这是**软删除**——该账号的 `f_` 链接下一次请求起 `404`（旧数字地址在别名指向该账号的记录时同样 `404`，没有别名时才取决于该号是否还有其他活跃负责人）、全部会话撤销、账号从本目录消失，而账号行、记录、版本、文件与标注都保留；本页面不提供恢复，所以文案把它当作账号的终点。成功后该行与选中状态一起从页面移除，状态行给出结果说明。
+- 「Delete account」与它并列，但语义不同：确认对话框写明公开链接和旧数字网址马上打不开、全部会话结束，30 天后账号和里面的一切全部抹掉，不能恢复；只想先挡住这个人，就用「Disable account」。成功后该行与选中状态一起从页面移除，状态行再说一遍结果。
 - ASN 表新增「Actions」列：活跃记录显示「Delete」（打开一个只针对该记录的确认对话框，写明只下架该记录、同号的其他账号不受影响、数据保留且再添加会被拒绝）与「Block」/「Unblock」（同一个确认对话框模式，写明它在两条公开地址上下架该记录、unblock 只提供指针原本指向的那一版、两个方向都不发布任何东西）；已删除的记录不显示按钮，而是在「Status」列下标记 `Deleted <日期>`，被下架的记录在状态列下标记 `Blocked`，两者都保留在表里以便管理员区分与恢复。
 - 左侧导航的「Administration」区仅对 `platform_admin` 提供前往 `/admin/users` 的「Users」入口。
 
@@ -143,7 +143,7 @@
 - `resources` 一次返回目标账号的全部在线 Prefix（计划约定的形状）。按设计上限（20 个 ASN × 5000 条 Prefix）这会是一个很大的响应；按 ASN 分页的管理视图留给后续切片，当前不作为对外承诺。
 - 本切片不提供 ASN/Prefix 文本修改或任务管理（Epic 5 的其余 Story 与 Story 2.4 的账号状态部分），也不签发目标账号的会话或提供任何形式的冒充。
 - 账号**停用**与**解除停用**已单独交付：`POST /api/admin/users/[userId]/disable` 与 `POST /api/admin/users/[userId]/enable`，审计动作分别为 `disable` 与 `enable`，停用立即下架两条公开路径并撤销全部会话，解除停用只恢复状态使原版重新可见，见 [管理员停用账号与立即下架](admin-disable.md)。
-- **软删除**已交付：`POST /api/admin/users/[userId]/delete` 与 `POST /api/admin/users/[userId]/asns/[asnId]/delete`，审计动作 `soft_delete` 与 `soft_delete_asn`。只写 `deleted_at`，不物理删除、不级联、不动版本与文件；**恢复软删除记录不在本 Story 范围**（Epic 5 明确把恢复规则留给后续）。
+- **软删除**已交付：`POST /api/admin/users/[userId]/delete` 与 `POST /api/admin/users/[userId]/asns/[asnId]/delete`，审计动作 `soft_delete` 与 `soft_delete_asn`。请求只写 `deleted_at`，不物理删除、不级联、不动版本与文件，**没有恢复入口**。删除的账号 30 天后由发布 worker [全部抹掉](account-cleanup.md)，单独删除的记录等它的账号。
 - **单条记录的独立下架**（`moderation_block`）已交付：`POST /api/admin/users/[userId]/asns/[asnId]/block` 与 `…/unblock`，审计动作 `moderation_block` 与 `moderation_unblock`。它只降级一条记录，账号与其他同号记录不受影响；解除下架不发布、不选版，只让指针原本指向的那一版重新可见，见 [管理员停用账号与立即下架](admin-disable.md#单条记录的独立下架与解除)。
 - **owner 硬删除**已交付：`POST /api/manage/asns/[asnId]/delete`（所有者本人，审计动作 `hard_delete_asn`）。它物理删除记录与全部从属行、不可恢复、不改动软删字段，并在该号已无任何记录时写下永久的 `retired_as_numbers` 标记，使旧数字地址固定 `404`；管理员软删除的语义、审计动作与既有用例完全不变，本目录也没有硬删除入口，见 [用户自有 ASN](user-asns.md#post-apimanageasnsasniddelete)。
 - 人工恢复已单独交付：管理员核验身份后重置目标的两步验证见 [管理员 MFA 重置](admin-mfa-reset.md)（`POST /api/admin/users/[userId]/mfa-reset`，审计动作 `admin_mfa_reset`）。该操作只清认证材料，不恢复停用或已软删除的账号。

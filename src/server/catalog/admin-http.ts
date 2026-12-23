@@ -257,8 +257,9 @@ export function adminHandlers(
     // Administrator soft delete of a whole account (FR33). Same ordering as the
     // two state actions: Origin, then cookie, then the empty body. The action
     // only adds an audited state change, which is why it is a POST and not a
-    // DELETE: nothing is physically removed, so a repeat answers 404 instead of
-    // pretending the second call deleted anything.
+    // DELETE: the clean-up of stale accounts erases the account 30 days later.
+    // A repeat answers 404 instead of pretending the second call deleted
+    // anything.
     async deleteAccount(
       request: Request,
       userIdParam: string,
@@ -279,7 +280,7 @@ export function adminHandlers(
           {
             code: 0,
             message:
-              "Account deleted (soft delete) and audited. Every session was revoked and its public feeds are no longer served; the account row, its records, versions, files and annotations were kept.",
+              "Account deleted. Its public links and AS number addresses no longer work, and every session was signed out. After 30 days the account and everything in it is erased; it cannot be restored.",
             data: result,
           },
           { headers: noStoreHeaders },

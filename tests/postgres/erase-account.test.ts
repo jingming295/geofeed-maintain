@@ -1,42 +1,38 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readdir, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { generate } from "otplib";
 import type { Pool, PoolClient, QueryResult } from "pg";
 import { runFeedGc } from "../../src/infra/backup/collect";
-import { PostgresAdmin } from "../../src/infra/db/admin";
-import { createPostgresPool } from "../../src/infra/db/client";
-import { readPostgresConfig } from "../../src/infra/db/config";
-import {
-  PostgresFeedJobs,
-  PostgresFeedQueue,
-} from "../../src/infra/db/feed-jobs";
-import { PostgresCredentials } from "../../src/infra/db/identity-credentials";
-import { PostgresMfa } from "../../src/infra/db/identity-mfa";
-import { PostgresPasskey } from "../../src/infra/db/identity-passkey";
-import { PostgresIdentityStore } from "../../src/infra/db/identity-store";
-import { PostgresLocations } from "../../src/infra/db/locations";
+import { runAccountCleanup } from "../../src/infra/db/account-cleanup";
 import { quoteSchema } from "../../src/infra/db/migrate";
-import { PostgresPrefixes } from "../../src/infra/db/prefixes";
 import { PostgresPrefixSync } from "../../src/infra/db/prefix-sync";
-import { PostgresPublication } from "../../src/infra/db/publication";
-import { PostgresUserAsns } from "../../src/infra/db/user-asns";
-import { FileFeedStore } from "../../src/infra/feed-store/file-store";
 import { MailOutbox } from "../../src/infra/mail/outbox";
 import { CatalogFailure } from "../../src/modules/catalog/domain/user-asn";
 import type { MfaBegin } from "../../src/modules/identity/application/mfa";
-import { hashPlainPassword } from "../../src/modules/identity/application/password";
 import { IdentityFailure } from "../../src/modules/identity/domain/policy";
-import { identityHandlers } from "../../src/server/identity/http";
-import { mfaHandlers } from "../../src/server/identity/mfa-http";
 import { prefixSyncHandlers } from "../../src/server/catalog/prefix-sync-http";
-import { passkeyHandlers } from "../../src/server/identity/passkey-http";
-import { publicationHandlers } from "../../src/server/publication/http";
-import { legacyGeofeedResponse } from "../../src/server/publication/legacy-feed";
-import { catalogRows, testSchema, waitsForApply } from "./catalog-fixture";
+import { waitsForApply } from "./catalog-fixture";
+import {
+  added,
+  assertAnswer,
+  assertErased,
+  bystander,
+  feed,
+  keys,
+  network,
+  openWorld,
+  origin,
+  password,
+  sha256,
+  unlimited,
+  wait,
+  watched,
+  type Account,
+  type Body,
+  type World,
+} from "./erase-fixture";
 import { authenticator } from "./passkey-fixture";
 
 /*
@@ -45,436 +41,12 @@ import { authenticator } from "./passkey-fixture";
  * second factors: what goes and what stays, every refusal, a failure at every
  * statement, a commit nobody answered, the races with a publish, a refresh, a
  * sign-up and a dictionary sync, and an account big enough to take its time.
+ * What goes and what stays is read for the clean-up of stale accounts too; the
+ * rest of that is in `account-cleanup.test.ts`.
  */
-
-const rootConfig = readPostgresConfig(process.env, "test");
-const origin = "https://identity.example.test";
-const passkeyConfig = { origin, rpId: "identity.example.test" };
-const password = "Erase account test password";
-const keys = { active: "test", keys: { test: randomBytes(32) } };
-
-const sha256 = (bytes: Uint8Array | string) =>
-  createHash("sha256").update(bytes).digest("hex");
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-type Kind = "passkey" | "totp";
-type Account = {
-  kind: Kind;
-  id: string;
-  email: string;
-  /** The full session its two-step setup issued. */
-  token: string;
-  codes: string[];
-  login(): Promise<{ token: string }>;
-  /** The second factor's answer to a challenge, as the page would send it. */
-  sign(begun: MfaBegin): Promise<{ response: unknown } | { code: string }>;
-};
-type Body = Record<string, unknown>;
-type Limiter = Pick<PostgresCredentials, "throttle">;
-type Rows = Map<string, string[]>;
-
-/**
- * `pool`, with a hand on everything its clients do: `query` runs a statement, or
- * something else in its place, and `release` hands the client back. `client` is
- * the connection and tells one transaction from the next.
- */
-function watched(
-  pool: Pool,
-  hooks: {
-    query?: (
-      sql: string,
-      run: () => Promise<QueryResult>,
-      client: PoolClient | Pool,
-    ) => Promise<QueryResult>;
-    release?: (run: () => void, client: PoolClient) => void;
-  },
-): Pool {
-  const through = <T extends object>(
-    target: T,
-    own: Record<string, unknown>,
-  ): T =>
-    new Proxy(target, {
-      get(object, key) {
-        if (typeof key === "string" && key in own) return own[key];
-        const value = Reflect.get(object, key, object);
-        return typeof value === "function" ? value.bind(object) : value;
-      },
-    });
-  const query = (client: PoolClient | Pool) => (sql: string, values?: []) => {
-    const run = () => client.query(sql, values) as Promise<QueryResult>;
-    return hooks.query ? hooks.query(sql, run, client) : run();
-  };
-  return through(pool, {
-    query: query(pool),
-    connect: async () => {
-      const client = await pool.connect();
-      return through(client, {
-        query: query(client),
-        release: (error?: Error | boolean) => {
-          const run = () => client.release(error);
-          if (hooks.release) hooks.release(run, client);
-          else run();
-        },
-      });
-    },
-  });
-}
 
 /** Whether this statement is the erase's first: it marks the transaction. */
 const erases = (sql: string) => sql.includes("'erased:'");
-
-/** One schema with the application's own services and routes over it. */
-async function openWorld(label: string) {
-  const root = createPostgresPool(rootConfig);
-  const admin = await root.connect();
-  const storage = await mkdtemp(join(tmpdir(), "geofeed-erase-"));
-  let schema: string | undefined;
-  let opened: Pool | undefined;
-  // What a failed test still holds, which would keep its connection for ever.
-  const holding: Array<() => void> = [];
-  const close = async () => {
-    for (const letGo of holding) letGo();
-    await opened?.end();
-    if (schema) await admin.query(`DROP SCHEMA ${quoteSchema(schema)} CASCADE`);
-    admin.release();
-    await root.end();
-    await rm(storage, { recursive: true, force: true });
-  };
-  try {
-    assert.match(
-      (await admin.query("SELECT current_database() AS db")).rows[0].db,
-      /^geofeed_test_/,
-    );
-    const name = (schema = await testSchema(admin, label));
-    // The application's own pool: four connections for everything it does.
-    const pool = (opened = createPostgresPool(
-      readPostgresConfig(process.env, "test", { searchPath: name }),
-    ));
-    const store = new PostgresIdentityStore(pool);
-    const credentials = new PostgresCredentials(pool, store, { keys, origin });
-    const asns = new PostgresUserAsns(store);
-    const jobs = new PostgresFeedJobs(store);
-    const queue = new PostgresFeedQueue(pool);
-    const publication = new PostgresPublication(pool);
-    const files = new FileFeedStore(storage);
-    const seeds = catalogRows(admin, store);
-    const hash = await hashPlainPassword(password);
-    await admin.query(
-      `INSERT INTO countries (code, name)
-       VALUES ('HK','Hong Kong'),('US','United States')`,
-    );
-    await admin.query(
-      `INSERT INTO subdivisions (country_code, code, name)
-       VALUES ('HK','NKT','Kwai Tsing District')`,
-    );
-
-    const rows = async <T = Body>(sql: string, ...values: unknown[]) =>
-      (await admin.query(sql, values)).rows as T[];
-    const count = async (sql: string, ...values: unknown[]) =>
-      Number((await rows<{ n: number }>(sql, ...values))[0].n);
-
-    /** The identity routes over one pool, and what they logged. */
-    function routes(servicePool: Pool = pool, limiter: Limiter = credentials) {
-      const lines: string[] = [];
-      const shared = {
-        origin,
-        secure: true,
-        source: { mode: "shared" as const },
-        logRateLimit: (line: string) => void lines.push(line),
-        logFailure: (line: string) => void lines.push(line),
-      };
-      const mfa = new PostgresMfa(servicePool, store, keys, limiter);
-      const passkey = new PostgresPasskey(
-        servicePool,
-        store,
-        keys,
-        limiter,
-        passkeyConfig,
-      );
-      const services = { totp: mfa, passkey };
-      const handlers = {
-        totp: mfaHandlers(() => ({ ...shared, mfa })),
-        passkey: passkeyHandlers(() => ({ ...shared, mfa: passkey })),
-      };
-      const call = (
-        kind: Kind,
-        action: Parameters<typeof handlers.totp>[0],
-        token: string,
-        body: Body,
-        headers: Record<string, string> = {},
-      ) =>
-        handlers[kind](action)(
-          new Request(`${origin}/api/identity/${kind}/${action}`, {
-            method: "POST",
-            headers: {
-              origin,
-              "content-type": "application/json",
-              ...(token ? { cookie: `geofeed_pg_session=${token}` } : {}),
-              ...headers,
-            },
-            body: JSON.stringify(body),
-          }),
-        );
-      return { call, lines, services };
-    }
-    type Routes = ReturnType<typeof routes>;
-    const http = routes();
-
-    /** What the page sends to finish `purpose`: a fresh challenge and its proof. */
-    async function proof(
-      account: Account,
-      {
-        token = account.token,
-        purpose = "delete",
-        via = http,
-      }: { token?: string; purpose?: string; via?: Routes } = {},
-    ) {
-      const response = await via.call(account.kind, "begin", token, {
-        purpose,
-      });
-      const body = await response.json();
-      assert.equal(response.status, 200, JSON.stringify(body));
-      assert.equal(body.data.action, purpose);
-      return {
-        challenge: body.data.challenge as string,
-        password,
-        ...(await account.sign(body.data)),
-      };
-    }
-    const erase = async (account: Account, via: Routes = http) =>
-      via.call(
-        account.kind,
-        "delete",
-        account.token,
-        await proof(account, { via }),
-      );
-
-    /** An active account, before it has any second factor. */
-    async function person(role: "user" | "platform_admin" = "user") {
-      const email = `${randomUUID()}@example.test`;
-      const [{ id }] = await rows<{ id: string }>(
-        `INSERT INTO users (email,password_hash,credential_scheme,status,role,email_verified_at,verification_source)
-         VALUES ($1,$2,'argon2id','active',$3,clock_timestamp(),'email') RETURNING id`,
-        email,
-        hash,
-        role,
-      );
-      const login = () =>
-        credentials.login(email, password, randomUUID(), "Chrome · Windows");
-      return { id, email, login };
-    }
-
-    /** An account with its second factor set up through the real services. */
-    async function account(
-      kind: Kind,
-      role?: "user" | "platform_admin",
-    ): Promise<Account> {
-      const owner = await person(role);
-      const first = await owner.login();
-      const service = kind === "passkey" ? "passkey" : "totp";
-      const begun = (
-        await (
-          await http.call(service, "begin", first.token, {
-            purpose: "authenticate",
-          })
-        ).json()
-      ).data as MfaBegin;
-      assert.equal(begun.action, "setup");
-      let sign: Account["sign"];
-      if (kind === "passkey") {
-        const device = authenticator();
-        let counter = 0;
-        sign = async (challenge) => ({
-          response: device(challenge, owner.id, {
-            counter: challenge.action === "setup" ? 0 : ++counter,
-          }),
-        });
-      } else {
-        const secret = new URL(begun.uri!).searchParams.get("secret")!;
-        sign = async () => {
-          // A code is good once per half minute; forgetting the last one lets a
-          // test use the next right away.
-          await admin.query(
-            `UPDATE mfa_credentials SET last_verified_time_step = 0
-              WHERE user_id = $1 AND enabled`,
-            [owner.id],
-          );
-          const [{ epoch }] = await rows<{ epoch: number }>(
-            "SELECT extract(epoch FROM clock_timestamp())::double precision AS epoch",
-          );
-          return {
-            code: await generate({
-              secret,
-              epoch: Math.floor(epoch),
-              digits: 6,
-              period: 30,
-              algorithm: "sha1",
-            }),
-          };
-        };
-      }
-      const response = await http.call(service, "setup", first.token, {
-        challenge: begun.challenge,
-        ...(await sign(begun)),
-      });
-      const done = await response.json();
-      assert.equal(response.status, 200, JSON.stringify(done));
-      return {
-        ...owner,
-        kind,
-        token: /geofeed_pg_session=([^;]+)/.exec(
-          response.headers.get("set-cookie")!,
-        )![1],
-        codes: begun.recoveryCodes ?? done.data.recoveryCodes,
-        sign,
-      };
-    }
-
-    /** One more whole sign-in: the password, then the second factor. */
-    async function signIn(owner: Account, via: Routes = http): Promise<string> {
-      const { token } = await owner.login();
-      const begun = (
-        await (
-          await via.call(owner.kind, "begin", token, {
-            purpose: "authenticate",
-          })
-        ).json()
-      ).data as MfaBegin;
-      const response = await via.call(owner.kind, "login", token, {
-        challenge: begun.challenge,
-        ...(await owner.sign(begun)),
-      });
-      assert.equal(response.status, 200);
-      return /geofeed_pg_session=([^;]+)/.exec(
-        response.headers.get("set-cookie")!,
-      )![1];
-    }
-
-    /** The same with a recovery code instead, which the sign-in page takes. */
-    async function recoverySignIn(
-      owner: Account,
-      code: string,
-    ): Promise<string> {
-      const { token } = await owner.login();
-      const begun = (
-        await (
-          await http.call("totp", "begin", token, { purpose: "recovery" })
-        ).json()
-      ).data as MfaBegin;
-      const response = await http.call("totp", "recovery", token, {
-        challenge: begun.challenge,
-        recoveryCode: code,
-      });
-      assert.equal(response.status, 200);
-      return /geofeed_pg_session=([^;]+)/.exec(
-        response.headers.get("set-cookie")!,
-      )![1];
-    }
-
-    /** One publish as the worker does it, with these bytes. */
-    async function publish(token: string, asnId: string, bytes: Buffer) {
-      await jobs.enqueue(token, asnId, randomUUID().replaceAll("-", ""));
-      const claim = await queue.claim();
-      assert.equal(claim?.userAsnId, asnId);
-      const id = randomUUID();
-      await files.writeFeedVersion(id, bytes);
-      assert.equal(
-        await queue.complete(claim, {
-          id,
-          contentSha256: sha256(bytes),
-          byteSize: bytes.byteLength,
-          lineCount: 1,
-        }),
-        "ok",
-      );
-      return id;
-    }
-
-    /** Every row of every table as text, so two instants compare byte for byte. */
-    async function everything(): Promise<Rows> {
-      const tables = await rows<{ table: string }>(
-        `SELECT table_name AS table FROM information_schema.tables
-          WHERE table_schema = $1 AND table_type = 'BASE TABLE' ORDER BY 1`,
-        name,
-      );
-      const all: Rows = new Map();
-      for (const { table } of tables)
-        all.set(
-          table,
-          (
-            await rows<{ row: string }>(
-              `SELECT to_jsonb(t)::text AS row FROM "${table}" t ORDER BY 1`,
-            )
-          ).map(({ row }) => row),
-        );
-      return all;
-    }
-    /** The same without the rate counters, which every try moves. */
-    async function state(): Promise<Rows> {
-      const all = await everything();
-      all.delete("identity_rate_counters");
-      return all;
-    }
-
-    const link = (publicId: string) =>
-      publicationHandlers(() => ({ feeds: publication, files })).read(publicId);
-    const digits = (asNumber: number) =>
-      legacyGeofeedResponse(
-        String(asNumber),
-        (number) => publication.legacyAddress(number),
-        (versionId) => files.readFeedVersion(versionId),
-      );
-    const session = (token: string) =>
-      identityHandlers(() => ({ store, origin, secure: true })).session(
-        new Request(`${origin}/api/identity/session`, {
-          headers: { cookie: `geofeed_pg_session=${token}` },
-        }),
-      );
-
-    return {
-      admin,
-      root,
-      pool,
-      name,
-      storage,
-      holding,
-      store,
-      credentials,
-      asns,
-      jobs,
-      queue,
-      files,
-      seeds,
-      locations: new PostgresLocations(store, pool),
-      prefixes: new PostgresPrefixes(store),
-      moderation: new PostgresAdmin(store),
-      rows,
-      count,
-      routes,
-      http,
-      proof,
-      erase,
-      person,
-      account,
-      signIn,
-      recoverySignIn,
-      publish,
-      everything,
-      state,
-      link,
-      digits,
-      session,
-      close,
-    };
-  } catch (error) {
-    await close();
-    throw error;
-  }
-}
-type World = Awaited<ReturnType<typeof openWorld>>;
-
-/** For the tests that try more often than any person could. */
-const unlimited: Limiter = { throttle: async () => 0 };
 
 /**
  * A delete that has done everything but COMMIT, or everything before the
@@ -513,40 +85,6 @@ async function held(
   return { pid, finish, response };
 }
 
-/** The one answer that says the account is gone, and the browser's cookie with it. */
-async function assertErased(response: Response) {
-  const body = await response.json();
-  assert.equal(response.status, 200, JSON.stringify(body));
-  assert.deepEqual(body, {
-    code: 0,
-    message: "Your account was deleted.",
-    data: { recoveryEvidence: false, deleted: true },
-  });
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.equal(
-    response.headers.get("set-cookie"),
-    "geofeed_pg_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure",
-  );
-}
-/** A refusal or a failure: its status and code, never cached, cookie untouched. */
-async function assertAnswer(response: Response, status: number, code: string) {
-  const body = await response.json();
-  assert.equal(response.status, status, JSON.stringify(body));
-  assert.equal(body.code, code);
-  assert.equal(body.data, undefined);
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.equal(response.headers.get("set-cookie"), null);
-}
-
-/** The rows of `after` that `before` did not have, table by table. */
-const added = (before: Rows, after: Rows): Rows =>
-  new Map(
-    [...after].map(([table, list]) => {
-      const known = new Set(before.get(table));
-      return [table, list.filter((row) => !known.has(row))];
-    }),
-  );
-
 /*
  * The tables no account has a row in. Every other table must show a trace of the
  * account the first test fills before it is erased, so a table added later fails
@@ -575,11 +113,6 @@ const numbers = (base: number) => ({
   removed: base + 3,
   earlier: base + 4,
 });
-const network = { shared: "198.51.100.0/24", own: "2001:db8:4242::/48" };
-
-/** A line per place, so each record's bytes are its own. */
-const feed = (cidr: string, place: string) =>
-  Buffer.from(`${cidr},HK,HK-NKT,${place},999077\r\n`);
 
 test("an owner erases their account", { timeout: 300_000 }, async (t) => {
   const w = await openWorld("erase_run");
@@ -617,11 +150,17 @@ test("an owner erases their account", { timeout: 300_000 }, async (t) => {
       return { prefix, city, zipcode };
     }
 
-    for (const kind of ["passkey", "totp"] as const)
+    // The owner's own delete, and the clean-up of stale accounts 30 days after
+    // an administrator's: they erase the same (ticket 11).
+    for (const [kind, by, base] of [
+      ["passkey", "owner", 4200000100],
+      ["totp", "owner", 4200000200],
+      ["passkey", "cleanup", 4200000150],
+    ] as const)
       await t.test(
-        `${kind}: everything goes, the neighbour and the audit trail stay`,
+        `${kind}, by the ${by}: everything goes, the neighbour and the audit trail stay`,
         async () => {
-          const as = numbers(kind === "passkey" ? 4200000100 : 4200000200);
+          const as = numbers(base);
           // Somebody else has the same number, the same network, the same city
           // and the digit address of that number; the erased account has the
           // digit address of a number the neighbour also has.
@@ -784,6 +323,16 @@ test("an owner erases their account", { timeout: 300_000 }, async (t) => {
           const onDisk = (await readdir(w.storage)).sort();
 
           const evidence = await w.proof(a);
+          if (by === "cleanup") {
+            await w.moderation.deleteAccount(boss.token, a.id, {});
+            await w.admin.query(
+              "UPDATE users SET deleted_at = deleted_at - interval '720 hours' WHERE id = $1",
+              [a.id],
+            );
+            for (const { publicId } of [live, digit, blocked, removed])
+              assert.equal((await w.link(publicId)).status, 404);
+            assert.equal((await w.digits(as.digit)).status, 404);
+          }
           const before = await w.everything();
           const trace = added(without, before);
           // The counters do move, but only under hashes; they are searched below.
@@ -795,9 +344,24 @@ test("an owner erases their account", { timeout: 300_000 }, async (t) => {
               `${table}: seed a row of the account here and make eraseAccount clear it, or add the table to holdsNoAccount`,
             );
 
-          await assertErased(
-            await w.http.call(kind, "delete", a.token, evidence),
-          );
+          if (by === "owner")
+            await assertErased(
+              await w.http.call(kind, "delete", a.token, evidence),
+            );
+          else {
+            const { durationMs, ...run } = await runAccountCleanup(
+              w.pool,
+              new AbortController().signal,
+            );
+            assert.ok(durationMs >= 0);
+            assert.deepEqual(run, {
+              event: "finished",
+              erased: 1,
+              failed: 0,
+              overdue: 0,
+              errors: {},
+            });
+          }
 
           // Everything the account owned is gone and nothing else moved: what is
           // left is the world without it, plus its audit rows, nameless.
@@ -814,6 +378,7 @@ test("an owner erases their account", { timeout: 300_000 }, async (t) => {
             "soft_delete_asn",
             "hard_delete_asn",
             "mfa_login",
+            ...(by === "cleanup" ? ["soft_delete"] : []),
           ])
             assert.ok(actions.has(action), action);
           const left = added(without, after);
@@ -829,7 +394,7 @@ test("an owner erases their account", { timeout: 300_000 }, async (t) => {
               {
                 actor_user_id: null,
                 target_user_id: null,
-                metadata: { by: "owner" },
+                metadata: { by },
               },
             ],
           );
@@ -850,7 +415,7 @@ test("an owner erases their account", { timeout: 300_000 }, async (t) => {
           );
           assert.ok(
             kept.some((row) => row.actor_user_id === boss.id),
-            "who took the record down is still on record",
+            "who took the record down, or the account, is still on record",
           );
           for (const [table, list] of after)
             if (
@@ -1709,6 +1274,7 @@ test("an erase that fails erases nothing", { timeout: 300_000 }, async (t) => {
 test("an erase among other work", { timeout: 300_000 }, async (t) => {
   const w = await openWorld("erase_races");
   try {
+    const { behind, traces } = w;
     const plain = w.routes(w.pool, unlimited);
     let next = 4200000501;
 
@@ -1734,29 +1300,6 @@ test("an erase among other work", { timeout: 300_000 }, async (t) => {
       await w.files.writeFeedVersion(version.id, bytes);
       return { a, record, prefix, claim, version };
     }
-
-    /** Until this many backends wait, one behind another, for the one named. */
-    async function behind(pid: number, waiting: number) {
-      for (let attempt = 0; ; attempt += 1) {
-        const n = await w.count(
-          `WITH RECURSIVE queue AS (
-             SELECT pid FROM pg_stat_activity
-              WHERE $1 = ANY (pg_blocking_pids(pid))
-             UNION
-             SELECT s.pid FROM pg_stat_activity s
-               JOIN queue q ON q.pid = ANY (pg_blocking_pids(s.pid))
-           ) SELECT count(*)::int AS n FROM queue`,
-          pid,
-        );
-        if (n >= waiting) return;
-        assert.ok(attempt < 500, `${n} of ${waiting} ever waited`);
-        await wait(10);
-      }
-    }
-    const traces = async (id: string) =>
-      [...(await w.everything())]
-        .filter(([, list]) => list.some((row) => row.includes(id)))
-        .map(([table]) => table);
 
     await t.test(
       "a publish that finishes during the erase is lost, one that finished first goes with it",
@@ -2072,7 +1615,6 @@ test("an erase among other work", { timeout: 300_000 }, async (t) => {
 test("an owner with a big account", { timeout: 300_000 }, async (t) => {
   const w = await openWorld("erase_big");
   try {
-    const plain = w.routes(w.pool, unlimited);
     const [records, networks, places] = [20, 5_000, 4_000];
     const a = await w.account("passkey");
     await w.admin.query("SET statement_timeout = 0");
@@ -2128,65 +1670,23 @@ test("an owner with a big account", { timeout: 300_000 }, async (t) => {
       zipcodes: places,
     });
 
-    // Somebody else, all the while: sign in, move a network, publish it.
-    const other = await w.account("passkey");
-    const theirs = await w.asns.add(other.token, { asNumber: 4200000701 });
-    const moved = await w.seeds.prefix(other.id, theirs.id, network.shared);
-    const slowest = { "sign in": 0, save: 0, publish: 0 };
-    let rounds = 0;
-    let erasing = true;
-    async function timed<T>(step: keyof typeof slowest, run: () => Promise<T>) {
-      const from = performance.now();
-      const result = await run();
-      slowest[step] = Math.max(slowest[step], performance.now() - from);
-      return result;
-    }
-    const neighbour = (async () => {
-      while (erasing) {
-        const token = await timed("sign in", () => w.signIn(other, plain));
-        await timed("save", () =>
-          w.prefixes.setLocation(token, theirs.id, moved.id, {
-            countryCode: rounds % 2 ? "US" : "HK",
-            subdivisionCode: null,
-            cityId: null,
-            zipcodeId: null,
-          }),
-        );
-        await timed("publish", () =>
-          w.publish(
-            token,
-            theirs.id,
-            feed(network.shared, `Round ${rounds + 1}`),
-          ),
-        );
-        rounds += 1;
-      }
-    })();
-
+    const other = await bystander(w, 4200000701);
     const started = performance.now();
     const erase = await held(w, a);
     let took = performance.now() - started;
     // It has deleted everything and holds every lock it takes: whatever the
     // other account is doing ends, and a whole round after that one too.
-    const whole = rounds + 2;
-    while (rounds < whole) await Promise.race([neighbour, wait(5)]);
-    erasing = false;
-    await neighbour;
+    await other.rounds(1);
+    const rounds = await other.stop();
     const committing = performance.now();
     erase.finish();
     await assertErased(await erase.response);
     took += performance.now() - committing;
 
     t.diagnostic(
-      `Erased ${records * networks} networks in ${took.toFixed(0)} ms; ${rounds} rounds of another account, slowest ${Object.entries(
-        slowest,
-      )
-        .map(([step, ms]) => `${step} ${ms.toFixed(0)} ms`)
-        .join(", ")}`,
+      `Erased ${records * networks} networks in ${took.toFixed(0)} ms; ${rounds}`,
     );
     assert.ok(took < 10_000, `${took} ms`);
-    for (const [step, ms] of Object.entries(slowest))
-      assert.ok(ms < 5_000, `${step} took ${ms} ms`);
     assert.deepEqual(await owned(a.id), {
       records: 0,
       networks: 0,
@@ -2199,10 +1699,7 @@ test("an owner with a big account", { timeout: 300_000 }, async (t) => {
       cities: 0,
       zipcodes: 0,
     });
-    assert.equal(
-      await (await w.link(theirs.publicId)).text(),
-      feed(network.shared, `Round ${rounds}`).toString(),
-    );
+    await other.assertServed();
   } finally {
     await w.close();
   }

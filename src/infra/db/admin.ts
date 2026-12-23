@@ -441,8 +441,8 @@ export class PostgresAdmin {
   /**
    * Administrator re-enable (FR20/FR32), the mirror of `disable`. The target is
    * resolved under the same administrative authority first, so an unknown or
-   * soft-deleted id is the surface's shared 404 (a soft-deleted account is 5.3's
-   * to restore) and a non-admin is refused before the target is looked up. The
+   * soft-deleted id is the surface's shared 404 (nothing restores a soft-deleted
+   * account) and a non-admin is refused before the target is looked up. The
    * restore itself is the store's guarded status write: nothing about the feed,
    * its pointer, its versions or its files is touched, so the version the
    * account had published is served again by the next public request.
@@ -467,9 +467,10 @@ export class PostgresAdmin {
    * surface's shared 404 rather than the identity layer's 401, and a non-admin is
    * refused before the target is looked up. The mutation itself is the store's
    * one guarded delete: `deleted_at`, an `auth_version` bump, every session
-   * revoked and one `soft_delete` audit row, in a single transaction. Nothing
-   * physical happens — the pointer, every version row, every file, every
-   * `user_asns` row and every annotation stay exactly where they are.
+   * revoked and one `soft_delete` audit row, in a single transaction. The
+   * pointer, every version row, every file, every `user_asns` row and every
+   * annotation stay where they are until the clean-up of stale accounts
+   * (`account-cleanup.ts`) erases the account, 30 days later.
    */
   async deleteAccount(
     token: string,

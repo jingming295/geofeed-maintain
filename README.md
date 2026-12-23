@@ -8,7 +8,7 @@
 - **ASN 与 Prefix 管理**：从 RIPEstat 同步 ASN 的路由前缀，按国家、行政区（ISO 3166-1 / 3166-2）、自定义城市与邮编标注地理位置，支持批量编辑与草稿差异预览。
 - **异步发布与版本管理**：独立的发布 Worker 将标注渲染为不可变 RFC 8805 CSV 版本文件（含 IPv4 `/24` 展开与冲突检查），保留最近 5 个版本并支持一键回滚。
 - **公开读取门禁**：通过 `/geofeed/<public_id>/geofeed.csv` 提供公开 CSV 访问，每次请求实时核验可见性门禁，支持管理员实时下架。
-- **平台管理**：用户与资源目录检视、账号停用/软删除、单条记录下架、管理员重置 MFA、ISO 3166 地理字典同步（Debian `iso-codes` 官方正式版）、在网页上填写并测试发信设置（SMTP）。
+- **平台管理**：用户与资源目录检视、账号停用（资料一直留着）、账号删除（保留 30 天，然后自动彻底抹掉）、单条记录下架、管理员重置 MFA、ISO 3166 地理字典同步（Debian `iso-codes` 官方正式版）、在网页上填写并测试发信设置（SMTP）。
 - **备份与回收工具**：提供屏障一致性 PostgreSQL + Feed 文件备份、恢复演练以及过期版本文件回收脚本。
 
 ## 技术栈
@@ -51,7 +51,7 @@
 
    ```bash
    npm run dev
-   npm run feed:worker   # 处理异步 Feed 发布任务（常驻模式可加 -- --loop）
+   npm run feed:worker   # 处理异步 Feed 发布任务（常驻模式可加 -- --loop，还会每小时清理到期的账号）
    npm run mail:worker   # 发送队列中的验证与重置邮件
    ```
 
@@ -73,7 +73,7 @@ npm run pg:migrate       # 执行数据库迁移
 npm run locations:seed   # 播种国家/地区基础字典
 npm run admin:bootstrap  # 初始化首个平台管理员（一次性）
 
-npm run feed:worker      # 执行 Feed 发布任务（支持 -- --loop 常驻）
+npm run feed:worker      # 执行 Feed 发布任务（支持 -- --loop 常驻，还会每小时清理到期的账号）
 npm run mail:worker      # 发送一批队列邮件并清理过期限流计数
 npm run feed:gc          # 回收已淘汰版本文件与孤儿目录
 npm run backup:pg        # 带屏障一致性备份 PostgreSQL 与 Feed 文件

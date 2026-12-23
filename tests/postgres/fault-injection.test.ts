@@ -34,6 +34,7 @@ import { migrateConnection } from "../../src/infra/db/migrate";
 import { PostgresPublication } from "../../src/infra/db/publication";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
 import {
+  faultCode,
   faultText,
   logLine,
   RedactionError,
@@ -923,6 +924,44 @@ test(
             false,
           );
 
+          // The clean-up of stale accounts says how many and which codes. A
+          // fault's own words never get there, and neither does whose account
+          // it was.
+          const address = "somebody@example.test";
+          assert.deepEqual(
+            [
+              Object.assign(new Error(`Key (email)=(${address}) exists`), {
+                code: "23505",
+              }),
+              new TypeError(address),
+              address,
+              undefined,
+            ].map(faultCode),
+            ["23505", "TypeError", "unknown", "unknown"],
+          );
+          const counts = {
+            erased: 2,
+            failed: 1,
+            overdue: 1,
+            errors: { "23505": 1 },
+            durationMs: 7,
+          };
+          const { at, ...cleanup } = JSON.parse(
+            logLine("account-cleanup", "finished", {
+              ...counts,
+              email: address,
+              userId: owner,
+            }),
+          );
+          assert.ok(Date.parse(at));
+          assert.deepEqual(cleanup, {
+            scope: "account-cleanup",
+            event: "finished",
+            ...counts,
+            email: redactionMarker,
+            userId: redactionMarker,
+          });
+
           // 2. The audit writer: metadata with an unvetted key is refused before
           // the row is written, and a free-text justification is scrubbed.
           assert.throws(
@@ -1103,6 +1142,44 @@ test(
           >;
           assert.equal(record.scope, "feed-worker");
           assert.equal(record.event, "failed");
+
+          // 5. The same command as both sites run it, with no database to reach:
+          // the clean-up of stale accounts says so in one line and waits for its
+          // next hour, while the publishing goes on asking for work.
+          const { ended, looped } = await new Promise<{
+            ended: boolean;
+            looped: string;
+          }>((resolve) => {
+            const child = execFile(
+              process.execPath,
+              ["--import", "tsx", "scripts/feed-worker.ts", "--loop"],
+              {
+                timeout: 60_000,
+                env: {
+                  ...process.env,
+                  FEED_WORKER_TICK_MS: "100",
+                  PG_DATABASE_URL: `postgresql://worker:${encodeURIComponent(secret)}@127.0.0.1:59999/geofeed_dev`,
+                },
+              },
+              (error, stdout, stderr) =>
+                resolve({ ended: !error, looped: `${stdout}${stderr}` }),
+            );
+            let asked = 0;
+            child.stderr!.on("data", (chunk) => {
+              asked += String(chunk).split("ECONNREFUSED").length - 1;
+              if (asked >= 3 && !child.killed) child.kill("SIGTERM");
+            });
+          });
+          assert.ok(ended, "it stops when it is told to");
+          assert.equal(looped.includes(secret), false, "the worker echoed it");
+          const said = looped
+            .split("\n")
+            .filter((line) => line.includes('"account-cleanup"'))
+            .map((line) => JSON.parse(line) as Record<string, unknown>);
+          assert.equal(said.length, 1);
+          assert.equal(said[0].event, "failed");
+          assert.equal(said[0].overdue, null);
+          assert.deepEqual(said[0].errors, { ECONNREFUSED: 1 });
         },
       );
 
