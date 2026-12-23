@@ -254,6 +254,65 @@ test(
           );
         },
       );
+
+      await t.test(
+        "a mail that outlived its link does not stop the mail run",
+        async () => {
+          // Nobody picked this one up in time: the worker was down when the
+          // link expired and marked the mail three days later, so the link's
+          // thirty days end three days before the mail's.
+          const late = email();
+          await credentials.register(late, password, "fixture");
+          const { token_id: lateToken } = (
+            await admin.query<{ token_id: string }>(
+              `UPDATE identity_tokens t
+                  SET created_at = clock_timestamp() - interval '32 days',
+                      expires_at = clock_timestamp() - interval '31 days'
+                 FROM users u
+                WHERE u.id = t.user_id AND u.email = $1
+               RETURNING t.id AS token_id`,
+              [late],
+            )
+          ).rows[0];
+          await admin.query(
+            `UPDATE mail_outbox
+                SET state = 'expired', ciphertext = NULL,
+                    expires_at = clock_timestamp() - interval '31 days',
+                    finished_at = clock_timestamp() - interval '28 days'
+              WHERE token_id = $1`,
+            [lateToken],
+          );
+          const left = async () =>
+            (
+              await admin.query<{ tokens: number; mails: number }>(
+                `SELECT (SELECT count(*)::int FROM identity_tokens WHERE id = $1) AS tokens,
+                        (SELECT count(*)::int FROM mail_outbox WHERE token_id = $1) AS mails`,
+                [lateToken],
+              )
+            ).rows[0];
+
+          // Somebody else's mail still goes out.
+          const next = email();
+          await credentials.register(next, password, "fixture");
+          const sentTo: string[] = [];
+          const outbox = new MailOutbox(pool!, keys, async ({ to }) => {
+            sentTo.push(to);
+          });
+          await outbox.run(20);
+          assert.ok(sentTo.includes(next));
+          assert.deepEqual(await left(), { tokens: 1, mails: 1 });
+
+          // Once the mail's own thirty days are over, one sweep takes both.
+          await admin.query(
+            `UPDATE mail_outbox
+                SET finished_at = clock_timestamp() - interval '30 days'
+              WHERE token_id = $1`,
+            [lateToken],
+          );
+          await outbox.sweep();
+          assert.deepEqual(await left(), { tokens: 0, mails: 0 });
+        },
+      );
     } finally {
       await pool?.end();
       await admin.query("ROLLBACK");
