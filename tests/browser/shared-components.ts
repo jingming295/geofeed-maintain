@@ -349,9 +349,16 @@ async function main() {
           },
         ]);
       const page = await context.newPage();
-      page.on("pageerror", (error: Error) =>
-        errors.push(`page: ${error.message.slice(0, 300)}`),
+      // WebKit reports a request that leaving the page cut off as a failed
+      // access control check. One to our own origin never goes through such a
+      // check, so there it can mean nothing else.
+      const cutOff = new RegExp(
+        `^/localhost:${port}/\\S* due to access control checks\\.$`,
       );
+      page.on("pageerror", (error: Error) => {
+        if (engine === "webkit" && cutOff.test(error.message)) return;
+        errors.push(`page: ${error.message.slice(0, 300)}`);
+      });
       page.on(
         "console",
         (message: {

@@ -33,9 +33,10 @@ const configFor = (
 async function outcome(
   config: SmtpConfig,
   ca: Buffer | undefined,
+  recipient = to,
 ): Promise<string> {
   try {
-    await createSmtpSender(config, ca)(message);
+    await createSmtpSender(config, ca)({ ...message, to: recipient });
     return "sent";
   } catch (error) {
     assert.ok(error instanceof SmtpFailure, String(error));
@@ -314,6 +315,27 @@ test("real local TLS SMTP adapter", { timeout: 60_000 }, async (t) => {
           ]),
         ),
       );
+    });
+
+    // Both pass the site's own address rule, but nodemailer reads neither as an
+    // address: it stops before it contacts the gateway.
+    await t.test("tells an unreadable sender from a recipient", async () => {
+      const gateway = await startGateway("tls", certificate);
+      const config = configFor("tls", gateway.port);
+      try {
+        assert.equal(
+          await outcome({ ...config, from: ".sender@example.test" }, cert),
+          "sender, gateway",
+        );
+        assert.equal(
+          await outcome(config, cert, "receiver@mail..example.test"),
+          "recipient, mail",
+        );
+        assert.deepEqual(gateway.logins, []);
+        assert.equal(await outcome(config, cert), "sent");
+      } finally {
+        await gateway.close();
+      }
     });
 
     await t.test("names what is wrong with the connection itself", async () => {

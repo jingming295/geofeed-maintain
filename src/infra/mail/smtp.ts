@@ -111,6 +111,12 @@ function smtpFailure(
     return new SmtpFailure("sender", "gateway");
   if (code === "EENVELOPE" && command === "RCPT TO")
     return new SmtpFailure("recipient", "mail");
+  // An address nodemailer cannot read as one is refused before the gateway is
+  // contacted, and only refused recipients are listed: no list, the sender.
+  if (code === "EENVELOPE" && command === "API")
+    return error.rejected?.length
+      ? new SmtpFailure("recipient", "mail")
+      : new SmtpFailure("sender", "gateway");
   if (contentRead)
     // An answer is an answer; silence may mean that it arrived.
     return new SmtpFailure(refused ? "rejected" : "unknown", "mail");
