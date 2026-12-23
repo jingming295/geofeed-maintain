@@ -20,11 +20,12 @@ import { filesystemErrorMessage } from "./storage-errors";
 // pointer names, nothing `successful` is ever a candidate, and a `staged` row
 // inside its lease is left alone: its transaction may still be about to publish.
 //
-// The directory sweep is for the one orphan no row can describe: a worker killed
+// The directory sweep is for the orphans no row can describe. A worker killed
 // between writing the file and committing the finish leaves a directory with no
-// version row, which the row-driven scan cannot see. It is only ever a directory
-// no row names, only past the grace period (so a write that is still happening is
-// never touched) and never while a backup holds the barrier.
+// version row, and so does every version of an account that was erased (ticket
+// 10); the row-driven scan can see neither. It is only ever a directory no row
+// names, only past the grace period (so a write that is still happening is never
+// touched) and never while a backup holds the barrier.
 
 export const gcSchemaVersion = 1;
 
@@ -178,8 +179,8 @@ async function unclaimedDirectories(
 
 /**
  * One collection pass. Idempotent: a file already removed simply counts as
- * `alreadyGone`, and the version rows themselves are never deleted, so a restore
- * can still tell what once existed.
+ * `alreadyGone`, and no version row is deleted here, so a restore can still tell
+ * what once existed.
  */
 export async function runFeedGc(
   env: Record<string, string | undefined> = process.env,
@@ -273,7 +274,8 @@ export async function runFeedGc(
         bytes: bytes.byteLength,
       });
     }
-    // The directories no row names: a crash between the write and the commit.
+    // The directories no row names: a crash between the write and the commit, or
+    // an erased account.
     // The candidate list came from the same transaction that holds the barrier,
     // so a backup cannot have started between the decision and these deletions.
     const orphans: GcReport["orphans"] = { deleted: [], kept: 0 };

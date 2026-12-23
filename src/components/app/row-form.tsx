@@ -15,11 +15,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 /*
- * Epic 9 story 6: the shell of the account page's four row forms (DESIGN.md
+ * Epic 9 story 6: the shell of the account page's row forms (DESIGN.md
  * "Components · Account page"): Change on the Password row, Replace on the
- * Passkey row, Regenerate on the Recovery codes row and Reset on the Two-step
- * row. Each action keeps its own fields, words, calls and result handling;
- * what they share lives here:
+ * Passkey row, Regenerate on the Recovery codes row, Reset on the Two-step row
+ * and, since ticket 10, Delete on the Delete account card. Each action keeps
+ * its own fields, words, calls and result handling; what they share lives here:
  *
  *   - the toggle on the row: a quiet small button that names its panel
  *     (`aria-expanded`, `aria-controls`) and keeps the hover wash while open;
@@ -194,7 +194,7 @@ export function RowForm({
   label: string;
   /** The toggle's word on the row. */
   toggleText: string;
-  /** Reset: the toggle in destructive ink, and a destructive submit. */
+  /** Reset and Delete: the toggle in destructive ink, a destructive submit. */
   destructive?: boolean;
   /** Whether the row counts as open when more than its form opens it. */
   expanded?: boolean;

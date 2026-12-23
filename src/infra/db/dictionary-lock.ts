@@ -3,7 +3,8 @@
  * prefix on a code or take it off one (epic 10, story 2): an owner's location
  * save and Replace… (moving a record's prefixes off a retired subdivision),
  * an administrator's change, a route refresh and its zero-active
- * confirmation, and both paths of the migration import.
+ * confirmation, both paths of the migration import, and the erase of an
+ * account, which also takes its records out of what earlier applies recorded.
  *
  * An apply bumps every live record with a routed prefix on a code it retires or
  * restores, and its bump reads the prefixes as of that statement. A write that

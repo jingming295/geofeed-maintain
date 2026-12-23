@@ -6,6 +6,7 @@
 // /identity/mfa; a full session is sent from there to /account, where Change, Replace,
 // Regenerate and Reset run on the shared row-form shell (epic 9 stories 2, 4, 5 and 6),
 // whose panels unfold and fold: that motion is followed frame by frame in the page.
+// Delete account (ticket 10) runs on the same shell and ends on /identity/login.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { randomBytes, randomUUID } = require("node:crypto");
@@ -848,14 +849,21 @@ let next, server, browser;
   assert.equal(setupCodes.length, 10);
   const secret = new URL(uri).searchParams.get("secret");
   const { generate } = await import("otplib");
-  const otp = (offset) =>
-    generate({
-      secret,
+  // The code `offset` steps of 30 seconds from now. One for a past step is only
+  // a step from being refused: near a boundary, wait it out and sign after.
+  async function totp(key, offset) {
+    const left = 30000 - (Date.now() % 30000);
+    if (offset < 0 && left < 5000)
+      await new Promise((resolve) => setTimeout(resolve, left + 50));
+    return generate({
+      secret: key,
       epoch: Math.floor(Date.now() / 30000) * 30 + offset * 30,
       algorithm: "sha1",
       digits: 6,
       period: 30,
     });
+  }
+  const otp = (offset) => totp(secret, offset);
   await page.getByLabel("I saved my recovery codes", { exact: true }).check();
   // Six digits submit themselves, so the malformed answer is in place first.
   await fulfillWith(
@@ -1510,8 +1518,342 @@ let next, server, browser;
   const keyLast = await passkeys();
   assert.notEqual(keyLast[0], keyLost[0]);
   await passkeySignIn();
+
+  /*
+   * Delete account (ticket 10), the page's last card. A platform administrator
+   * has none. What goes is said before anything is asked for, and Cancel sends
+   * nothing; a wrong password, a closed prompt and a database error leave the
+   * account as it was. Then four accounts go: one with its passkey at full
+   * width and one on a phone, one with an authenticator whose answer is lost,
+   * and one on a phone within 10 minutes of a recovery-code sign-in. Only an
+   * answer that arrived makes the sign-in page say so, and only once. A tab
+   * left open on another account erases neither that one nor the one the
+   * browser is signed in to now.
+   */
+  const deleteToggle = (expanded, p = page) =>
+    p.getByRole("button", { name: "Delete account", exact: true, expanded });
+  const deleteForm = (p = page) =>
+    p.getByRole("form", { name: "Delete account" });
+  const deletePassword = (p = page) =>
+    deleteForm(p).getByLabel("Current password", { exact: true });
+  async function submitDelete(secret, p = page) {
+    await deletePassword(p).fill(secret);
+    await deleteForm(p)
+      .getByRole("button", { name: "Delete account", exact: true })
+      .click();
+  }
+  // The card ends the page, so its form unfolds past the window's edge: the page
+  // follows it until all of it is there to see.
+  const deleteInView = () =>
+    page.waitForFunction(() => {
+      const { top, bottom } = document
+        .querySelector('form[aria-label="Delete account"]')
+        .getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    });
+  // The sign-in page, its mark gone from the address, with the sentence or not.
+  async function onSignIn(said, p = page) {
+    await p.waitForURL(origin + "/identity/login");
+    await p.getByLabel("Email", { exact: true }).waitFor();
+    assert.equal(
+      await p
+        .getByRole("status")
+        .filter({ hasText: "Your account was deleted." })
+        .count(),
+      said ? 1 : 0,
+    );
+  }
+  async function gone(x) {
+    assert.equal(
+      (
+        await pool.query("SELECT count(*)::int n FROM users WHERE id=$1", [
+          x.id,
+        ])
+      ).rows[0].n,
+      0,
+    );
+    for (const table of ["sessions", "mfa_accounts", "user_asns"])
+      assert.equal(await rows(table, x), 0, table);
+  }
+  const addAsn = (x) =>
+    pool.query(
+      "INSERT INTO user_asns(user_id,as_number) VALUES($1,4200000001)",
+      [x.id],
+    );
+  await pool.query(
+    "CREATE FUNCTION refuse_erase() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the walk'; END $$",
+  );
+  // On the open form of a passkey account: three refusals, each leaving the
+  // account as it was.
+  async function refusedDeletes(x, secret) {
+    await submitDelete("Not the " + secret);
+    await statusLine(mismatch).waitFor();
+    await focusOn("password");
+    await closePrompt("get");
+    await submitDelete(secret);
+    await statusLine(
+      "The passkey prompt was closed. Nothing changed.",
+    ).waitFor();
+    await focusOn("password");
+    await reopenPrompts();
+    // The very last statement of the erase fails: all of it is undone.
+    await pool.query(
+      "CREATE TRIGGER refuse_erase BEFORE DELETE ON users FOR EACH ROW EXECUTE FUNCTION refuse_erase()",
+    );
+    await submitDelete(secret);
+    await statusLine(
+      "Couldn't delete your account. Nothing changed.",
+    ).waitFor();
+    await focusOn("password");
+    await pool.query("DROP TRIGGER refuse_erase ON users");
+    for (const table of ["passkey_credentials", "user_asns"])
+      assert.equal(await rows(table, x), 1, table);
+  }
+
+  await pool.query("DELETE FROM identity_rate_counters");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await addAsn(c);
+  const role = (name) =>
+    pool.query("UPDATE users SET role=$2 WHERE id=$1", [c.id, name]);
+  await role("platform_admin");
+  await page.goto(origin + "/account");
+  await page.getByRole("heading", { name: "Sessions", exact: true }).waitFor();
+  assert.equal(await page.getByText("Delete account").count(), 0);
+  await role("user");
+  // From the Overview by the sidebar, so Back would lead to a page this tab kept.
+  await page.goto(origin + "/app");
+  await page.locator('a[href="/account"]:visible').click();
+  await page.waitForURL(origin + "/account");
+  await page
+    .getByRole("heading", { name: "Delete account", exact: true })
+    .waitFor();
+  await page
+    .getByText("Erases everything in it, and can't be undone", { exact: true })
+    .waitFor();
+  const writes = [];
+  const note = (request) => {
+    if (request.method() !== "GET")
+      writes.push(new URL(request.url()).pathname);
+  };
+  page.on("request", note);
+  await deleteToggle(false).click();
+  await focusOn("password");
+  await deleteForm()
+    .getByText(
+      "This erases your account, ASN records, prefixes, cities, zipcodes and version history. Your public links stop working at once. It can't be undone.",
+      { exact: true },
+    )
+    .waitFor();
+  await deleteInView();
+  await deletePassword().fill(current);
+  await deleteForm()
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await deleteForm().waitFor({ state: "detached" });
+  await focusOn("Delete account");
+  assert.deepEqual(writes, []);
+  page.off("request", note);
+
+  await deleteToggle(false).click();
+  await refusedDeletes(c, current);
+  // The prompt is held open to see the form wait, then the account goes.
+  await pool.query("DELETE FROM identity_rate_counters");
+  await page.evaluate(() => {
+    const get = navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get = (options) =>
+      new Promise((resolve, reject) => {
+        window.releaseGet = () => {
+          get(options).then(resolve, reject);
+        };
+      });
+  });
+  await submitDelete(current);
+  await statusLine("Confirm with your passkey…").waitFor();
+  assert.ok(
+    await deleteForm().getByRole("button", { name: "Deleting…" }).isDisabled(),
+  );
+  assert.ok(await deleteToggle(true).isDisabled());
+  await page.waitForFunction(() => typeof window.releaseGet === "function");
+  await page.evaluate(() => window.releaseGet());
+  await onSignIn(true);
+  await gone(c);
+  assert.deepEqual(
+    (await context.cookies()).filter((x) => x.name === "geofeed_pg_session"),
+    [],
+  );
+  // The next thing said takes the sentence's place: nobody signs in with this.
+  await page.getByLabel("Email", { exact: true }).fill(c.email);
+  await page.getByLabel("Password", { exact: true }).fill(current);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await statusLine("Email or password is incorrect.").waitFor();
+  await onSignIn(false);
+  // Back leads to sign-in, not to the page as it was.
+  await page.goBack();
+  await onSignIn(false);
+  assert.ok(!(await page.content()).includes(c.email));
+
+  // The same on a phone, with a passkey account of its own.
+  const g = await account();
+  await login(g);
+  await page
+    .getByRole("button", { name: "Set up a passkey", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Save your recovery codes" })
+    .waitFor();
+  await addAsn(g);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(origin + "/account");
+  await deleteToggle(false).click();
+  await focusOn("password");
+  await deleteInView();
+  await refusedDeletes(g, password);
+  await noSideScroll();
+  await pool.query("DELETE FROM identity_rate_counters");
+  await submitDelete(password);
+  await onSignIn(true);
+  await noSideScroll();
+  await gone(g);
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // Authenticator accounts, set up as `b` was.
+  async function authenticatorAccount() {
+    const x = await account();
+    await login(x);
+    await page
+      .getByRole("button", { name: "Set up an authenticator app", exact: true })
+      .click();
+    const own = new URL(
+      await page
+        .getByLabel("Authenticator setup", { exact: true })
+        .inputValue(),
+    ).searchParams.get("secret");
+    const recovery = (await page.locator("pre").innerText()).split("\n");
+    const code = (offset) => totp(own, offset);
+    await page.getByLabel("I saved my recovery codes", { exact: true }).check();
+    await page
+      .getByLabel("Six-digit authenticator code", { exact: true })
+      .fill(await code(-1));
+    await page.waitForURL(origin + "/app");
+    return { ...x, recovery, code };
+  }
+  const deleteCode = (p = page) =>
+    deleteForm(p).getByLabel("Authenticator code", { exact: true });
+
+  const d = await authenticatorAccount();
+  await page.goto(origin + "/account");
+  await deleteToggle(false).click();
+  await submitDelete(password);
+  await statusLine(
+    "Enter the 6-digit code from your authenticator app.",
+  ).waitFor();
+  await focusOn("code");
+  const right = await d.code(0);
+  await deleteCode().fill(
+    [await d.code(3), await d.code(4)].find(
+      (code) => code !== right && code !== "000000",
+    ),
+  );
+  await submitDelete(password);
+  await statusLine(mismatch).waitFor();
+  // Another tab of this browser stands on the same open form.
+  const tab = await context.newPage();
+  await tab.goto(origin + "/account");
+  await deleteToggle(false, tab).click();
+  await deletePassword(tab).waitFor();
+  // The account goes, and the answer is lost on the way back.
+  await page.route("**/api/identity/mfa/delete", async (route) => {
+    await route.fetch();
+    await route.fulfill({
+      status: 502,
+      contentType: "text/html",
+      body: "<html>Bad gateway</html>",
+    });
+  });
+  await deleteCode().fill(await d.code(0));
+  await submitDelete(password);
+  await statusLine(
+    "Couldn't tell whether your account was deleted. Sign in again to check.",
+  ).waitFor();
+  await page.unroute("**/api/identity/mfa/delete");
+  await gone(d);
+  assert.equal(new URL(page.url()).pathname, "/account");
+  assert.equal(await page.getByText("Nothing changed").count(), 0);
+  // Pressed again, here or in the other tab: sign-in, and never "not deleted".
+  await submitDelete(password);
+  await onSignIn(false);
+  await deleteCode(tab).fill(await d.code(0));
+  await submitDelete(password, tab);
+  await onSignIn(false, tab);
+  await tab.close();
+
+  // A tab left open on one account, to be used once the browser is signed in to
+  // another.
+  const f = await authenticatorAccount();
+  const old = await context.newPage();
+  await old.goto(origin + "/account");
+  await deleteToggle(false, old).click();
+  await deletePassword(old).waitFor();
+
+  // On a phone, within 10 minutes of a recovery-code sign-in: the password
+  // alone is enough. Another browser is signed in to the account as well.
+  const e = await authenticatorAccount();
+  async function recoverySignIn(code, p) {
+    await login(e, p);
+    await p
+      .getByLabel("Six-digit authenticator code", { exact: true })
+      .waitFor();
+    await p.getByRole("button", { name: "Cancel", exact: true }).click();
+    await p
+      .getByRole("button", { name: "Use a recovery code", exact: true })
+      .click();
+    await p.getByLabel("Recovery code", { exact: true }).fill(code);
+    await p.getByRole("button", { name: "Verify", exact: true }).click();
+    await p.waitForURL(origin + "/app");
+  }
+  const awayContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const away = await awayContext.newPage();
+  await recoverySignIn(e.recovery[0], away);
+  await recoverySignIn(e.recovery[1], page);
+  // The old tab: both accounts have the same password, and it would be enough
+  // for this one. No proof is sent, and both accounts stay.
+  const asked = [];
+  old.on("request", (request) => asked.push(new URL(request.url()).pathname));
+  await deleteCode(old).fill(await f.code(0));
+  await submitDelete(password, old);
+  await onSignIn(false, old);
+  assert.ok(asked.includes("/api/identity/session"));
+  assert.ok(!asked.includes("/api/identity/mfa/delete"));
+  for (const x of [e, f]) assert.equal(await rows("mfa_accounts", x), 1);
+  await old.close();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(origin + "/account");
+  await noSideScroll();
+  await deleteToggle(false).click();
+  await focusOn("password");
+  await deleteInView();
+  await noSideScroll();
+  const erased = page.waitForRequest((r) =>
+    r.url().endsWith("/api/identity/mfa/delete"),
+  );
+  await submitDelete(password);
+  assert.deepEqual(Object.keys((await erased).postDataJSON()).sort(), [
+    "challenge",
+    "password",
+  ]);
+  await onSignIn(true);
+  await noSideScroll();
+  await gone(e);
+  // Said once: a reload has no trace of it.
+  await page.reload();
+  await onSignIn(false);
+  // The other browser's next page load goes to sign-in.
+  await away.goto(origin + "/account");
+  await onSignIn(false, away);
+  await awayContext.close();
   console.log(
-    "PASS: Chromium virtual Passkey setup/login, cancellation, options failure, malformed server responses and recovery sign-in on /identity/mfa; full session sent to /account; Change (length check, refusals, lost answer, second browser signed out, only the new password signs in), Sessions (a waiting sign-in counted and signed out), Replace (closed prompt at either stage, refused proof, lost answer, both prompts, new passkey signs in), Regenerate (virtual passkey, recovery evidence) and Reset (recovery evidence, authenticator) on /account at 1280px and 390px; row panels unfold and fold (Change partway about 80ms in and open by 300ms, unclipped with the cursor in it, at 390px and 1280px; Cancel inert at once and gone within 300ms with focus on the toggle, a showing message folding away with it; instant under reduced motion; a press mid-fold turns it back as one usable form; Regenerate's codes unfold as its form folds and fold on Done, all 10 in the panel and unchanged in every frame until it has left the DOM, the codes' instruction folding with them, then the row reads 10 of 10 left); real server libraries and isolated PostgreSQL",
+    "PASS: Chromium virtual Passkey setup/login, cancellation, options failure, malformed server responses and recovery sign-in on /identity/mfa; full session sent to /account; Change (length check, refusals, lost answer, second browser signed out, only the new password signs in), Sessions (a waiting sign-in counted and signed out), Replace (closed prompt at either stage, refused proof, lost answer, both prompts, new passkey signs in), Regenerate (virtual passkey, recovery evidence) and Reset (recovery evidence, authenticator) on /account at 1280px and 390px; Delete account (no card for an administrator, nothing sent on Cancel; wrong password, closed prompt and database error leave the account, and a passkey account goes, at 1280px and 390px; authenticator with a lost answer and a second tab, recovery evidence at 390px with a second browser; an old tab of another account erases neither; sign-in says so once and Back shows nothing); row panels unfold and fold (Change partway about 80ms in and open by 300ms, unclipped with the cursor in it, at 390px and 1280px; Cancel inert at once and gone within 300ms with focus on the toggle, a showing message folding away with it; instant under reduced motion; a press mid-fold turns it back as one usable form; Regenerate's codes unfold as its form folds and fold on Done, all 10 in the panel and unchanged in every frame until it has left the DOM, the codes' instruction folding with them, then the row reads 10 of 10 left); real server libraries and isolated PostgreSQL",
   );
 })()
   .catch((error) => {

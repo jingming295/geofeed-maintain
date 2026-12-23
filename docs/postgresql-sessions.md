@@ -33,6 +33,8 @@
 
 `changeAccountSecurity` 提供 revoke_all（本人或管理员）、disable、soft_delete（管理员）。所有动作递增目标 auth_version、撤销全部会话并写审计，失败整体回滚。恢复账号状态不会复活旧会话。密码重置现由[密码服务](identity-password.md)把凭据修改、token 撤销、版本递增、邮件清理及审计放在同一事务；登录状态下的改密码同样在一个事务里递增 auth_version 并撤销会话，但保留调用者自己的会话（见下文「改密码时保留当前会话」）；MFA 重置由独立服务要求新近密码加当前第二因素，原子撤销因素和所有身份状态并强制重绑。
 
+用户彻底删除自己的账号（票 10，[account-delete.md](account-delete.md)）不在其中：它不递增版本、不撤销会话，而是锁住 users 与会话行、验过证明之后把这些行整个删掉，所以旧 Cookie 从提交那一刻起就是未知会话，一律 401。它也改写审计：关于这个账号的 `identity_audit_events` 行留着动作和时间，账号 id（`actor_user_id`、`target_user_id`）清空，内容清成 `{}`，另加一行两个 id 都为空的 `delete_account`；读审计的代码要能接受空的操作人与对象。按操作人查的索引 `identity_audit_actor_idx` 由迁移 `0028` 加上。
+
 ## 会话列表与登出其他会话
 
 账号页 `/account` 的 Sessions 卡（epic 9 story 3）列出本账号仍有效的登录会话，可登出其中任一其他会话或全部其他会话；被登出的会话下一次请求即失效（页面回到登录，接口 401）。两个登出都不递增 `auth_version`，也不登出当前会话（侧栏的登出做这件事）。

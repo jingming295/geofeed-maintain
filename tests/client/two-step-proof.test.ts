@@ -4,8 +4,10 @@ import type { ApiCall } from "../../src/lib/client/api";
 import {
   codeMissingMessage,
   codesShownMessage,
+  deleteNote,
   isRecoveryCodeSet,
   mismatchMessage,
+  notStartedMessage,
   promptClosedMessage,
   promptOutcome,
   proofMessage,
@@ -13,9 +15,12 @@ import {
   rateLimitedMessage,
   readBegin,
   readComplete,
+  readSession,
   recoveryHint,
   resetNote,
+  runDelete,
   runProof,
+  settleDelete,
   type ProofAction,
   type ProofOutcome,
   type ProofStage,
@@ -27,20 +32,25 @@ import {
  * line then says, are pure, so they are pinned here without a browser or a
  * server: every refused and every lost answer, the 10-code check, and the
  * flow's requests against a stubbed fetch. Story 9.6 runs Replace's proof
- * stage through the same flow (`prove`), pinned at the end. The endpoints
- * themselves are covered in tests/postgres/mfa.test.ts, passkey.test.ts and
- * passkey-replace.test.ts.
+ * stage through the same flow (`prove`), and ticket 10 Delete, which also asks
+ * whose session the browser holds, before it sends the proof and before it
+ * words a refusal; both are pinned at the end. The endpoints themselves are
+ * covered in tests/postgres/mfa.test.ts, passkey.test.ts,
+ * passkey-replace.test.ts and erase-account.test.ts.
  */
 
 const failed: Record<ProofAction, string> = {
   regenerate: "Couldn't regenerate your recovery codes. Nothing changed.",
   reset: "Couldn't reset two-step verification. Nothing changed.",
+  delete: "Couldn't delete your account. Nothing changed.",
 };
 const lost: Record<ProofAction, string> = {
   regenerate:
     "Couldn't confirm the new codes. Regenerate again to get a set you can save.",
   reset:
     "Couldn't tell whether two-step verification was reset. Reload to check.",
+  delete:
+    "Couldn't tell whether your account was deleted. Sign in again to check.",
 };
 
 // Codes shaped like `infra/security/recovery.ts` makes them, letters included.
@@ -105,7 +115,16 @@ test("a reset succeeds only on reset: true", () => {
   assert.equal(proofMessage("reset", { kind: "reset" }), "");
 });
 
-for (const action of ["regenerate", "reset"] as const) {
+test("a delete succeeds only on deleted: true", () => {
+  assert.deepEqual(readComplete("delete", ok({ deleted: true })), {
+    kind: "deleted",
+  });
+  // The browser goes to sign-in, whether it was this press or an earlier one.
+  assert.equal(proofMessage("delete", { kind: "deleted" }), "");
+  assert.equal(proofMessage("delete", { kind: "signed-out" }), "");
+});
+
+for (const action of ["regenerate", "reset", "delete"] as const) {
   test(`${action}: every lost answer says the change may have landed`, () => {
     const answers: [string, ApiCall | null][] = [
       ["missing (the request failed)", null],
@@ -132,12 +151,22 @@ for (const action of ["regenerate", "reset"] as const) {
             ["codes as text", ok({ recoveryCodes: codes.join("\n") })],
             ["a reset's answer", ok({ reset: true })],
           ] as [string, ApiCall][])
-        : ([
-            ["reset: false", ok({ reset: false })],
-            ['reset: "true"', ok({ reset: "true" })],
-            ["reset: 1", ok({ reset: 1 })],
-            ["a regenerate's answer", ok({ recoveryCodes: codes })],
-          ] as [string, ApiCall][])),
+        : action === "reset"
+          ? ([
+              ["reset: false", ok({ reset: false })],
+              ['reset: "true"', ok({ reset: "true" })],
+              ["reset: 1", ok({ reset: 1 })],
+              ["a regenerate's answer", ok({ recoveryCodes: codes })],
+              ["a delete's answer", ok({ deleted: true })],
+            ] as [string, ApiCall][])
+          : ([
+              ["deleted: false", ok({ deleted: false })],
+              ['deleted: "true"', ok({ deleted: "true" })],
+              ["deleted: 1", ok({ deleted: 1 })],
+              ["a reset's answer", ok({ reset: true })],
+              // The server could not tell either: its commit got no answer.
+              ["an unknown outcome", json(503, { code: "outcome_unknown" })],
+            ] as [string, ApiCall][])),
     ];
     for (const [name, reply] of answers) {
       const outcome = readComplete(action, reply);
@@ -285,6 +314,13 @@ test("the notes name the factor and the way through without it", () => {
   assert.equal(
     recoveryHint("totp"),
     "Without your authenticator, sign in with a recovery code; your password is then enough once, within 10 minutes.",
+  );
+});
+
+test("delete's note names what goes, the links, and that it is final", () => {
+  assert.equal(
+    deleteNote,
+    "This erases your account, ASN records, prefixes, cities, zipcodes and version history. Your public links stop working at once. It can't be undone.",
   );
 });
 
@@ -712,4 +748,369 @@ test("replace: begin's refusals stop it, the proof call's come back unread", asy
     await prove({ kind: "passkey", purpose: "replace", password: "pw" }),
     { kind: "sent", reply: null },
   );
+});
+
+/*
+ * Ticket 10: Delete. The browser can have signed in to another account since
+ * the page was opened, so the proof is sent only once `GET
+ * /api/identity/session` names the page's own. And the account can be gone
+ * although this submit was refused (an earlier press landed and its answer was
+ * lost, or another tab deleted it), so a refusal is worded only after asking
+ * again: a live session shows it, a gone one sends the browser to sign-in, and
+ * while nobody can read it the page claims only what the answers so far prove.
+ */
+const sessionPath = "/api/identity/session";
+const live = success({ userId: "u", purpose: "full" });
+const otherAccount = success({ userId: "v", purpose: "full" });
+const ended = respond(401, { code: "unauthenticated" });
+
+test("the session is live, gone, or nobody can say", async (t) => {
+  const cases: [string, (() => Response) | undefined, string][] = [
+    ["a full session", live, "live"],
+    ["a full session of another account", otherAccount, "gone"],
+    ["a session of nobody", success({ purpose: "full" }), "gone"],
+    [
+      "another tab is signing in again",
+      success({ userId: "u", purpose: "password_verified" }),
+      "gone",
+    ],
+    ["ended", ended, "gone"],
+    ["ended, no body", () => new Response("", { status: 401 }), "gone"],
+    ["the service is down", respond(503, { code: "x" }), "unreadable"],
+    ["a gateway page", () => new Response("<html>"), "unreadable"],
+    ["a success without data", respond(200, { code: 0 }), "unreadable"],
+    ["no answer", undefined, "unreadable"],
+  ];
+  for (const [name, answer, expected] of cases) {
+    const sent = stub(t, answer ? { [sessionPath]: answer } : {});
+    assert.equal(await readSession("u"), expected, name);
+    assert.deepEqual(
+      sent.map((request) => request.path),
+      [sessionPath],
+      name,
+    );
+    t.mock.restoreAll();
+  }
+});
+
+test("a delete that did not happen: what each session state lets the page say", () => {
+  const refused = (status: number, step: "begin" | "complete") =>
+    ({ kind: "refused", status, step }) as const;
+  const closed = { kind: "prompt-closed" } as const;
+  const minutes = "Too many attempts. Try again in 15 minutes.";
+  const cases: [string, ProofOutcome, string, string][] = [
+    ["begin: 401", refused(401, "begin"), failed.delete, notStartedMessage],
+    ["begin: 403", refused(403, "begin"), failed.delete, notStartedMessage],
+    ["begin: 503", refused(503, "begin"), failed.delete, notStartedMessage],
+    ["begin: 429", refused(429, "begin"), minutes, minutes],
+    ["no begin", { kind: "failed" }, failed.delete, notStartedMessage],
+    ["prompt", closed, promptClosedMessage, notStartedMessage],
+    [
+      "blank code",
+      { kind: "code-missing" },
+      codeMissingMessage,
+      codeMissingMessage,
+    ],
+    // A 401 is a wrong proof, or a session that went with the account.
+    ["delete: 401", refused(401, "complete"), mismatchMessage, lost.delete],
+    ["delete: 429", refused(429, "complete"), minutes, minutes],
+    // The service answered about this very delete: nothing was erased.
+    ["delete: 503", refused(503, "complete"), failed.delete, failed.delete],
+    ["delete: 400", refused(400, "complete"), failed.delete, failed.delete],
+  ];
+  for (const [name, outcome, live, unreadable] of cases) {
+    const say = (session: "live" | "unreadable") =>
+      proofMessage("delete", settleDelete(outcome, session));
+    assert.equal(say("live"), live, `${name}, live`);
+    assert.equal(say("unreadable"), unreadable, `${name}, unreadable`);
+    assert.deepEqual(
+      settleDelete(outcome, "gone"),
+      { kind: "signed-out" },
+      `${name}, gone`,
+    );
+  }
+  assert.equal(notStartedMessage, "Couldn't start. Try again.");
+});
+
+test("delete: the proof under its own purpose, then sign-in without asking further", async (t) => {
+  const sent = stub(t, {
+    "/api/identity/passkey/begin": success({
+      action: "delete",
+      challenge: "d1",
+      recoveryEvidence: false,
+      options,
+    }),
+    [sessionPath]: live,
+    "/api/identity/passkey/delete": success({ deleted: true }),
+  });
+  let announced = 0;
+  const outcome = await runDelete(
+    {
+      account: "u",
+      kind: "passkey",
+      password: "pw",
+      code: "",
+      onPrompt: () => announced++,
+    },
+    async () => ({ id: "assertion" }) as never,
+  );
+  assert.deepEqual(outcome, { kind: "deleted" });
+  assert.equal(announced, 1);
+  assert.deepEqual(sent, [
+    { path: "/api/identity/passkey/begin", body: { purpose: "delete" } },
+    { path: sessionPath, body: {} },
+    {
+      path: "/api/identity/passkey/delete",
+      body: { challenge: "d1", password: "pw", response: { id: "assertion" } },
+    },
+  ]);
+});
+
+test("delete: an authenticator sends its code, recovery evidence the password alone", async (t) => {
+  for (const [evidence, code] of [
+    [false, "123456"],
+    [true, ""],
+  ] as const) {
+    const sent = stub(t, {
+      "/api/identity/mfa/begin": success({
+        action: "delete",
+        challenge: "d2",
+        recoveryEvidence: evidence,
+      }),
+      [sessionPath]: live,
+      "/api/identity/mfa/delete": success({ deleted: true }),
+    });
+    assert.deepEqual(
+      await runDelete({ account: "u", kind: "totp", password: "pw", code }),
+      { kind: "deleted" },
+    );
+    assert.deepEqual(sent.slice(1), [
+      { path: sessionPath, body: {} },
+      {
+        path: "/api/identity/mfa/delete",
+        body: { challenge: "d2", password: "pw", ...(code ? { code } : {}) },
+      },
+    ]);
+    t.mock.restoreAll();
+  }
+});
+
+// Two accounts can share a password, and recovery evidence stands in for the
+// factor, so nothing but this check would keep the other account alive.
+test("delete: an old tab sends nothing for the account signed in to since", async (t) => {
+  for (const [kind, service] of [
+    ["passkey", "passkey"],
+    ["totp", "mfa"],
+  ] as const)
+    for (const recoveryEvidence of [true, false]) {
+      const name = `${kind}, evidence ${recoveryEvidence}`;
+      const sent = stub(t, {
+        [`/api/identity/${service}/begin`]: success({
+          action: "delete",
+          challenge: "theirs",
+          recoveryEvidence,
+          options,
+        }),
+        [sessionPath]: otherAccount,
+        [`/api/identity/${service}/delete`]: success({ deleted: true }),
+      });
+      let prompts = 0;
+      const outcome = await runDelete(
+        {
+          account: "u",
+          kind,
+          password: "pw",
+          code: "123456",
+          onPrompt: () => prompts++,
+        },
+        async () => {
+          prompts++;
+          return { id: "assertion" } as never;
+        },
+      );
+      assert.deepEqual(outcome, { kind: "signed-out" }, name);
+      assert.equal(prompts, 0, name);
+      assert.deepEqual(
+        sent.map((request) => request.path),
+        [`/api/identity/${service}/begin`, sessionPath, sessionPath],
+        name,
+      );
+      t.mock.restoreAll();
+    }
+});
+
+test("delete: a lost answer says so, and asks nothing more", async (t) => {
+  for (const [name, answer] of [
+    ["no answer", undefined],
+    ["a gateway page", () => new Response("<html>", { status: 504 })],
+    ["an unknown outcome", respond(503, { code: "outcome_unknown" })],
+  ] as [string, (() => Response) | undefined][]) {
+    const sent = stub(t, {
+      "/api/identity/mfa/begin": success({ action: "delete", challenge: "d3" }),
+      [sessionPath]: live,
+      ...(answer ? { "/api/identity/mfa/delete": answer } : {}),
+    });
+    const outcome = await runDelete({
+      account: "u",
+      kind: "totp",
+      password: "pw",
+      code: "123456",
+    });
+    assert.deepEqual(outcome, { kind: "lost" }, name);
+    assert.equal(proofMessage("delete", outcome), lost.delete, name);
+    assert.deepEqual(
+      sent.map((request) => request.path),
+      ["/api/identity/mfa/begin", sessionPath, "/api/identity/mfa/delete"],
+      name,
+    );
+    t.mock.restoreAll();
+  }
+});
+
+test("delete: the session is asked for before the proof is sent, and again before a refusal is worded", async (t) => {
+  const down = respond(503, { code: "unavailable" });
+  const begun = success({ action: "delete", challenge: "d4", options });
+  const confirm = async () => ({ id: "assertion" }) as never;
+  const close = async () => {
+    throw new DOMException("closed", "NotAllowedError");
+  };
+  const cases: {
+    name: string;
+    begin?: () => Response;
+    /** The session's answers in turn; none once they run out. */
+    session: (() => Response)[];
+    prompt?: () => Promise<never>;
+    complete?: () => Response;
+    /** Where it went after begin. */
+    then: ("session" | "prompt" | "delete")[];
+    expected: ProofOutcome;
+    words: string;
+  }[] = [
+    {
+      name: "a wrong password",
+      begin: begun,
+      session: [live, live],
+      prompt: confirm,
+      complete: ended,
+      then: ["session", "prompt", "delete", "session"],
+      expected: { kind: "refused", status: 401, step: "complete" },
+      words: mismatchMessage,
+    },
+    {
+      name: "a database error",
+      begin: begun,
+      session: [live, live],
+      prompt: confirm,
+      complete: down,
+      then: ["session", "prompt", "delete", "session"],
+      expected: { kind: "refused", status: 503, step: "complete" },
+      words: failed.delete,
+    },
+    {
+      name: "deleted while its prompt was open",
+      begin: begun,
+      session: [live, ended],
+      prompt: confirm,
+      complete: ended,
+      then: ["session", "prompt", "delete", "session"],
+      expected: { kind: "signed-out" },
+      words: "",
+    },
+    {
+      name: "another account signed in to while its prompt was open",
+      begin: begun,
+      session: [live, otherAccount],
+      prompt: confirm,
+      complete: ended,
+      then: ["session", "prompt", "delete", "session"],
+      expected: { kind: "signed-out" },
+      words: "",
+    },
+    {
+      name: "the prompt closed",
+      begin: begun,
+      session: [live, live],
+      prompt: close,
+      then: ["session", "prompt", "session"],
+      expected: { kind: "prompt-closed" },
+      words: promptClosedMessage,
+    },
+    {
+      name: "deleted in another tab, then the prompt closed",
+      begin: begun,
+      session: [live, ended],
+      prompt: close,
+      then: ["session", "prompt", "session"],
+      expected: { kind: "signed-out" },
+      words: "",
+    },
+    {
+      name: "the prompt closed, and nobody can read the session",
+      begin: begun,
+      session: [live, down],
+      prompt: close,
+      then: ["session", "prompt", "session"],
+      expected: { kind: "not-started" },
+      words: notStartedMessage,
+    },
+    {
+      name: "nobody can read the session before the proof either",
+      begin: begun,
+      session: [down, down],
+      then: ["session", "session"],
+      expected: { kind: "not-started" },
+      words: notStartedMessage,
+    },
+    {
+      name: "unreadable once, then the page's own: nothing was sent",
+      begin: begun,
+      session: [down, live],
+      then: ["session", "session"],
+      expected: { kind: "failed" },
+      words: failed.delete,
+    },
+    {
+      name: "pressed again after an answer that was lost",
+      begin: ended,
+      session: [ended],
+      then: ["session"],
+      expected: { kind: "signed-out" },
+      words: "",
+    },
+    {
+      name: "no network at all",
+      session: [],
+      then: ["session"],
+      expected: { kind: "not-started" },
+      words: notStartedMessage,
+    },
+  ];
+  for (const { name, begin, session, prompt, complete, ...want } of cases) {
+    const answers = [...session];
+    const sent = stub(t, {
+      ...(begin ? { "/api/identity/passkey/begin": begin } : {}),
+      ...(complete ? { "/api/identity/passkey/delete": complete } : {}),
+      [sessionPath]: () => {
+        const next = answers.shift();
+        if (!next) throw new TypeError("Failed to fetch");
+        return next();
+      },
+    });
+    const outcome = await runDelete(
+      { account: "u", kind: "passkey", password: "pw", code: "" },
+      async () => {
+        sent.push({ path: "prompt", body: {} });
+        // A case without a prompt fails on its steps below.
+        return (prompt ?? confirm)();
+      },
+    );
+    assert.deepEqual(outcome, want.expected, name);
+    assert.equal(proofMessage("delete", outcome), want.words, name);
+    assert.deepEqual(
+      sent.map((step) => step.path.split("/").at(-1)),
+      ["begin", ...want.then],
+      name,
+    );
+    t.mock.restoreAll();
+  }
 });

@@ -12,12 +12,16 @@ const modes: AuthMode[] = [
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<{ mode?: string | string[] }>;
+  searchParams: Promise<{
+    mode?: string | string[];
+    /** `1` right after an account was deleted (`delete-account.tsx`). */
+    deleted?: string | string[];
+  }>;
 }) {
-  const { mode } = await searchParams;
+  const { mode, deleted } = await searchParams;
   const value = Array.isArray(mode) ? mode[0] : mode;
   const initialMode = modes.includes(value as AuthMode)
     ? (value as AuthMode)
     : undefined;
-  return <LoginScreen initialMode={initialMode} />;
+  return <LoginScreen initialMode={initialMode} deleted={deleted === "1"} />;
 }

@@ -150,6 +150,7 @@ test("PostgreSQL account summary", { timeout: 120_000 }, async (t) => {
         // account-sessions.test.ts; here only the reader's own session is live.
         const { sessions, ...profile } = summary;
         assert.deepEqual(profile, {
+          id: owner.id,
           email: owner.email,
           role: "platform_admin",
           emailVerified: true,
@@ -169,6 +170,7 @@ test("PostgreSQL account summary", { timeout: 120_000 }, async (t) => {
           [["Unknown device", true]],
         );
         assert.deepEqual(view, {
+          id: owner.id,
           initials: owner.email.slice(0, 2).toUpperCase(),
           email: owner.email,
           role: "Platform admin",
@@ -180,6 +182,8 @@ test("PostgreSQL account summary", { timeout: 120_000 }, async (t) => {
           recovery: { left: 8, total: 10 },
           reset: "Removes passkey and codes, signs out everywhere",
           waiting: 0,
+          // A platform administrator cannot erase themselves (ticket 10).
+          deletable: false,
         });
         // The page never goes through the MFA endpoints: no rate-limit budget
         // is spent and nothing is audited by reading it.
@@ -217,9 +221,12 @@ test("PostgreSQL account summary", { timeout: 120_000 }, async (t) => {
           view.reset,
           "Removes authenticator and codes, signs out everywhere",
         );
+        assert.equal(view.deletable, true);
         // A passkey row wins, exactly as on the MFA actions endpoint.
         await passkey(owner.id, accountId);
-        assert.equal((await account.summary(token)).factor, "passkey");
+        const both = await account.summary(token);
+        assert.equal(both.factor, "passkey");
+        assert.equal(accountView(both).deletable, true);
 
         // No MFA rows at all, then an authenticator setup that was never
         // finished (both rows still disabled): Off either way.
@@ -234,6 +241,8 @@ test("PostgreSQL account summary", { timeout: 120_000 }, async (t) => {
           state: "Off",
         });
         assert.equal(accountView(off).passkey, false);
+        // Deleting takes a second factor, so without one it is not offered.
+        assert.equal(accountView(off).deletable, false);
         const pending = (
           await admin.query(
             "INSERT INTO mfa_accounts (user_id) VALUES ($1) RETURNING id",

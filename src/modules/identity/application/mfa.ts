@@ -11,6 +11,10 @@ import type { SessionToken } from "../ports/store";
  * evidence) together with the current password, and only a successful proof
  * issues the `replace_finish` registration stage, whose completion swaps the
  * stored passkey for the new one.
+ *
+ * `delete` erases the account for good (ticket 10). It takes `reset`'s proof
+ * under a purpose of its own, so neither proof is good for the other, and a
+ * platform administrator never has it.
  */
 export type MfaPurpose =
   | "setup"
@@ -19,7 +23,8 @@ export type MfaPurpose =
   | "regenerate"
   | "reset"
   | "replace"
-  | "replace_finish";
+  | "replace_finish"
+  | "delete";
 export type MfaBegin = {
   challenge: string;
   action: MfaPurpose;
@@ -46,6 +51,9 @@ export type MfaReplaceStage = {
   factorKind: "passkey";
   options: import("@simplewebauthn/browser").PublicKeyCredentialCreationOptionsJSON;
 };
+/** What `begin` may be asked for: every stage but the ones it starts itself. */
+export type MfaBeginPurpose =
+  "authenticate" | "recovery" | "regenerate" | "reset" | "replace" | "delete";
 export type MfaEvidence = {
   code?: unknown;
   recoveryCode?: unknown;
@@ -65,7 +73,7 @@ export interface MfaService {
   }>;
   begin(
     token: string,
-    purpose: "authenticate" | "recovery" | "regenerate" | "reset" | "replace",
+    purpose: MfaBeginPurpose,
     source: string,
   ): Promise<MfaBegin>;
   complete(
@@ -83,25 +91,44 @@ export interface MfaService {
     stage?: MfaReplaceStage;
     /** A completed `replace_finish`: the new passkey took the old one's place. */
     replaced?: boolean;
+    /** A completed `delete`: the account and everything it owned are gone. */
+    deleted?: boolean;
   }>;
+}
+/**
+ * Nobody can say whether an erase happened: its commit got no answer, and the
+ * account could not be read again afterwards. `cause` is what the commit
+ * failed with. Every other failure of a `delete` means nothing was erased.
+ */
+export class EraseOutcomeUnknown extends Error {
+  constructor(cause: unknown) {
+    super("The outcome of the account's erase is unknown.", { cause });
+    this.name = "EraseOutcomeUnknown";
+  }
 }
 export function assertMfaSession(
   user: IdentityUser,
   session: IdentitySession,
   purpose: MfaPurpose | "authenticate",
 ): void {
-  // Managing a factor — including replacing a passkey — needs a full session.
+  // Managing a factor — including replacing a passkey — needs a full session,
+  // and so does erasing the account.
   const management =
     purpose === "regenerate" ||
     purpose === "reset" ||
     purpose === "replace" ||
-    purpose === "replace_finish";
+    purpose === "replace_finish" ||
+    purpose === "delete";
   if (
     user.status !== "active" ||
     !user.emailVerifiedAt ||
     session.purpose !== (management ? "full" : "password_verified")
   )
     throw new IdentityFailure("unauthenticated");
+  // There is no way to make another administrator, so one who erased their own
+  // account would leave the site without any.
+  if (purpose === "delete" && user.role === "platform_admin")
+    throw new IdentityFailure("forbidden");
 }
 export function recentPassword(date: Date | null, now: Date): Date {
   if (!date || date > now || date.getTime() < now.getTime() - 600_000)

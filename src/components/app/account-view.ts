@@ -80,6 +80,11 @@ export type AccountSessionView = {
 };
 
 export type AccountView = {
+  /**
+   * Whose page this is: Delete (ticket 10) checks that the browser is still
+   * signed in to this account.
+   */
+  id: string;
   initials: string;
   email: string;
   /** "Platform admin" / "User". */
@@ -92,8 +97,8 @@ export type AccountView = {
   /**
    * The account signs in with a passkey, so its row offers Replace (story
    * 9.2). An authenticator-only account changes factor through Reset. It also
-   * picks the proof Regenerate and Reset ask for (story 9.5): the passkey's
-   * device prompt, or the authenticator's code.
+   * picks the proof Regenerate, Reset (story 9.5) and Delete (ticket 10) ask
+   * for: the passkey's device prompt, or the authenticator's code.
    */
   passkey: boolean;
   recovery: { left: number; total: number };
@@ -103,11 +108,18 @@ export type AccountView = {
   sessions: AccountSessionView[];
   /** Sign-ins waiting at their two-step step, counted on the card's foot. */
   waiting: number;
+  /**
+   * The page ends with the Delete account card (ticket 10): never for a
+   * platform administrator, whom the server refuses too, and only with a
+   * second factor on, because the proof needs one.
+   */
+  deletable: boolean;
 };
 
 export function accountView(summary: AccountSummary): AccountView {
   const words = factorWords[summary.factor ?? "none"];
   return {
+    id: summary.id,
     initials: initialsOf(summary.email),
     email: summary.email,
     role: roleLabel(summary.role),
@@ -126,6 +138,7 @@ export function accountView(summary: AccountSummary): AccountView {
       current: session.current,
     })),
     waiting: summary.waiting,
+    deletable: summary.role !== "platform_admin" && summary.factor !== null,
   };
 }
 

@@ -118,6 +118,8 @@
 
 Story 5.3（FR33）给管理面加了两个删除入口，两者都是**软删除**：只写 `deleted_at`（账号删除还递增 `auth_version` 并撤销会话），一行数据、一个版本、一个文件、一条标注都不删。门禁不需要新增——`f_` 公开链接、旧数字 ASN 地址、入队、完成提交、历史恢复与 prefix 同步都已经读 `users.deleted_at` / `user_asns.deleted_at`（`recordAuthority`），所以删除在下一次请求就生效。
 
+用户在账号页[彻底删除自己的账号](account-delete.md)（票 10）是另一条路，那才会真正抹掉资料，被管理员下架或单独删除的记录也一起抹掉。管理员的这两个删除不变：资料照旧保留。被停用或软删除的账号登录不了，所以走不到那条路，它们的资料也照旧留着。
+
 ### `POST /api/admin/users/[userId]/delete`
 
 - 顺序与停用相同：`Origin` 精确 → Cookie → 空对象正文（`Content-Type: application/json`，上限 8 KiB）。

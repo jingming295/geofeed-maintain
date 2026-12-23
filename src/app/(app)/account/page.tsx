@@ -6,6 +6,7 @@ import {
   type AccountView,
 } from "@/components/app/account-view";
 import { ChangePassword } from "@/components/app/change-password";
+import { DeleteAccount } from "@/components/app/delete-account";
 import {
   PageHeader,
   floatLine,
@@ -37,6 +38,8 @@ export const metadata: Metadata = {
  * identity routes, which re-check everything in their own transactions, then
  * refresh the page (Reset, which ends this session too, goes to sign-in).
  * Regenerate and Reset keep the evidence rules of the endpoints they call.
+ * Ticket 10 adds a last card, Delete account, for everybody but a platform
+ * administrator: it erases the account and goes to sign-in as well.
  */
 
 // One Security row: label | value | action. The label column narrows on a phone,
@@ -185,6 +188,26 @@ export default async function Page() {
               waiting={account.waiting}
             />
           </section>
+
+          {account.deletable ? (
+            <section aria-labelledby="account-delete">
+              <h2 id="account-delete" className={sectionLabel}>
+                Delete account
+              </h2>
+              <dl className={cn(ledgerCard, "mt-3 overflow-hidden")}>
+                <div className={row}>
+                  <dt className={rowLabel}>Account</dt>
+                  <dd className={noteText}>
+                    Erases everything in it, and can&apos;t be undone
+                  </dd>
+                  <DeleteAccount
+                    account={account.id}
+                    kind={account.passkey ? "passkey" : "totp"}
+                  />
+                </div>
+              </dl>
+            </section>
+          ) : null}
         </div>
       )}
     </section>

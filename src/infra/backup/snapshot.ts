@@ -43,10 +43,11 @@ import {
 // rather than successful — the bytes being fine does not make a backup that
 // nothing excluded deletion for.
 //
-// The version set is read after the dump, not before: rows are never deleted and
-// the collector cannot remove a file while the barrier is held, so the set is at
-// worst a superset of what the dump names, and it can never miss a version the
-// dump's pointers need.
+// The version set is read in the dump's own snapshot, so it is exactly the set the
+// dump names. Read afterwards it could miss some: an account that is erased while
+// the dump is taken takes its version rows with it (ticket 10). Their files are
+// still there to copy, because the collector removes none while the barrier is
+// held.
 
 export const backupSchemaVersion = 2;
 
@@ -255,10 +256,12 @@ async function identityCounts(client: Queryable): Promise<IdentityCounts> {
  * names (which the read gate only ever points at a `successful` version, but the
  * query does not assume it). `deleting` and `staged` rows are not backed up: the
  * first is already garbage, the second is a reservation inside another
- * transaction and has no bytes.
+ * transaction and has no bytes. Read from the same exported snapshot as the dump,
+ * so an account erased meanwhile cannot leave the dump naming files the backup
+ * does not hold.
  */
-async function referencedVersions(pool: Pool): Promise<VersionRow[]> {
-  const result = await pool.query<VersionRow>(
+async function referencedVersions(client: Queryable): Promise<VersionRow[]> {
+  const result = await client.query<VersionRow>(
     `SELECT v.id, v.content_sha256, v.byte_size
        FROM feed_versions v
       WHERE v.state = 'successful'
@@ -390,14 +393,16 @@ export async function runBackup(
     await mkdir(staging, { recursive: true, mode: 0o700 });
 
     const dumpPath = join(staging, dumpFileName);
-    // Counts and dump from one exported snapshot: the manifest's expectations and
-    // the archive it describes are the same instant, so a login, a logout or a
-    // takedown that lands in between is in neither and cannot make a healthy
-    // backup fail the drill. The transaction has to stay open while pg_dump runs,
-    // which is why the pool's idle-in-transaction timeout is lifted for it.
+    // Counts, versions and dump from one exported snapshot: the manifest's
+    // expectations and the archive it describes are the same instant, so a login,
+    // a logout, a takedown or an erased account that lands in between is in
+    // neither and cannot make a healthy backup fail the drill. The transaction has
+    // to stay open while pg_dump runs, which is why the pool's idle-in-transaction
+    // timeout is lifted for it.
     const exporter = await pool.connect();
     let takedown: TakedownCounts;
     let identity: IdentityCounts;
+    let named: VersionRow[];
     try {
       await exporter.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       await exporter.query("SET LOCAL idle_in_transaction_session_timeout = 0");
@@ -408,6 +413,7 @@ export async function runBackup(
       ).rows[0].id;
       takedown = await takedownCounts(exporter);
       identity = await identityCounts(exporter);
+      named = await referencedVersions(exporter);
       if (options.beforeDump) await options.beforeDump({ pool, snapshot });
       await dumpDatabase(config, dumpPath, snapshot);
       await exporter.query("COMMIT");
@@ -428,7 +434,7 @@ export async function runBackup(
     const source = new FileFeedStore(storageRoot);
     const copies = new FileFeedStore(join(staging, "feed"));
     const versions: BackupManifest["versions"] = [];
-    for (const row of await referencedVersions(pool)) {
+    for (const row of named) {
       const bytes = await source.readFeedVersion(row.id);
       if (!bytes)
         throw new BackupError(

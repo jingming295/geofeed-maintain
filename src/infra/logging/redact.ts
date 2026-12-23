@@ -131,6 +131,7 @@ const auditKeys: ReadonlySet<string> = new Set([
   "jobId",
   "cityIds",
   "zipcodeIds",
+  "by",
 ]);
 
 /**
@@ -290,8 +291,16 @@ const logFields: Record<LogScope, ReadonlySet<string>> = {
     "error",
   ]),
   health: new Set(["config", "db", "schema", "uptime", "error"]),
-  // Only non-identifying rate-limit diagnostics: never email, raw IP or token.
-  identity: new Set(["action", "buckets", "sourceHash", "retryAfterSeconds"]),
+  // Only non-identifying diagnostics of a rate limit or a failed account
+  // delete, whose `error` is the database's or the network's error code and
+  // nothing else: never email, id, raw IP or token.
+  identity: new Set([
+    "action",
+    "buckets",
+    "sourceHash",
+    "retryAfterSeconds",
+    "error",
+  ]),
   // The public read gate's own 429s: which buckets filled and how long the
   // window has left. Never the source itself — the bucket names are hashes.
   public: new Set(["endpoint", "buckets", "retryAfterSeconds"]),

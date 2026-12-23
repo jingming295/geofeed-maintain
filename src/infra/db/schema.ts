@@ -156,6 +156,9 @@ export const identityAuditEvents = pgTable(
   (t) => [
     check("identity_audit_action", sql`${t.action} <> ''`),
     index("identity_audit_target_idx").on(t.targetUserId, t.createdAt),
+    // What the account did: the erase clears it (`erase-account.ts`), and the
+    // Overview's log reads the reader's own sign-ins through it.
+    index("identity_audit_actor_idx").on(t.actorUserId, t.createdAt),
   ],
 );
 
@@ -414,14 +417,18 @@ export const mfaChallenges = pgTable(
     }).onDelete("cascade"),
     check("mfa_challenges_digest", sql`${t.tokenDigest} ~ '^[0-9a-f]{64}$'`),
     // `replace` proves the stored passkey for a swap; `replace_finish` is the
-    // registration stage that exists only after that proof succeeded.
+    // registration stage that exists only after that proof succeeded. `delete`
+    // proves the account's owner before the account is erased.
     check(
       "mfa_challenges_purpose",
-      sql`${t.purpose} IN ('setup','login','recovery','regenerate','reset','replace','replace_finish')`,
+      sql`${t.purpose} IN ('setup','login','recovery','regenerate','reset','replace','replace_finish','delete')`,
     ),
     check("mfa_challenges_version", sql`${t.authVersion} > 0`),
     check("mfa_challenges_expiry", sql`${t.expiresAt} > ${t.createdAt}`),
     index("mfa_challenges_session_idx").on(t.userId, t.sessionId, t.consumedAt),
+    // The foreign key's own lookup: deleting a session asks for its challenges
+    // by the session alone, which the index above cannot answer.
+    index("mfa_challenges_session_id_idx").on(t.sessionId),
     index("mfa_challenges_expiry_idx").on(t.expiresAt),
   ],
 );
@@ -646,6 +653,12 @@ export const zipcodes = pgTable(
       ],
     }),
     index("zipcodes_owner_idx").on(t.userId, t.id),
+    // `zipcodes_city_fk`'s lookup when a city is deleted: without it every
+    // deleted city reads all of the account's zipcodes. It starts with the
+    // account, so stale statistics cannot make `zipcodes_owner_idx` look better.
+    index("zipcodes_owner_city_idx")
+      .on(t.userId, t.cityId)
+      .where(sql`${t.cityId} IS NOT NULL`),
     // The zipcode counterpart: one code per place of one account, the city
     // included (`city_key`, so "no city" is a place too), ignoring case.
     uniqueIndex("zipcodes_code_unique").on(
@@ -762,6 +775,14 @@ export const prefixes = pgTable(
     }),
     index("prefixes_owner_page_idx").on(t.userId, t.userAsnId, t.id),
     index("prefixes_route_idx").on(t.userAsnId, t.routeActive, t.id),
+    // The lookups of `prefixes_city_fk` and `prefixes_zipcode_fk` when a city
+    // or a zipcode is deleted, as in `zipcodes_owner_city_idx`.
+    index("prefixes_owner_city_idx")
+      .on(t.userId, t.cityId)
+      .where(sql`${t.cityId} IS NOT NULL`),
+    index("prefixes_owner_zipcode_idx")
+      .on(t.userId, t.zipcodeId)
+      .where(sql`${t.zipcodeId} IS NOT NULL`),
   ],
 );
 
@@ -1126,9 +1147,10 @@ export const legacyFeedAliases = pgTable(
 //
 // It is written only when the delete leaves no `user_asns` row of that number at
 // all: while another account still manages it, the address keeps its existing
-// per-number rule. Nothing updates or removes a row: a number retired once stays
-// retired, so re-adding it yields a new `f_` id and a digit address that still
-// 404s.
+// per-number rule. Nothing updates a row: a number retired once stays retired,
+// so re-adding it yields a new `f_` id and a digit address that still 404s. Only
+// the erase of the account that retired it takes the row away
+// (`erase-account.ts`), and the address still 404s then, being unaliased.
 // The registry's last answer per prefix, so a preview never calls the registry.
 // Public facts with no owner; a real generation still asks RIPE itself.
 export const prefixOverviews = pgTable("prefix_overviews", {

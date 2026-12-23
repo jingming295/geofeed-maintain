@@ -197,6 +197,13 @@
       "when": 1797491123838,
       "tag": "0027_special_smiling_tiger",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798009400726,
+      "tag": "0028_robust_loners",
+      "breakpoints": true
     }
   ]
 }

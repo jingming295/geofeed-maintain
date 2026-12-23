@@ -56,13 +56,14 @@ export type PasswordChange = SessionToken & { revoked: number };
 
 /**
  * One audit row, in the caller's transaction. Shared by the authorized writes
- * below and by the publish completion, which has no session to authorize.
+ * below, by the publish completion, which has no session to authorize, and by
+ * the account erase, whose row names nobody.
  */
 export async function writeAudit(
   tx: Pick<PoolClient, "query">,
   event: {
-    actorUserId: string;
-    targetUserId: string;
+    actorUserId: string | null;
+    targetUserId: string | null;
     action: string;
     metadata?: Record<string, unknown>;
   },

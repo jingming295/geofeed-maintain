@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { PostgresIdentityStore } from "./identity-store";
 import { clearIdentityMaterial } from "./identity-material";
+import { eraseAccount } from "./erase-account";
 import { PostgresCredentials } from "./identity-credentials";
 import { liveSessionUserId } from "./rate-limit";
 import {
@@ -12,8 +13,10 @@ import {
 } from "../../modules/identity/domain/policy";
 import {
   assertMfaSession,
+  EraseOutcomeUnknown,
   recentPassword,
   type MfaBegin,
+  type MfaBeginPurpose,
   type MfaEvidence,
   type MfaPurpose,
   type MfaReplaceStage,
@@ -149,6 +152,49 @@ export class PostgresMfa implements MfaService {
       tx.release();
     }
   }
+  /*
+   * `transaction` for the erase, whose outcome is never guessed: there is no
+   * session left to look it up with. Whatever fails before COMMIT is sent
+   * erased nothing. A COMMIT that fails or gets no answer may have done either,
+   * so the account is read again on another connection. That read takes the
+   * row's lock, so it waits for the first transaction to end and its answer is
+   * final: no row, and the account is erased; the row, and nothing changed.
+   */
+  private async eraseTransaction<T>(
+    userId: string,
+    fn: (tx: IdentityTransaction) => Promise<T>,
+  ): Promise<T> {
+    const tx = await this.pool.connect();
+    let result: T;
+    try {
+      await tx.query("BEGIN");
+      result = await fn(tx);
+    } catch (error) {
+      await tx.query("ROLLBACK").catch(() => undefined);
+      tx.release();
+      throw error;
+    }
+    let failure: unknown;
+    try {
+      // PostgreSQL answers ROLLBACK to the COMMIT of a failed transaction.
+      if ((await tx.query("COMMIT")).command === "COMMIT") {
+        tx.release();
+        return result;
+      }
+      failure = new Error("The erase was rolled back at COMMIT.");
+    } catch (error) {
+      failure = error;
+    }
+    // Closed, not handed back: that also ends a transaction still open there.
+    tx.release(true);
+    const left = await this.transaction((again) =>
+      again.query("SELECT 1 FROM users WHERE id=$1 FOR UPDATE", [userId]),
+    ).catch(() => {
+      throw new EraseOutcomeUnknown(failure);
+    });
+    if (left.rows.length > 0) throw failure;
+    return result;
+  }
   private async factor(
     tx: IdentityTransaction,
     userId: string,
@@ -225,8 +271,7 @@ export class PostgresMfa implements MfaService {
   }
   async begin(
     token: string,
-    requested:
-      "authenticate" | "recovery" | "regenerate" | "reset" | "replace",
+    requested: MfaBeginPurpose,
     source: string,
   ): Promise<MfaBegin> {
     // Begin issues a challenge and checks no secret, so it spends the separate
@@ -495,7 +540,9 @@ export class PostgresMfa implements MfaService {
     if (purpose === "replace_finish")
       return this.replaceFinish(token, challengeToken, evidence);
     if (
-      !["setup", "login", "recovery", "regenerate", "reset"].includes(purpose)
+      !["setup", "login", "recovery", "regenerate", "reset", "delete"].includes(
+        purpose,
+      )
     )
       reject();
     if (purpose === "setup" || purpose === "login" || purpose === "recovery") {
@@ -593,6 +640,12 @@ export class PostgresMfa implements MfaService {
         recoveryEvidence: purpose === "recovery",
       };
     }
+    if (purpose === "delete") {
+      // A recovery code works by signing in with it first, as the page says.
+      if (evidence.recoveryCode !== undefined) reject();
+      // Who may not erase themselves is told so whatever password they typed.
+      await this.transaction((tx) => this.locked(tx, token, purpose));
+    }
     // Verify expensive password hashing outside locks, then compare the exact
     // credential and version under the user lock before consuming MFA evidence.
     const snapshot = (
@@ -610,7 +663,7 @@ export class PostgresMfa implements MfaService {
     )
       reject();
     const verifiedAt = Date.now();
-    return this.transaction(async (tx) => {
+    const manage = async (tx: IdentityTransaction) => {
       const { user, session } = await this.locked(tx, token, purpose);
       if (
         user.passwordHash !== snapshot.passwordHash ||
@@ -640,9 +693,25 @@ export class PostgresMfa implements MfaService {
           "UPDATE sessions SET recovery_verified_at=NULL WHERE id=$1 AND recovery_verified_at IS NOT NULL",
           [session.id],
         );
-      await this.audit(tx, user.id, `mfa_${purpose}`);
+      // An erase leaves one audit row of its own, which names nobody.
+      if (purpose !== "delete") await this.audit(tx, user.id, `mfa_${purpose}`);
       await this.consume(tx, challenge);
       await this.locked(tx, token, purpose);
+      if (purpose === "delete") {
+        // Before the erase, not after it: the rows that carry these go too.
+        const provenAt = await this.now(tx);
+        if (
+          Date.now() - verifiedAt > 300_000 ||
+          (recentRecovery &&
+            session.recoveryVerifiedAt!.getTime() + 600_000 <=
+              provenAt.getTime()) ||
+          session.expiresAt <= provenAt ||
+          challenge.expires_at <= provenAt
+        )
+          reject();
+        await eraseAccount(tx, user.id, "owner");
+        return { deleted: true, recoveryEvidence: false };
+      }
       if (purpose === "regenerate") {
         factor.recovery_set_version++;
         await tx.query(
@@ -709,7 +778,10 @@ export class PostgresMfa implements MfaService {
       )
         reject();
       return { reset: true, recoveryEvidence: false };
-    });
+    };
+    return purpose === "delete"
+      ? this.eraseTransaction(snapshot.id, manage)
+      : this.transaction(manage);
   }
   /*
    * Passkey replace, stage one (epic 9 story 2). The proof is the management

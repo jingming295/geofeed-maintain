@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertCircle } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AuthFrame } from "@/components/identity/auth-frame";
 import { AuthPanel, type AuthMode } from "@/components/identity/auth-panel";
@@ -18,15 +18,32 @@ import {
 } from "@/components/identity/sentence";
 import { useLogin } from "@/components/identity/use-login";
 
-export function LoginScreen({ initialMode }: { initialMode?: AuthMode }) {
+export function LoginScreen({
+  initialMode,
+  deleted = false,
+}: {
+  initialMode?: AuthMode;
+  /** The account page sent the browser here after erasing the account. */
+  deleted?: boolean;
+}) {
   const router = useRouter();
   const [view, setView] = useState<"signin" | "mfa" | AuthMode>(
     initialMode ?? "signin",
   );
   const login = useLogin({ onVerified: () => show("mfa") });
+  // Said once, until the person does the next thing here. The address drops its
+  // mark at once, so a reload or a copied link does not say it again.
+  const [farewell, setFarewell] = useState(deleted);
+  useEffect(() => {
+    if (!deleted) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("deleted");
+    window.history.replaceState(window.history.state, "", url);
+  }, [deleted]);
 
   function show(next: "signin" | "mfa" | AuthMode) {
     setView(next);
+    setFarewell(false);
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     if (next === "signin" || next === "mfa") url.searchParams.delete("mode");
@@ -53,7 +70,12 @@ export function LoginScreen({ initialMode }: { initialMode?: AuthMode }) {
       {view === "signin" ? (
         <>
           <h1 className="sr-only">Sign in</h1>
-          <form onSubmit={login.submit}>
+          <form
+            onSubmit={(event) => {
+              setFarewell(false);
+              void login.submit(event);
+            }}
+          >
             <p className={sentenceText}>
               <SentenceWords>Sign in as</SentenceWords>{" "}
               <SentenceInput
@@ -104,6 +126,13 @@ export function LoginScreen({ initialMode }: { initialMode?: AuthMode }) {
             ) : null}
             {login.message ? (
               <SentenceError>{login.message}</SentenceError>
+            ) : farewell ? (
+              <p
+                role="status"
+                className="mt-5 text-[13px] leading-[1.5] text-foreground"
+              >
+                Your account was deleted.
+              </p>
             ) : null}
           </form>
           <div className="mt-6 flex flex-wrap items-center gap-x-7 gap-y-2 md:justify-center">

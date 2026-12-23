@@ -29,6 +29,7 @@ import {
 import { createPostgresPool } from "../../src/infra/db/client";
 import { readPostgresConfig } from "../../src/infra/db/config";
 import { dropDatabase } from "../../src/infra/db/drop-database";
+import { eraseAccount } from "../../src/infra/db/erase-account";
 import { migrateConnection } from "../../src/infra/db/migrate";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
 import { createTotp } from "../../src/infra/security/totp";
@@ -1234,6 +1235,91 @@ test(
               [digest],
             );
           }
+        },
+      );
+
+      await t.test(
+        "an account erased while the backup runs is in it whole, files included",
+        async () => {
+          const gone = await seedAccount(database.pool, files, 64519, {
+            mfa: true,
+          });
+          const gcEnv = {
+            ...env,
+            FEED_GC_GRACE_SECONDS: "60",
+            FEED_GC_LEASE_SECONDS: "60",
+          };
+          // Old enough for the collector, the moment no row names them.
+          const long = new Date(Date.now() - 2 * 3_600_000);
+          for (const id of gone.versionIds)
+            await utimes(join(storage, id), long, long);
+          const taken = await runBackup(env, {
+            ...options,
+            beforeDump: async ({ pool }) => {
+              const tx = await pool.connect();
+              try {
+                await tx.query("BEGIN");
+                await tx.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [
+                  gone.userId,
+                ]);
+                await eraseAccount(tx, gone.userId, "owner");
+                await tx.query("COMMIT");
+              } finally {
+                tx.release();
+              }
+              // Its turn comes while the backup still needs the files.
+              const early = await runFeedGc(gcEnv, {
+                pool,
+                storageRoot: storage,
+              });
+              assert.equal(early.state, "skipped");
+            },
+          });
+          assert.equal(taken.state, "succeeded", taken.message ?? "");
+          const owns = async (pool: Pool) =>
+            (
+              await pool.query(
+                "SELECT count(*)::int AS n FROM users WHERE id = $1",
+                [gone.userId],
+              )
+            ).rows[0].n as number;
+          assert.equal(await owns(database.pool), 0);
+          const manifest = JSON.parse(
+            await readFile(join(taken.directory!, manifestFileName), "utf8"),
+          ) as BackupManifest;
+          const [, current] = gone.versionIds;
+          const kept = manifest.versions.find(({ id }) => id === current);
+          assert.ok(kept, "the version the dump names is in the manifest");
+          assert.equal(
+            sha256(await readFile(join(taken.directory!, kept.path))),
+            kept.contentSha256,
+          );
+          // The proof: the restored copy serves every pointer it holds, the
+          // erased account's too.
+          const report = await runBackupDrill(
+            { ...env, DRILL_EMAIL: undefined, DRILL_PASSWORD: undefined },
+            { directory: taken.directory!, pool: admin },
+          );
+          assert.equal(
+            report.state,
+            "succeeded",
+            `${report.failure}: ${report.message}`,
+          );
+
+          // With the backup over, the collector takes both files, and only the
+          // backup still has the current one.
+          const collected = await runFeedGc(gcEnv, {
+            pool: database.pool,
+            storageRoot: storage,
+          });
+          assert.equal(collected.state, "collected");
+          assert.deepEqual(
+            collected.orphans.deleted.map((item) => item.versionId).sort(),
+            [...gone.versionIds].sort(),
+          );
+          for (const id of gone.versionIds)
+            assert.equal(await exists(join(storage, id)), false, id);
+          assert.equal(await exists(join(taken.directory!, kept.path)), true);
         },
       );
 

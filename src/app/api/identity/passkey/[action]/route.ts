@@ -13,6 +13,7 @@ export async function POST(
     action !== "login" &&
     action !== "regenerate" &&
     action !== "reset" &&
+    action !== "delete" &&
     action !== "replace" &&
     action !== "replace-finish"
   )

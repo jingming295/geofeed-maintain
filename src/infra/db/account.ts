@@ -41,6 +41,7 @@ export type AccountSession = {
 };
 
 export type AccountSummary = {
+  id: string;
   email: string;
   role: IdentityUser["role"];
   emailVerified: boolean;
@@ -164,6 +165,7 @@ export class PostgresAccount {
         ])
       ).rows[0].waiting;
       return {
+        id: actor.user.id,
         email: row.email,
         role: row.role,
         emailVerified: row.email_verified,

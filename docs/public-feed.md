@@ -45,15 +45,16 @@ Story 6.3（FR21/FR22）给 `legacy_feed_aliases` 加了一行**每个 AS 号一
 3. 版本文件缺失或长度与 `byte_size` 不符 → 冻结的 `503 {"message":"An error occurred while retrieving the CSV file."}`，不变成 404；
 4. 没有任何别名时才回到上一节的按号规则（认识的号按“是否还有可用负责人”判定，不认识的号直接给文件）。
 
-因此旧地址从此跟着**那条记录**走：迁移账号之后自己再发布的版本会立刻出现在旧地址上（不复制第二份 Feed），新用户添加同号 ASN 不会改变旧地址指向谁，迁移记录被下架时旧地址同样下架。别名由导入写入、从不被应用代码改写或删除（唯一例外是 [owner 硬删除](user-asns.md#post-apimanageasnsasniddelete) 在同一事务里删掉指向该记录的别名）；旧文件留在磁盘上但已不再参与回答。响应头仍是冻结的 `application/geofeed+csv` + `public, max-age=0, must-revalidate`。
+因此旧地址从此跟着**那条记录**走：迁移账号之后自己再发布的版本会立刻出现在旧地址上（不复制第二份 Feed），新用户添加同号 ASN 不会改变旧地址指向谁，迁移记录被下架时旧地址同样下架。别名由导入写入、从不被应用代码改写，只有两种情况会在同一事务里跟着它指向的记录一起删掉：[owner 硬删除](user-asns.md#post-apimanageasnsasniddelete)这条记录，或[用户彻底删除自己的账号](account-delete.md)；旧文件留在磁盘上但已不再参与回答。响应头仍是冻结的 `application/geofeed+csv` + `public, max-age=0, must-revalidate`。
 
 ### 硬删除后的数字地址：退役标记优先
 
-owner 硬删除最后一条同号记录后，别名和 `user_asns` 行都不在了，如果只看“有没有别名 / PostgreSQL 认不认识这个号”，旧地址会退化成“从未见过”，从而把迁移前的旧 CSV 重新放出来。`retired_as_numbers` 就是挡住这条路的一行号级标记（每个 AS 号一行，主键 `as_number`，含 `retired_at` 与 `retired_by_user_id`，永不更新、永不删除）：
+owner 硬删除最后一条同号记录后，别名和 `user_asns` 行都不在了，如果只看“有没有别名 / PostgreSQL 认不认识这个号”，旧地址会退化成“从未见过”，从而把迁移前的旧 CSV 重新放出来。`retired_as_numbers` 就是挡住这条路的一行号级标记（每个 AS 号一行，主键 `as_number`，含 `retired_at` 与 `retired_by_user_id`，永不更新；只有写下它的账号被彻底删除时才一起删掉，见第 4 点）：
 
 1. 数字地址的解析顺序是**退役标记 → 别名 → 认识与否**，同一句 SQL 内判定；命中退役标记直接返回旧读取器自己的固定 `404`，**不读文件**。
 2. 标记只在删除后该号**已无任何** `user_asns` 行（含软删行）时写入。别的账号还管理着同号时本次删除不写标记，数字地址维持删除前的按号答案——一次删除不会把别人管理的地址一起下架。
 3. 标记是永久的：删除后重新添加同号只得到新的 `f_` 地址和新的 `public_id`，旧数字地址仍然 `404`，标记也不会被重新计时。
+4. 写下标记的账号[彻底删除自己](account-delete.md)时，标记跟着抹掉，因为里面的 ASN 和时间会让人看出是谁。旧数字地址照样是 `404`：2026-11-21 起，没有别名的号一律 `404`。删除账号本身也不写新标记，免得把别的账号的同号地址一起关掉。
 
 因此“下架不可绕过”与“迁移过的号不回退到旧文件”两条旧保证在硬删除后同样成立，且删除请求本身不碰任何文件。
 
@@ -67,7 +68,7 @@ owner 硬删除最后一条同号记录后，别名和 `user_asns` 行都不在�
 
 恢复只移动 `feed_pointers`，并在指针确实移动时递增记录的 `revision`：它锁住记录行、用与发布相同的比较交换 `UPDATE … WHERE version_id = $expected` 换指针，同一事务里再 `revision = revision + 1` 并写一条 `restore_feed` 审计（审计写不进去就整体回滚、回答 `503`，指针与修订不变；AD-7 把手动恢复也算一次修订写，所以在恢复之前入队的生成任务提交时看到修订已变，只会 `stale` 失败，不会把指针换回去）。恢复的版本已经是当前版时不换指针、不递增 `revision`、也不写审计——那次点击没有改变任何可见内容，递增只会取消一个正在运行的生成。它不重新生成、不写版本行、不碰 Prefix 与标注，所以“恢复历史 CSV”不会把标注回退到那一版的时间点。跨站/超大正文（`403`/`413`）在读取正文前就被拒绝，恢复请求的正文必须是空对象 `{}`——版本只由路径指定。
 
-硬删除是唯一让版本行整批消失的路径：删除记录时 `feed_versions`、`feed_jobs`、`feed_pointers` 与 `prefix_sync_candidates` 由 `ON DELETE CASCADE` 一起走，指针与公开链接在同一提交后立即 `404`。删除请求**不删除任何文件**；版本目录从此没有任何行命名，由 `npm run feed:gc` 在备份屏障下按目录 mtime 超过 `FEED_GC_GRACE_SECONDS` 后回收（AD-9）。备份里的旧快照不随之清除，恢复备份会带回删除前的数据，这是已知边界。
+让版本行整批消失的路径只有两条：owner 硬删除一条记录，和[用户彻底删除自己的账号](account-delete.md)。两者都在删除记录时让 `feed_versions`、`feed_jobs`、`feed_pointers` 与 `prefix_sync_candidates` 由 `ON DELETE CASCADE` 一起走，指针与公开链接在同一提交后立即 `404`。删除请求**不删除任何文件**；版本目录从此没有任何行命名，由 `npm run feed:gc` 在备份屏障下按目录 mtime 超过 `FEED_GC_GRACE_SECONDS` 后回收（AD-9）。备份里的旧快照不随之清除，恢复备份会带回删除前的数据，这是已知边界。
 
 ## 指针何时改变
 
@@ -116,7 +117,7 @@ owner 硬删除最后一条同号记录后，别名和 `user_asns` 行都不在�
 
 - `feed_versions`：`id`、`user_asn_id`（级联删除）、`version`（每记录唯一）、`state`（`staged`/`successful`/`deleting`）、`content_sha256`、`byte_size`、`line_count`、`created_at`。只有 `successful` 可被公开读取；`deleting` 是保留规则留下的淘汰标记——发布事务把超出“当前 + 最新 4 个成功版”的版本标成它，文件本身仍在磁盘上（物理删除与备份屏障属 Epic 6）。
 - `feed_pointers`：`user_asn_id` 主键、`version_id`、`updated_at`。复合外键 `(user_asn_id, version_id)` 保证指针永远指向同一条记录的版本。
-- `legacy_feed_aliases`：`as_number` 主键（`1..4294967295`）、`user_asn_id`（指向迁移创建的记录）、`run_id`（写入它的那次导入）、`created_at`。每个迁移过的 AS 号一行，是旧数字地址的**固定映射**：它只由迁移写入，应用代码从不改写或删除，所以另一个账号后来添加同号记录既拿不走这个地址，也不会改变它指向谁。它不复制字节——旧地址读的仍是那条记录的指针。
+- `legacy_feed_aliases`：`as_number` 主键（`1..4294967295`）、`user_asn_id`（指向迁移创建的记录）、`run_id`（写入它的那次导入）、`created_at`。每个迁移过的 AS 号一行，是旧数字地址的**固定映射**：它只由迁移写入，应用代码从不改写，只在它指向的记录被硬删除、或那个账号被彻底删除时一起删掉，所以另一个账号后来添加同号记录既拿不走这个地址，也不会改变它指向谁。它不复制字节——旧地址读的仍是那条记录的指针。
 - 指针独立成表而不是 `user_asns` 上的列：既避免循环外键，也让切换保持比较交换的内存语义，符合架构对恢复的要求。
 
 ## 页面
