@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
   cp,
   mkdtemp,
@@ -13,8 +15,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { Pool } from "pg";
+import {
+  beginBackupRun,
+  failBackupRun,
+  releaseBarrier,
+} from "../../src/infra/backup/barrier";
 import { GcError, runFeedGc } from "../../src/infra/backup/collect";
 import {
   checkRestoredAccess,
@@ -38,9 +46,9 @@ import { hashPlainPassword } from "../../src/modules/identity/application/passwo
 // Story 6.4 (FR24): the backup, the collector and the recovery drill against a
 // real PostgreSQL server and a temporary storage root. The matrix rows are the
 // subtests: a clean run, a tampered copy, an interrupted run, an expiry, a busy
-// barrier, a collector with and without a live barrier, and drills that succeed,
-// skip the login, fail on a damaged dump and fail on bytes that disagree with the
-// restored rows.
+// barrier, a collector with and without a live barrier, the compose command
+// around a collector, and drills that succeed, skip the login, fail on a damaged
+// dump and fail on bytes that disagree with the restored rows.
 
 const rootConfig = readPostgresConfig(process.env, "test");
 
@@ -851,6 +859,122 @@ test(
       );
 
       await t.test(
+        "the compose command runs a collection skipped for a backup again in 5 minutes",
+        { timeout: 120_000 },
+        async () => {
+          // docker-compose.yml's own line, with stand-ins on the PATH: `node
+          // worker/feed-gc.mjs` runs the collector from its source and says how
+          // it exited, and `sleep` says how long it was asked for, then waits
+          // for a line, or ends the loop when no more are coming.
+          const compose = await readFile("docker-compose.yml", "utf8");
+          const command =
+            /^ {2}feed-gc:\n(?: {4}.*\n)*? {4}command: (\[.*\])$/m.exec(
+              compose,
+            )?.[1];
+          assert.ok(command, "the feed-gc command");
+          const [shell, ...args] = JSON.parse(command) as string[];
+          const bin = await mkdtemp(join(tmpdir(), "geofeed-gc-bin-"));
+          await writeFile(
+            join(bin, "node"),
+            `#!/bin/sh
+[ "$1" = worker/feed-gc.mjs ] || exit 127
+"$COLLECTOR_NODE" --import tsx scripts/feed-gc.ts
+status=$?
+echo "exit $status"
+exit "$status"
+`,
+            { mode: 0o755 },
+          );
+          await writeFile(
+            join(bin, "sleep"),
+            `#!/bin/sh
+echo "sleep $1"
+read -r go || kill "$PPID"
+`,
+            { mode: 0o755 },
+          );
+          const start = (broken: Record<string, string | undefined> = {}) => {
+            const child = spawn(shell, args, {
+              env: {
+                ...env,
+                FEED_STORAGE_DIR: storage,
+                ...broken,
+                COLLECTOR_NODE: process.execPath,
+                PATH: `${bin}:${process.env.PATH}`,
+              },
+            });
+            let errors = "";
+            child.stderr.on("data", (chunk) => (errors += String(chunk)));
+            const ended = once(child, "exit");
+            const lines = createInterface({ input: child.stdout })[
+              Symbol.asyncIterator
+            ]();
+            return {
+              /** The stand-ins' next line; the collector's report is passed over. */
+              async next(): Promise<string> {
+                for (;;) {
+                  const { value, done } = await lines.next();
+                  assert.ok(!done, `the loop ended: ${errors}`);
+                  if (/^(exit|sleep) /.test(value)) return value;
+                }
+              },
+              wake: () => child.stdin.write("\n"),
+              async stop() {
+                child.stdin.end();
+                await ended;
+              },
+            };
+          };
+
+          // What an erased account leaves: a directory no row names.
+          const orphan = randomUUID();
+          await files.writeFeedVersion(
+            orphan,
+            Buffer.from("192.0.2.0/24,US,,erased,\n", "utf8"),
+          );
+          const long = new Date(Date.now() - 2 * 3_600_000);
+          await utimes(join(storage, orphan), long, long);
+          const holder = randomUUID();
+          try {
+            assert.ok(await beginBackupRun(database.pool, holder, 600));
+            const loop = start();
+            try {
+              assert.equal(await loop.next(), "exit 75");
+              assert.equal(await loop.next(), "sleep 300");
+              assert.equal(await exists(join(storage, orphan)), true);
+              await releaseBarrier(database.pool, holder);
+              loop.wake();
+              assert.equal(await loop.next(), "exit 0");
+              assert.equal(await loop.next(), "sleep 86400");
+              assert.equal(await exists(join(storage, orphan)), false);
+            } finally {
+              await loop.stop();
+            }
+
+            // A broken database or storage is a failure, not a turn to wait for.
+            for (const broken of [
+              { PG_DATABASE_URL: databaseUrl(`${database.name}_missing`) },
+              { FEED_STORAGE_DIR: join(bin, "node") },
+            ]) {
+              const failing = start(broken);
+              try {
+                assert.equal(await failing.next(), "exit 1");
+                assert.equal(await failing.next(), "sleep 300");
+              } finally {
+                await failing.stop();
+              }
+            }
+          } finally {
+            await releaseBarrier(database.pool, holder);
+            await failBackupRun(database.pool, holder, "aborted");
+            // Left behind by a failure, it would fail the subtests after this one.
+            await files.discardFeedVersion(orphan);
+            await rm(bin, { recursive: true, force: true });
+          }
+        },
+      );
+
+      await t.test(
         "the drill restores the backup and proves login, MFA, ownership, takedown and pointer bytes",
         async () => {
           const directory = cleanBackup;
@@ -1180,9 +1304,10 @@ test(
           const before = await sessionCount();
           const digest = sha256(randomBytes(32));
           let inserted = false;
-          // A login lands between reading the counts and dumping the database. If
-          // the two used different snapshots the dump would hold one session more
-          // than the manifest claims, and this healthy backup would fail the drill.
+          // A login lands once the snapshot is exported, before anything is read
+          // in it. The counts and the dump must both miss it: if one of them read
+          // past the snapshot they would disagree, and this healthy backup would
+          // fail the drill.
           const taken = await runBackup(env, {
             ...options,
             beforeDump: async ({ pool: query }) => {
@@ -1201,7 +1326,7 @@ test(
           });
           try {
             assert.equal(taken.state, "succeeded", taken.message ?? "");
-            assert.ok(inserted, "the row was written between counts and dump");
+            assert.ok(inserted, "the row was written after the snapshot");
             assert.ok(taken.directory);
             assert.equal(
               await sessionCount(),
@@ -1253,6 +1378,8 @@ test(
           const long = new Date(Date.now() - 2 * 3_600_000);
           for (const id of gone.versionIds)
             await utimes(join(storage, id), long, long);
+          // Erased before the version list is read: the list must still name the
+          // account's version, which a list read past the snapshot would miss.
           const taken = await runBackup(env, {
             ...options,
             beforeDump: async ({ pool }) => {

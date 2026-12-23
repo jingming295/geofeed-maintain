@@ -124,9 +124,9 @@ export type BackupOptions = {
   storageRoot?: string;
   backupDir?: string;
   /**
-   * Runs after the counts are read inside the exported snapshot and before
-   * `pg_dump` uses it. The only caller is the test suite, which needs to write a
-   * row between the sample and the dump to show that neither sees it.
+   * Runs right after the snapshot is exported, before anything is read in it.
+   * The only caller is the test suite, which writes and erases here to show that
+   * the counts, the version list and the dump all read that one snapshot.
    */
   beforeDump?: (context: { pool: Pool; snapshot: string }) => Promise<void>;
   /**
@@ -411,10 +411,10 @@ export async function runBackup(
           "SELECT pg_export_snapshot() AS id",
         )
       ).rows[0].id;
+      if (options.beforeDump) await options.beforeDump({ pool, snapshot });
       takedown = await takedownCounts(exporter);
       identity = await identityCounts(exporter);
       named = await referencedVersions(exporter);
-      if (options.beforeDump) await options.beforeDump({ pool, snapshot });
       await dumpDatabase(config, dumpPath, snapshot);
       await exporter.query("COMMIT");
     } catch (error) {

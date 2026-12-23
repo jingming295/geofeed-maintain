@@ -500,6 +500,18 @@ test("PostgreSQL identity sessions", { timeout: 90000 }, async (t) => {
         const payload = await state.text();
         assert.ok(!payload.includes(session.token));
         assert.ok(!payload.includes("password"));
+        // What Delete reads to know whose session the browser holds
+        // (two-step-proof.ts): the account, and that the sign-in is complete.
+        const { data } = JSON.parse(payload);
+        assert.equal(data.userId, id);
+        assert.equal(data.purpose, "full");
+        const limited = await store.issueSession(
+          id,
+          "password_verified",
+          fixture,
+        );
+        const half = await handlers.session(request(undefined, limited.token));
+        assert.equal((await half.json()).data.purpose, "password_verified");
         for (const origin of [
           undefined,
           "null",

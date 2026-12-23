@@ -4,8 +4,11 @@
 // `feed_versions` row names at all (a crash between the write and the commit). A
 // live backup means nothing is deleted and the run says it skipped. The JSON
 // report goes to stdout (npm's banner precedes it — use `npm run --silent` when
-// redirecting); the operator line on stderr is built by the redaction layer. A
-// skipped run is not a failure.
+// redirecting); the operator line on stderr is built by the redaction layer.
+//
+// The schedulers (the systemd unit's loop, docker-compose.yml's) act on the exit
+// status: 0 the pass is done; 75 it was skipped for a live backup, which is not
+// a failure, and runs again 5 minutes later; anything else is a failure.
 import { GcError, runFeedGc, type GcReport } from "../src/infra/backup/collect";
 import { filesystemErrorMessage } from "../src/infra/backup/storage-errors";
 import { postgresErrorMessage } from "../src/infra/db/config";
@@ -45,6 +48,8 @@ async function main() {
       durationMs: report.durationMs,
     }),
   );
+  // Skipped only ever means a live backup. 75 is EX_TEMPFAIL, "try again".
+  if (report.state === "skipped") process.exitCode = 75;
 }
 
 void main();

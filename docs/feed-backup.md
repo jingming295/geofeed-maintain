@@ -94,7 +94,7 @@ PG_DATABASE_URL='postgresql://…' \
 
 规则：
 
-- 在**持有屏障行锁的事务里**判断：`holder` 非空且未过期 → 一个文件都不删，报告 `state: "skipped"`、`reason: "backup_live"`，退出码 0（这不是失败）。
+- 在**持有屏障行锁的事务里**判断：`holder` 非空且未过期 → 一个文件都不删，报告 `state: "skipped"`、`reason: "backup_live"`，退出码 **75**（`EX_TEMPFAIL`，“等一下再来”）。这不是失败，下面两种排程都在 5 分钟后再跑一次，直到轮到它。
 - 两个窗口都有下限 **60 秒**（与 `BACKUP_BARRIER_SECONDS` 的最小值同一量级）：`0` 会正好删掉这两个窗口存在的理由——读取方可能正在打开的最新淘汰版本，和别的事务可能正要发布的预约。
 - `state = 'deleting'` 且 `deleting_at <= now() - FEED_GC_GRACE_SECONDS`（默认 3600 秒）。宽限期从**被标成 deleting 的时刻**算，而不是从版本创建时间算：一个刚发布就被淘汰的版本正是读取方可能正在打开的那一个，必须由它来等。
 - `state = 'staged'` 且 `created_at <= now() - FEED_GC_LEASE_SECONDS`（默认 900 秒）。`staged` 是发布事务里的预约，正常情况下外部根本看不到；可见且过了租约，说明写它的那个事务已经死了。
@@ -103,7 +103,12 @@ PG_DATABASE_URL='postgresql://…' \
 - 只删 `<FEED_STORAGE_DIR>/<version id>/` 这一份文件，**不删行**：`feed_versions` 仍是「这条版本曾经存在」的记录，演练据此比对指针与字节。
 - 幂等：文件已经不在的候选只计入 `alreadyGone`，不会每次都被报成「刚删除」；孤儿目录单独计入报告的 `orphans.deleted`（被行指名或仍在宽限期内的计入 `orphans.kept`）。
 
-生产环境可通过定时器定期运行 `npm run feed:gc`（或 `npm run build:worker` 打包出的 `worker/feed-gc.mjs`）。备份期间 GC 会自动跳过；建议把备份与版本回收的计划时间错开。Docker Compose 的 `feed-gc` 服务启动就跑一次，成功后每 24 小时一次，失败（比如数据库还没就绪）5 分钟后重试；先跑再等，所以容器天天重启也轮得到它。
+生产环境可通过定时器定期运行 `npm run feed:gc`（或 `npm run build:worker` 打包出的 `worker/feed-gc.mjs`）。备份期间 GC 会自动跳过；建议把备份与版本回收的计划时间错开。排程按退出码决定下一步：`0` 是做完了，`75` 是撞上备份，其他是出错（数据库或存储）。备份放开屏障（或屏障过期）后，下一次重试就把该删的文件删掉。
+
+- **systemd**：计时器每天启动一次单元 `geofeed-feed-gc.service`。单元里的循环遇到 `75` 就等 5 分钟再跑，这期间单元停在 `activating`，不算失败，也不发告警；每一次限 30 分钟。其他退出码结束循环：出错时单元记为失败，等第二天。
+- **Docker Compose** 的 `feed-gc` 服务：启动就跑一次，成功后每 24 小时一次；撞上备份或出错（比如数据库还没就绪）都是 5 分钟后重试。先跑再等，所以容器天天重启也轮得到它。
+
+手动 `npm run feed:gc` 撞上备份时同样以 `75` 结束，npm 会把它当作脚本失败；等备份结束再跑一次就行。
 
 ## 恢复演练：`npm run backup:drill`
 
