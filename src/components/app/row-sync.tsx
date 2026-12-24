@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { call, type ApiResult } from "@/lib/client/api";
 import { recordAction } from "@/lib/client/record-actions";
 import {
@@ -355,8 +356,8 @@ export function RowSync({
   return (
     <div className="mt-1.5">
       <div className="flex items-start gap-1.5">
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={() => void sync()}
           disabled={disabled}
           aria-busy={syncing}
@@ -376,7 +377,7 @@ export function RowSync({
           )}
         >
           <RefreshCw className={cn("size-3.5", syncing && "animate-spin")} />
-        </button>
+        </Button>
         <p
           role="status"
           aria-live="polite"
@@ -393,22 +394,22 @@ export function RowSync({
               : `Registry reports 0 active prefixes. Confirm to deactivate ${candidate.affected} prefixes.`}
           </p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={() => void confirm()}
               disabled={candidateExpired || busy !== "idle" || actionBusy}
               className={cn(confirmButton, focusRing)}
             >
               Confirm
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="bare"
               onClick={() => void cancel()}
               disabled={busy !== "idle" || actionBusy}
               className={cn(cancelButton, focusRing)}
             >
               Cancel
-            </button>
+            </Button>
             {candidateExpired ? null : (
               <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
                 expires {utcTime.format(Date.parse(candidate.expiresAt))} UTC

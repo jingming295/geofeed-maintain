@@ -390,16 +390,12 @@ export function AdminDictionary() {
                     {confirmNote}
                   </p>
                   <div className="relative flex items-center gap-2">
-                    {/* The box's edge is ink-secondary, not the hairline, so
-                        the unticked box stands at least 3:1 against the
-                        sunken ground (WCAG 2.2 non-text contrast). */}
                     <Checkbox
                       id={confirmId}
                       checked={confirmed}
                       onCheckedChange={(state) => setConfirmed(state === true)}
                       disabled={busy !== null}
                       aria-describedby={confirmNoteId}
-                      className="border-muted-foreground"
                     />
                     <Label htmlFor={confirmId}>{dictionaryConfirmLabel}</Label>
                   </div>

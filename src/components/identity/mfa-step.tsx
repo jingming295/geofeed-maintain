@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import {
+  focusRing,
   SentenceError,
   SentenceGroup,
   SentenceInput,
@@ -12,6 +13,8 @@ import {
   sentenceText,
 } from "@/components/identity/sentence";
 import { useLoginMfa } from "@/components/identity/use-login-mfa";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 
 function Message({ children }: { children: string }) {
@@ -26,6 +29,12 @@ function Message({ children }: { children: string }) {
     </div>
   );
 }
+
+// The quiet Copy beside a list of recovery codes.
+const copyCodes = cn(
+  "rounded-sm text-[11px] text-primary hover:underline",
+  focusRing,
+);
 
 /*
  * The way the sentence offers first: the one an account most likely uses
@@ -194,44 +203,44 @@ export function MfaStep({
               className="flex flex-wrap items-center gap-x-5 gap-y-2"
             >
               {actions?.enrollment ? (
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   onClick={() => go("totp")}
                   disabled={mfa.busy}
                   className={cn(sentenceLink, "disabled:opacity-50")}
                 >
                   Set up an authenticator app instead
-                </button>
+                </Button>
               ) : null}
               {actions &&
               !actions.enrollment &&
               actions.totp &&
               primary !== "totp" ? (
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   onClick={() => go("totp")}
                   disabled={mfa.busy}
                   className={cn(sentenceLink, "disabled:opacity-50")}
                 >
                   Use an authenticator code
-                </button>
+                </Button>
               ) : null}
               {actions &&
               !actions.enrollment &&
               actions.recovery &&
               primary !== "recovery" ? (
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   onClick={() => go("recovery")}
                   disabled={mfa.busy}
                   className={cn(sentenceLink, "disabled:opacity-50")}
                 >
                   Use a recovery code
-                </button>
+                </Button>
               ) : null}
-              <button type="button" onClick={onBack} className={sentenceLink}>
+              <Button variant="bare" onClick={onBack} className={sentenceLink}>
                 Back to sign in
-              </button>
+              </Button>
             </nav>
           </div>
         </>
@@ -258,13 +267,16 @@ export function MfaStep({
                   <p className="text-[12px] font-medium">
                     Scan with your authenticator
                   </p>
-                  <button
-                    type="button"
+                  <Button
+                    variant="bare"
                     onClick={() => copy(mfa.pending?.uri ?? "", "link")}
-                    className="mt-2 rounded-[6px] border border-border bg-muted px-2 py-1 text-[11px] text-primary hover:bg-card"
+                    className={cn(
+                      "mt-2 rounded-[6px] border border-border bg-muted px-2 py-1 text-[11px] text-primary hover:bg-card",
+                      focusRing,
+                    )}
                   >
                     {copied === "link" ? "Copied" : "Copy setup link"}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -272,23 +284,21 @@ export function MfaStep({
                 <div className="mt-4 border-t border-border pt-3 text-left">
                   <div className="flex items-center justify-between">
                     <p className="text-[11.5px] font-medium">Recovery codes</p>
-                    <button
-                      type="button"
+                    <Button
+                      variant="bare"
                       onClick={() => copy(mfa.codes.join("\n"), "codes")}
-                      className="text-[11px] text-primary hover:underline"
+                      className={copyCodes}
                     >
                       {copied === "codes" ? "Copied" : "Copy"}
-                    </button>
+                    </Button>
                   </div>
                   <pre className="mt-1.5 max-h-44 overflow-auto rounded-[7px] border border-border bg-muted p-2 text-[10px] leading-[1.6] text-foreground">
                     {mfa.codes.join("\n")}
                   </pre>
-                  <label className="mt-2 flex items-center gap-2 text-[11px] text-muted-foreground">
-                    <input
-                      type="checkbox"
+                  <label className="relative mt-2 flex items-center gap-2 text-[11px] text-muted-foreground">
+                    <Checkbox
                       checked={mfa.saved}
-                      onChange={(event) => mfa.setSaved(event.target.checked)}
-                      className="size-3 accent-primary"
+                      onCheckedChange={(state) => mfa.setSaved(state === true)}
                     />
                     I saved these codes
                   </label>
@@ -349,14 +359,14 @@ export function MfaStep({
             <p className="m-0 text-[13px] leading-[1.5] text-muted-foreground">
               {subtitle}
             </p>
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={mfa.cancel}
               disabled={mfa.busy}
               className={cn(sentenceLink, "disabled:opacity-50")}
             >
               Back
-            </button>
+            </Button>
           </div>
         </form>
       ) : null}
@@ -366,47 +376,48 @@ export function MfaStep({
           <div className="rounded-[12px] bg-card p-4 shadow-[0_0_0_1px_var(--border),0_1px_2px_rgba(0,0,0,0.04)]">
             <div className="flex items-center justify-between text-left">
               <p className="text-[11.5px] font-medium">Recovery codes</p>
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => copy(mfa.codes.join("\n"), "codes")}
-                className="text-[11px] text-primary hover:underline"
+                className={copyCodes}
               >
                 {copied === "codes" ? "Copied" : "Copy"}
-              </button>
+              </Button>
             </div>
             <pre className="mt-2 max-h-44 text-left overflow-auto rounded-[7px] border border-border bg-muted p-2.5 text-[10.5px] leading-[1.7] text-foreground">
               {mfa.codes.join("\n")}
             </pre>
-            <label className="mt-3 flex items-center gap-2 text-left text-[11px] text-muted-foreground">
-              <input
-                type="checkbox"
+            <label className="relative mt-3 flex items-center gap-2 text-left text-[11px] text-muted-foreground">
+              <Checkbox
                 checked={mfa.saved}
-                onChange={(event) => mfa.setSaved(event.target.checked)}
-                className="size-3 accent-primary"
+                onCheckedChange={(state) => mfa.setSaved(state === true)}
               />
               I saved these codes
             </label>
           </div>
 
-          <button
-            type="button"
+          <Button
+            variant="bare"
             onClick={mfa.finishToApp}
             disabled={!mfa.saved}
-            className="mt-4 flex h-9 w-full items-center justify-center rounded-lg bg-primary text-[13px] font-medium text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-60"
+            className={cn(
+              "mt-4 flex h-9 w-full items-center justify-center rounded-lg bg-primary text-[13px] font-medium text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-60",
+              focusRing,
+            )}
           >
             Continue
-          </button>
+          </Button>
         </div>
       ) : null}
 
       {mfa.phase === "codes" ? (
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={onBack}
           className={cn(sentenceLink, "mt-6")}
         >
           Back to sign in
-        </button>
+        </Button>
       ) : null}
 
       {mfa.message && mfa.phase === "codes" ? (

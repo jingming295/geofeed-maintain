@@ -120,8 +120,8 @@ export function OperatorLog({
               ))}
             </ol>
             {events.length > foldAfter ? (
-              // A native disclosure: the older rows stay in the page's own
-              // server output and open without script.
+              // A native disclosure, by hand on purpose: the older rows stay
+              // in the page's own server output and open without script.
               <details className="group border-t border-border/60">
                 <summary className="mt-2 inline-flex cursor-pointer list-none items-center gap-1 rounded-md py-0.5 font-sans text-[12px] text-muted-foreground transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-[6px] focus-visible:ring-accent-soft [&::-webkit-details-marker]:hidden">
                   <ChevronRight

@@ -1048,8 +1048,8 @@ export function PrefixManager({
     const active = sort === column || sort === `-${column}`;
     const Arrow = !active ? ArrowUpDown : sort === column ? ArrowUp : ArrowDown;
     return (
-      <button
-        type="button"
+      <Button
+        variant="bare"
         disabled={replaceBusy !== null}
         onClick={() => sortBy(column)}
         className="-mx-1 inline-flex items-center gap-1 rounded-md px-1 py-0.5 outline-none transition-[box-shadow,color] duration-150 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
@@ -1062,7 +1062,7 @@ export function PrefixManager({
             active ? "text-muted-foreground" : "text-ink-tertiary",
           )}
         />
-      </button>
+      </Button>
     );
   }
   const ariaSort = (column: SortColumn) =>

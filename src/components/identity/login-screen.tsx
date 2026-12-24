@@ -17,6 +17,7 @@ import {
   sentenceText,
 } from "@/components/identity/sentence";
 import { useLogin } from "@/components/identity/use-login";
+import { Button } from "@/components/ui/button";
 
 export function LoginScreen({
   initialMode,
@@ -143,27 +144,27 @@ export function LoginScreen({
               aria-label="Account help"
               className="flex flex-wrap items-center gap-x-5 gap-y-2"
             >
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => show("register")}
                 className={sentenceLink}
               >
                 Create account
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="bare"
                 onClick={() => show("request-reset")}
                 className={sentenceLink}
               >
                 Forgot password
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="bare"
                 onClick={() => show("resend-verification")}
                 className={sentenceLink}
               >
                 Resend verification
-              </button>
+              </Button>
             </nav>
           </div>
         </>

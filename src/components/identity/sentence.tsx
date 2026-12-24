@@ -2,6 +2,8 @@
 
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 /*
@@ -11,30 +13,31 @@ import { cn } from "@/lib/utils";
  * readers because the sentence already says the same thing to the eye.
  */
 
-const focusRing =
+// DESIGN.md "Components · Button": the qualified focus indicator.
+export const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-[6px] focus-visible:ring-accent-soft";
 
 // Past this the field scrolls: a long value must not push the arrow off a phone.
 const maxGrow = 26;
 
+type BlankProps = ComponentProps<typeof Input> & {
+  label: string;
+  id: string;
+  size: number;
+};
+
 // Starts at the size of its placeholder, then grows with what is typed so the
 // sentence keeps reading as a sentence.
-function Blank({
-  label,
-  id,
-  size,
-  className,
-  onChange,
-  ...props
-}: ComponentProps<"input"> & { label: string; id: string; size: number }) {
+function Blank({ label, id, size, className, onChange, ...props }: BlankProps) {
   const [typed, setTyped] = useState(0);
   return (
     <>
       <label htmlFor={id} className="sr-only">
         {label}
       </label>
-      <input
+      <Input
         id={id}
+        variant="bare"
         size={Math.min(Math.max(size, typed + 1), maxGrow)}
         onChange={(event) => {
           setTyped(event.currentTarget.value.length);
@@ -50,9 +53,7 @@ function Blank({
   );
 }
 
-export function SentenceInput(
-  props: ComponentProps<"input"> & { label: string; id: string; size: number },
-) {
+export function SentenceInput(props: BlankProps) {
   return <Blank {...props} />;
 }
 
@@ -61,11 +62,7 @@ export function SentencePassword({
   label,
   size,
   ...props
-}: Omit<ComponentProps<"input">, "type"> & {
-  label: string;
-  id: string;
-  size: number;
-}) {
+}: Omit<BlankProps, "type">) {
   const [shown, setShown] = useState(false);
   return (
     <span className="relative inline-block max-w-full">
@@ -77,8 +74,8 @@ export function SentencePassword({
         className="pr-8"
         {...props}
       />
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={() => setShown((value) => !value)}
         aria-label={shown ? "Hide password" : "Show password"}
         className={cn(
@@ -91,7 +88,7 @@ export function SentencePassword({
         ) : (
           <Eye aria-hidden="true" className="size-3.5" />
         )}
-      </button>
+      </Button>
     </span>
   );
 }
@@ -123,8 +120,9 @@ export function SentenceSubmit({
   disabled?: boolean;
 }) {
   return (
-    <button
+    <Button
       type="submit"
+      variant="bare"
       disabled={busy || disabled}
       aria-label={busy ? busyLabel : label}
       aria-busy={busy}
@@ -139,7 +137,7 @@ export function SentenceSubmit({
       ) : (
         <ArrowRight aria-hidden="true" className="size-4 md:size-5" />
       )}
-    </button>
+    </Button>
   );
 }
 

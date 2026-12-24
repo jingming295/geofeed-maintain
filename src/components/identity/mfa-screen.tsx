@@ -11,8 +11,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import type { MfaBegin } from "@/modules/identity/application/mfa";
 import { TooManyAttemptsError } from "@/modules/shared/retry-after";
 
@@ -382,12 +384,7 @@ export function MfaScreen() {
           >
             Open this setup link in your authenticator
           </a>
-          <textarea
-            id="authenticator-uri"
-            className="min-h-24 w-full break-all rounded-lg border border-border bg-card p-2 font-mono text-[11.5px]"
-            readOnly
-            value={pending.uri}
-          />
+          <Textarea id="authenticator-uri" readOnly value={pending.uri} />
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -423,11 +420,10 @@ export function MfaScreen() {
             {codes.join("\n")}
           </pre>
           {pending?.action === "setup" && (
-            <label className="flex gap-2">
-              <input
-                type="checkbox"
+            <label className="relative flex items-center gap-2">
+              <Checkbox
                 checked={saved}
-                onChange={(event) => setSaved(event.target.checked)}
+                onCheckedChange={(state) => setSaved(state === true)}
               />
               I saved my recovery codes
             </label>

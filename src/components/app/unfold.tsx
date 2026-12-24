@@ -35,6 +35,10 @@ import { cn } from "@/lib/utils";
  *   - It clips only while it moves, and then only vertically: an open panel
  *     never cuts a focus ring, a list inside keeps its own sideways scroll,
  *     and `clip`, unlike `hidden`, leaves focus nothing to scroll.
+ *
+ * It stays written by hand: it is a motion and no control (what opens a panel
+ * is a shared Button), and UI SDK's Collapsible runs from no height to a
+ * measured one, never from what stood in the panel's place.
  */
 
 const OPEN_MS = 200;

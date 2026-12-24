@@ -17,6 +17,9 @@ import { usePathname } from "next/navigation";
  * What runs no view transition (a browser load, the back button, which React
  * commits synchronously, a browser without the API) still rises: `.ledger-sheet`
  * always does, except during a turn.
+ *
+ * It stays written by hand: the turn is React's own `ViewTransition`, a motion
+ * between two pages, which no shared component has.
  */
 export const sheetKey = (pathname: string): string =>
   /^\/manage\/asns\/[^/]+/.exec(pathname)?.[0] ?? pathname;

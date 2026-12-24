@@ -5,9 +5,10 @@
 //   SHARED_BROWSER=webkit npx tsx tests/browser/shared-components.ts
 // With WALK_SOFT=1 a failed check prints NOT OK and the walk goes on, then
 // exits non-zero at the end. Every wait is bounded.
-// The controls every page shares (components/ui, on UI SDK since ticket 7), on
-// the production server over loopback HTTPS, against a random schema of its own
-// with the bundled seed and HK-NKT retired. Sign-in: an authenticator set up on
+// The controls every page shares (components/ui, on UI SDK since ticket 7; every
+// button, switch, tick box and text box since ticket 8), on the production
+// server over loopback HTTPS, against a random schema of its own with the
+// bundled seed and HK-NKT retired. Sign-in: an authenticator set up on
 // /identity/mfa with its shared buttons, then the password and a code through
 // the sign-in sentence. Select: nothing typed on a closed field changes it; the
 // search finds by code or name and Enter takes the highlighted row; no match
@@ -17,17 +18,29 @@
 // highlighted, its name cut and never the word; a press beside the list closes
 // it and still works; the page scrolls under it and the list follows. Forms:
 // submitted by their button and by Enter, once; /account's Change too, refused
-// and accepted. Overview, which has no shared control: its strip's card.
-// Dialogs, all eight: the focus goes in, stays in and comes back; Escape, a press outside, the close button and Cancel close
-// one at rest, and nothing closes or resubmits one while its request runs; a
-// failure leaves it open with its fields; success closes it. The one that
-// deletes an account, at 1280 and 390px: its words, and the page's afterwards,
-// say it is erased 30 days later. The last city and the last zipcode deleted:
-// the focus on the form's field, the page not moved.
-// The dictionary's checkbox: by pointer, Space and label, and Apply waits for
-// it. Scripts held back: the controls already drawn as they will stay. 390px: a
-// list and a dialog inside the screen, no sideways scroll. No page or console
-// error, and no request a page did not mean to send.
+// and accepted. Overview: its strip's card. Dialogs, all eight: the focus goes
+// in, stays in and comes back; Escape, a press outside, the close button and
+// Cancel close one at rest, and nothing closes or resubmits one while its
+// request runs; a failure leaves it open with its fields; success closes it. The
+// one that deletes an account, at 1280 and 390px: its words, and the page's
+// afterwards, say it is erased 30 days later.
+// The last city and the last zipcode deleted: the focus on the form's field, the
+// page not moved. The dictionary's checkbox: by pointer, Space and label, and
+// Apply waits for it.
+// What ticket 8 moved onto the shared controls, each worked at 1280 and 390px
+// with its answers held or made up here: Theme, Strip order and Encryption, one
+// segmented control (a press, the arrows and past the end, Enter and Space, a
+// held key, the chosen half again; the first two change in another tab too); the
+// sidebar's fold and sign out; a network row's Sync and its Confirm and Cancel;
+// the public link's copy button; what a blocked record leaves of both; the
+// pending card's Publish and Restore; the toast's own two buttons; the strip's
+// Copy line; the sortable headers; the sign-in sentence, its field, arrow and
+// links; two-step at sign-in, its buttons in the one focus ring, and
+// /identity/mfa, each with the box for the saved codes. Two presses count once.
+// Scripts held back: the controls already drawn as they will stay, each switch
+// on what this browser remembers. 390px: a list and a dialog inside the screen,
+// no sideways scroll. No page or console error, and no request a page did not
+// mean to send.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -38,9 +51,12 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hash } from "@node-rs/argon2";
+import { build } from "esbuild";
 import { generate } from "otplib";
 import type { Pool, PoolClient, PoolConfig } from "pg";
 import { quoteSchema } from "../../src/infra/db/migrate";
+import { FileFeedStore } from "../../src/infra/feed-store/file-store";
+import { feedStorageRoot } from "../../src/infra/feed-store/root";
 import locations from "../../seed/locations.json";
 import { testSchema } from "../postgres/catalog-fixture";
 
@@ -97,6 +113,7 @@ type Locator = {
   getByText(text: string | RegExp, options?: object): Locator;
   filter(options: object): Locator;
   click(options?: object): Promise<void>;
+  dblclick(): Promise<void>;
   check(): Promise<void>;
   fill(value: string): Promise<void>;
   focus(): Promise<void>;
@@ -136,8 +153,11 @@ type Page = {
   getByLabel(label: string, options?: object): Locator;
   getByText(text: string | RegExp, options?: object): Locator;
   locator(selector: string): Locator;
+  addInitScript(script: string): Promise<void>;
   keyboard: {
     press(key: string): Promise<void>;
+    down(key: string): Promise<void>;
+    up(key: string): Promise<void>;
     type(t: string): Promise<void>;
   };
   mouse: {
@@ -330,14 +350,18 @@ async function main() {
     // are the answers a step makes up on purpose, which the console also names.
     const writes: string[] = [];
     let expected = false;
+    // `beside`: another tab of that page's browser, and signed in as it is.
     const open = async (
       token: string | null,
       { width = 1280, height = 900 } = {},
+      beside?: Page,
     ) => {
-      const context = await launched.newContext({
-        ignoreHTTPSErrors: true,
-        viewport: { width, height },
-      });
+      const context =
+        beside?.context() ??
+        (await launched.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width, height },
+        }));
       context.setDefaultTimeout(10_000);
       if (token)
         await context.addCookies([
@@ -899,7 +923,7 @@ async function main() {
       }
     });
 
-    // Overview has none of the shared controls, so its strip is worked instead.
+    // The strip itself is written by hand; what its card holds is shared.
     await step("overview", async () => {
       const page = await open(owner.token);
       try {
@@ -1582,6 +1606,1213 @@ async function main() {
       } finally {
         await page.context().close();
       }
+    });
+
+    /* ---- The switches and the buttons pages used to draw by hand ---- */
+    // Kept where the walk can read it: every text a button copies (a headless
+    // browser may refuse the real clipboard), and every choice written down.
+    const recorder = `(() => {
+      window.__copied = [];
+      window.__written = [];
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async (text) => { window.__copied.push(text); } },
+      });
+      for (const name of ["setItem", "removeItem"]) {
+        const real = Storage.prototype[name];
+        Storage.prototype[name] = function (...args) {
+          if (args[0] === "ledger:theme") window.__written.push(args.join("="));
+          return real.apply(this, args);
+        };
+      }
+      const cookie = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+      Object.defineProperty(Document.prototype, "cookie", {
+        ...cookie,
+        set(value) {
+          if (value.startsWith("ledger-strip-order=")) window.__written.push(value);
+          cookie.set.call(this, value);
+        },
+      });
+    })()`;
+    const copied = (page: Page) => page.evaluate<string[]>("window.__copied");
+    const written = (page: Page) =>
+      page.evaluate<number>("window.__written.length");
+
+    // Beside the sidebar, and on a phone. `at` starts each check's label.
+    const onBoth = async (
+      label: string,
+      token: string | null,
+      body: (page: Page, at: string, wide: boolean) => Promise<void>,
+    ) => {
+      for (const width of [1280, 390])
+        await step(`${label}, ${width}px`, async () => {
+          const page = await open(token, {
+            width,
+            height: width === 1280 ? 900 : 844,
+          });
+          try {
+            await page.addInitScript(recorder);
+            await body(page, `${width}px: ${label}`, width === 1280);
+          } finally {
+            await page.context().close();
+          }
+        });
+    };
+
+    /*
+     * Holds every request to `path` and counts it, so a step can look at a
+     * control while its request runs and see what a double click sent. `answer`
+     * lets the one waiting go: with an answer made up here, or to the server.
+     */
+    type Answer = { status?: number; data?: object };
+    const hold = async (page: Page, path: RegExp, method = "POST") => {
+      const waiting: ((answer?: Answer) => void)[] = [];
+      let count = 0;
+      await page.route(path, async (route) => {
+        if (route.request().method() !== method) return route.continue();
+        count += 1;
+        const answer = await new Promise<Answer | undefined>((resolve) =>
+          waiting.push(resolve),
+        );
+        if (!answer) return route.continue();
+        const { status = 200, data = {} } = answer;
+        await route
+          .fulfill({
+            status,
+            contentType: "application/json",
+            body: JSON.stringify(status < 300 ? { code: 0, data } : {}),
+          })
+          .catch(() => undefined);
+      });
+      return {
+        count: () => count,
+        came: (n: number) => until(async () => count === n),
+        answer: (answer?: Answer) => waiting.shift()?.(answer),
+      };
+    };
+    const reply = (page: Page, path: RegExp, data: object) =>
+      page.route(path, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ code: 0, data }),
+        }),
+      );
+    // Runs `body` while the console may name the failed answer it makes up.
+    const failing = async (body: () => Promise<boolean>) => {
+      expected = true;
+      try {
+        const held = await body();
+        await settle(100);
+        return held;
+      } finally {
+        expected = false;
+      }
+    };
+    const active = (locator: Locator) =>
+      until(() => locator.evaluate((e) => e === document.activeElement));
+    // Presses Tab or Shift+Tab until the control has the focus.
+    const tabTo = async (page: Page, control: Locator, key: string) => {
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.press(key);
+        if (await control.evaluate((e) => e === document.activeElement))
+          return true;
+      }
+      return false;
+    };
+    // DESIGN.md "Components · Button": the qualified focus ring, on what the
+    // keyboard has just reached.
+    const contractRing = (page: Page) =>
+      page.evaluate<boolean>(`(() => {
+        const probe = document.createElement("i");
+        probe.style.color = "var(--ring)";
+        document.body.append(probe);
+        const accent = getComputedStyle(probe).color;
+        probe.remove();
+        const s = getComputedStyle(document.activeElement);
+        return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor].join() ===
+          ["solid", "2px", "2px", accent].join();
+      })()`);
+
+    /*
+     * A switch as it stands: the chosen item, the one Tab stop, the item under
+     * the thumb, and the one with the focus ("-" for none). They are the same
+     * item whenever a key chose it.
+     */
+    const standing = (page: Page, name: string) =>
+      page.evaluate<string>(`(() => {
+        const group = document.querySelector('[role="radiogroup"][aria-label="${name}"]');
+        const items = [...group.querySelectorAll('[role="radio"]')];
+        const named = (item) => item ? item.getAttribute("aria-label") ?? item.innerText.trim() : "-";
+        const thumb = group.querySelector('[data-slot="segmented-control-thumb"]').getBoundingClientRect();
+        return [
+          items.filter((item) => item.getAttribute("aria-checked") === "true"),
+          items.filter((item) => item.tabIndex === 0 && !item.disabled),
+          items.filter((item) => {
+            const box = item.getBoundingClientRect();
+            return ["x", "y", "width", "height"].every((side) => Math.abs(box[side] - thumb[side]) < 0.6);
+          }),
+          items.filter((item) => item === document.activeElement),
+        ].map((found) => found.map(named).join("+") || "-").join(" ");
+      })()`);
+    const stands = async (
+      page: Page,
+      name: string,
+      item: string,
+      focus = item,
+    ) =>
+      until(
+        async () =>
+          (await standing(page, name)) === `${item} ${item} ${item} ${focus}`,
+      );
+    /*
+     * The keys of a switch, from its last item: past the end either way, every
+     * arrow, and Enter on an item the focus reached without choosing it. Ends
+     * on the last item. Then the chosen item again, by pointer, Space and Enter:
+     * nothing is written.
+     */
+    const workSwitch = async (page: Page, name: string, items: string[]) => {
+      const item = (label: string) =>
+        page.getByRole("radio", { name: label, exact: true });
+      const [first, last] = [items[0], items[items.length - 1]];
+      const steps: Record<string, boolean> = {};
+      await item(last).click();
+      await item(last).focus();
+      steps.chosen = await stands(page, name, last);
+      for (const [key, to] of [
+        ["ArrowRight", first],
+        ["ArrowLeft", last],
+        ["ArrowDown", first],
+        ["ArrowUp", last],
+      ]) {
+        await page.keyboard.press(key);
+        steps[key] = await stands(page, name, to);
+      }
+      await item(first).focus();
+      await page.keyboard.press("Enter");
+      steps.Enter = await stands(page, name, first);
+      await item(last).focus();
+      await page.keyboard.press("Space");
+      steps.Space = await stands(page, name, last);
+      // The step before may still be fading the page.
+      await settle(300);
+      const before = await written(page);
+      await item(last).click();
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Enter");
+      steps.again =
+        (await written(page)) === before &&
+        !(await page.evaluate<boolean>(
+          `document.documentElement.hasAttribute("data-theme-fade")`,
+        )) &&
+        (await stands(page, name, last));
+      return steps;
+    };
+    const all = (steps: Record<string, boolean>) =>
+      Object.values(steps).every(Boolean);
+
+    // The account whose Overview holds all of it: a record whose two places
+    // come back, so the strip orders differ, with two versions and a draft; and
+    // a blocked record.
+    const holder = await account();
+    const recordOf = async (asNumber: number) =>
+      (
+        await row<{ id: string }>(
+          "INSERT INTO user_asns (user_id,as_number) VALUES ($1,$2) RETURNING id",
+          [holder.id, asNumber],
+        )
+      ).id;
+    const [serving, blockedRecord] = [
+      await recordOf(64520),
+      await recordOf(64521),
+    ];
+    const places = [
+      ["HK", await city(holder.id, "Kwai Chung", "HK"), "Kwai Chung"],
+      ["US", await city(holder.id, "Ashburn"), "Ashburn"],
+    ];
+    const lines: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const [country, town, name] = places[i % 2];
+      const cidr = `198.18.${20 + i}.0/24`;
+      await admin.query(
+        `INSERT INTO prefixes (user_id,user_asn_id,canonical_cidr,route_active,country_code,city_id)
+         VALUES ($1,$2,$3::cidr,true,$4,$5)`,
+        [holder.id, serving, cidr, country, town],
+      );
+      lines.push(`${cidr},${country},,${name},\r\n`);
+    }
+    await admin.query(
+      `INSERT INTO prefixes (user_id,user_asn_id,canonical_cidr,route_active,country_code)
+       VALUES ($1,$2,'198.18.40.0/24',true,'HK')`,
+      [holder.id, blockedRecord],
+    );
+    await admin.query(
+      "UPDATE user_asns SET moderation_block = true, status = 'inactive' WHERE id = $1",
+      [blockedRecord],
+    );
+    const versions: { id: string; version: number; current: boolean }[] = [];
+    for (const version of [1, 2]) {
+      const id = randomUUID();
+      const text = lines.slice(0, 2 * version).join("");
+      await new FileFeedStore(feedStorageRoot()).writeFeedVersion(
+        id,
+        Buffer.from(text, "utf8"),
+      );
+      await admin.query(
+        `INSERT INTO feed_versions (id,user_asn_id,version,state,content_sha256,byte_size,line_count)
+         VALUES ($1,$2,$3,'successful',$4,$5,$6)`,
+        [
+          id,
+          serving,
+          version,
+          createHash("sha256").update(text).digest("hex"),
+          Buffer.byteLength(text),
+          2 * version,
+        ],
+      );
+      await admin.query(
+        `INSERT INTO feed_pointers (user_asn_id,version_id) VALUES ($1,$2)
+         ON CONFLICT (user_asn_id) DO UPDATE SET version_id = EXCLUDED.version_id`,
+        [serving, id],
+      );
+      versions.unshift({ id, version, current: false });
+    }
+
+    await onBoth("before any script", holder.token, async (page, at, wide) => {
+      await page.addInitScript(`localStorage.setItem("ledger:theme", "dark")`);
+      await page.route(/\/_next\/static\/.*\.js/, () => undefined);
+      const orders: string[] = [];
+      let themes = "";
+      for (const remembered of ["location", "nonsense"]) {
+        await page
+          .context()
+          .addCookies([
+            { name: "ledger-strip-order", value: remembered, url: origin },
+          ]);
+        await page.goto(`${origin}/app`, { waitUntil: "commit" });
+        await page
+          .locator('[role="radiogroup"][aria-label="Order the strips by"]')
+          .waitFor();
+        await settle(400);
+        orders.push(await standing(page, "Order the strips by"));
+        // What draws the choice: the thumb's place and the one icon in ink, or
+        // the one icon that shows.
+        themes = await page.evaluate<string>(`(() => {
+          const shown = (icon) => getComputedStyle(icon).opacity === "1";
+          if (!${wide}) return [...document.querySelectorAll("header [data-theme-show]")].filter(shown).map((icon) => icon.dataset.themeShow).join();
+          const thumb = document.querySelector("aside [data-theme-thumb]").getBoundingClientRect();
+          const ink = getComputedStyle(document.body).color;
+          const picks = [...document.querySelectorAll("aside [data-theme-pick]")];
+          return [
+            picks.filter((pick) => getComputedStyle(pick).color === ink),
+            picks.filter((pick) => Math.abs(pick.getBoundingClientRect().x - thumb.x) < 0.6),
+          ].map((found) => found.map((pick) => pick.dataset.themePick).join()).join(" ");
+        })()`);
+      }
+      const bare = await page.evaluate<boolean>(`!("next" in window)`);
+      check(
+        `${at}, the remembered order and Theme are already drawn, and a bad cookie is Address`,
+        bare &&
+          orders.join("; ") ===
+            "Location Location Location -; Address Address Address -" &&
+          themes === (wide ? "dark dark" : "dark"),
+        { bare, orders, themes },
+      );
+    });
+
+    await onBoth("Theme", holder.token, async (page, at, wide) => {
+      await page.goto(`${origin}/app`);
+      const bar = wide ? "aside" : "header";
+      const one = page.locator(`${bar} button[aria-label^="Theme: "]`);
+      const applied = () =>
+        page.evaluate<string>(
+          `(document.documentElement.dataset.theme ?? "system") + (document.documentElement.classList.contains("dark") ? " dark" : " light")`,
+        );
+      const holdDown = async (key: string) => {
+        for (let i = 0; i < 5; i++) await page.keyboard.down(key);
+        await page.keyboard.up(key);
+        // As long as the fade takes: a second step would show by then.
+        await settle(300);
+      };
+      if (wide) {
+        const pickOf = 'aside [data-theme-pick="system"]';
+        const other = await open(null, {}, page);
+        await other.goto(`${origin}/app`);
+        await ready(other, pickOf);
+        await ready(page, pickOf);
+        const steps = await workSwitch(page, "Theme", [
+          "Light",
+          "Dark",
+          "System",
+        ]);
+        check(
+          `${at} by pointer and keys; the chosen one again does nothing`,
+          all(steps),
+          steps,
+        );
+        await holdDown("ArrowRight");
+        const held = await stands(page, "Theme", "Light");
+        const heldAt = await standing(page, "Theme");
+        await page.getByRole("radio", { name: "Dark", exact: true }).click();
+        const dark = await until(async () => (await applied()) === "dark dark");
+        const told = await until(
+          async () => (await standing(other, "Theme")) === "Dark Dark Dark -",
+        );
+        check(
+          `${at} takes one step however long the arrow is held, and a click turns the page dark, here and in another tab`,
+          held && dark && told,
+          {
+            heldAt,
+            applied: await applied(),
+            other: await standing(other, "Theme"),
+          },
+        );
+        // The shortcut takes the focus along, both ways.
+        const pick = page.locator('aside [data-theme-pick="dark"]');
+        await pick.focus();
+        await page.keyboard.press("[");
+        const folded = await active(one);
+        await page.keyboard.press("[");
+        const back = await active(pick);
+        await page.keyboard.press("[");
+        check(
+          `${at}: folding the sidebar with [ moves the focus to the control in its place, and back`,
+          folded && back,
+          { folded, back },
+        );
+      } else {
+        await ready(page, 'header button[aria-label^="Theme: "]');
+        await one.click();
+        await until(async () => (await applied()) === "dark dark");
+      }
+      // One button: a click, a held Enter and Space, a step each.
+      const names = [`${await one.getAttribute("title")}`];
+      await one.click();
+      names.push(`${await one.getAttribute("title")}`);
+      await one.focus();
+      await holdDown("Enter");
+      names.push(`${await one.getAttribute("title")}`);
+      await page.keyboard.press("Space");
+      names.push(`${await one.getAttribute("title")}`);
+      check(
+        `${at}, one button: each press is one step, a held Enter too, and its name says the choice`,
+        names.join(", ") ===
+          "Theme: Dark, Theme: Light, Theme: System, Theme: Dark" &&
+          (await one.getAttribute("aria-label")) === "Theme: Dark" &&
+          (await applied()) === "dark dark",
+        names,
+      );
+    });
+
+    await step("the sidebar's own buttons", async () => {
+      const page = await open(holder.token);
+      try {
+        await page.goto(`${origin}/app`);
+        const fold = 'aside button[aria-label="Collapse sidebar"]';
+        await ready(page, fold);
+        await page.locator(fold).click();
+        const expand = button(page, "Expand sidebar");
+        const folded = await active(expand);
+        await page.keyboard.press("Enter");
+        const opened = await active(page.locator(fold));
+        await page.keyboard.press("Space");
+        check(
+          "the sidebar folds and opens by pointer, Enter and Space, the focus on the button that takes over",
+          folded && opened && (await active(expand)),
+          { folded, opened, focus: await focused(page) },
+        );
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    for (const width of [1280, 390])
+      await step(`sign out, ${width}px`, async () => {
+        const person = await account();
+        const page = await open(person.token, { width, height: 844 });
+        try {
+          await page.goto(`${origin}/app`);
+          const out = `${width === 1280 ? "aside" : "header"} button[aria-label="Sign out"]`;
+          await ready(page, out);
+          const sent = await hold(page, /\/api\/identity\/logout$/);
+          await page.locator(out).dblclick();
+          await sent.came(1);
+          await settle(200);
+          const busy =
+            (await page.locator(out).isDisabled()) &&
+            (await page.locator(out).getAttribute("aria-busy")) === "true";
+          sent.answer();
+          await page.waitForURL(`${origin}/identity/login`);
+          const left = await count(
+            "SELECT count(*) AS n FROM sessions WHERE user_id = $1 AND revoked_at IS NULL",
+            [person.id],
+          );
+          check(
+            `${width}px: a double click on Sign out signs out once, the button busy meanwhile`,
+            busy && sent.count() === 1 && left === 0,
+            { busy, sent: sent.count(), left },
+          );
+        } finally {
+          await page.context().close();
+        }
+      });
+
+    await onBoth("Strip order", holder.token, async (page, at) => {
+      const name = "Order the strips by";
+      // The places along the first record's ruler, in the order drawn.
+      const ruler = (from: Page) =>
+        from.evaluate<string>(
+          `[...document.querySelectorAll('[role="group"][aria-label^="AS64520 "] > div.mt-2 > div')].map((tick) => tick.title).join()`,
+        );
+      const other = await open(null, {}, page);
+      for (const each of [page, other]) {
+        await each.goto(`${origin}/app`);
+        await until(() =>
+          each.evaluate<boolean>(
+            `Object.keys(document.querySelector('[aria-label="${name}"] [role="radio"]')).some((key) => key.startsWith("__reactProps"))`,
+          ),
+        );
+      }
+      const address = await ruler(page);
+      const steps = await workSwitch(page, name, ["Address", "Location"]);
+      const place = await ruler(page);
+      check(
+        `${at} by pointer and keys; the chosen one again does nothing`,
+        all(steps) && place !== address,
+        { steps, address, place },
+      );
+      const follows = async (chosen: string, drawn: string) =>
+        until(
+          async () =>
+            (await standing(other, name)) ===
+              `${chosen} ${chosen} ${chosen} -` &&
+            (await ruler(other)) === drawn,
+        );
+      const there = await follows("Location", place);
+      await page.getByRole("radio", { name: "Address", exact: true }).click();
+      check(
+        `${at} reaches another tab: its thumb and its strips change together`,
+        there && (await follows("Address", address)),
+        { there, now: await standing(other, name), ruler: await ruler(other) },
+      );
+    });
+
+    const keeper = await account("platform_admin");
+    await onBoth("Encryption", keeper.token, async (page, at) => {
+      await page.goto(`${origin}/admin/settings`);
+      const name = "Encryption";
+      await ready(
+        page,
+        '[aria-label="Encryption"] [role="radio"]:last-of-type',
+      );
+      writes.length = 0;
+      const steps = await workSwitch(page, name, ["TLS", "STARTTLS"]);
+      const portField = page.getByLabel("Port", { exact: true });
+      const follows = await portField.inputValue();
+      // The other kind's port, which choosing a kind would change, stays when
+      // the chosen one is pressed again.
+      await portField.fill("465");
+      await page.getByRole("radio", { name: "STARTTLS", exact: true }).click();
+      check(
+        `${at} by pointer and keys, Enter choosing without submitting the form; the chosen one again does nothing`,
+        all(steps) &&
+          follows === "587" &&
+          (await portField.inputValue()) === "465" &&
+          writes.length === 0 &&
+          (await page.locator('main [aria-invalid="true"]').count()) === 0,
+        { steps, follows, port: await portField.inputValue(), writes },
+      );
+      for (const [label, value] of [
+        ["SMTP server", "smtp.example.test"],
+        ["Username", "geofeed"],
+        ["SMTP password", "not a real one"],
+        ["From", "geofeed@example.test"],
+        ["Port", "587"],
+      ])
+        await page.getByLabel(label, { exact: true }).fill(value);
+      const test = await hold(page, /\/api\/admin\/settings\/email\/test$/);
+      const halves = () =>
+        page.evaluate<string>(
+          `[...document.querySelectorAll('[aria-label="Encryption"] [role="radio"]')].map((half) => half.disabled + " " + getComputedStyle(half).opacity).join()`,
+        );
+      await button(page, "Send test email").click();
+      await test.came(1);
+      const busy = await until(
+        async () => (await halves()) === "true 0.5,true 0.5",
+      );
+      const during = await standing(page, name);
+      const after = await failing(async () => {
+        test.answer({ status: 503 });
+        return until(async () => (await halves()) === "false 1,false 1");
+      });
+      check(
+        `${at} stands still while a test runs, both halves unavailable, and works again after it`,
+        busy && during === "STARTTLS - STARTTLS -" && after,
+        { busy, during, now: await halves() },
+      );
+    });
+
+    await onBoth("the network row", holder.token, async (page, at) => {
+      await page.goto(`${origin}/app`);
+      const sync = button(page, "Sync AS64520 from the registry");
+      await ready(page, '[aria-label="Sync AS64520 from the registry"]');
+      const asked = await hold(page, /\/prefix-sync$/);
+      const confirmed = await hold(page, /\/candidates\/c1\/confirm$/);
+      const cancelled = await hold(page, /\/candidates\/c1\/cancel$/);
+      const candidate = {
+        id: "c1",
+        affected: 6,
+        recordRevision: 1,
+        inputDigest: "d",
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      };
+      const found = {
+        sync: { added: 0, refreshed: 0, deactivated: 0, candidate },
+      };
+      const says = (text: string | RegExp) =>
+        until(() => page.getByText(text).first().isVisible());
+      await sync.dblclick();
+      await asked.came(1);
+      await settle(150);
+      const syncing =
+        asked.count() === 1 &&
+        (await sync.isDisabled()) &&
+        (await sync.getAttribute("aria-busy")) === "true";
+      asked.answer({ data: found });
+      const confirm = button(page, "Confirm");
+      await confirm.waitFor();
+      await confirm.dblclick();
+      await confirmed.came(1);
+      await settle(150);
+      const confirming =
+        confirmed.count() === 1 &&
+        (await confirm.isDisabled()) &&
+        (await button(page, "Cancel").isDisabled()) &&
+        (await sync.isDisabled());
+      const refused = await failing(async () => {
+        confirmed.answer({ status: 503 });
+        return until(
+          async () =>
+            (await confirm.count()) === 0 && !(await sync.isDisabled()),
+        );
+      });
+      await sync.focus();
+      await page.keyboard.press("Enter");
+      await asked.came(2);
+      asked.answer({ data: found });
+      await confirm.waitFor();
+      await confirm.click();
+      await confirmed.came(2);
+      confirmed.answer({ data: { confirmed: { deactivated: 6 } } });
+      const done = await says("6 prefixes deactivated.");
+      await sync.click();
+      await asked.came(3);
+      asked.answer({ data: found });
+      await button(page, "Cancel").dblclick();
+      await cancelled.came(1);
+      await settle(150);
+      const once = cancelled.count() === 1;
+      cancelled.answer({});
+      check(
+        `${at}: Sync, Confirm and Cancel each act once for a double click, stand down together, and a refusal frees them`,
+        syncing && confirming && refused && done && once,
+        { syncing, confirming, refused, done, once },
+      );
+
+      // Blocked: the button itself still takes the pointer, or the browser would
+      // not show its title.
+      const blocked = page.getByRole("button", {
+        name: "Sync AS64521 from the registry",
+        exact: true,
+      });
+      const target = await blocked.evaluate((element) => {
+        element.scrollIntoView({ block: "center" });
+        const { x, y, width, height } = element.getBoundingClientRect();
+        const middle = { x: x + width / 2, y: y + height / 2 };
+        const hit = document.elementFromPoint(middle.x, middle.y);
+        return {
+          ...middle,
+          title: hit?.closest("[title]") === element && element.title,
+        };
+      });
+      writes.length = 0;
+      await page.mouse.click(target.x, target.y);
+      await settle(150);
+      check(
+        `${at} of a blocked record says why it cannot sync, and a click sends nothing`,
+        target.title === "Unavailable while blocked" &&
+          (await blocked.isDisabled()) &&
+          writes.length === 0,
+        { target, writes },
+      );
+    });
+
+    await onBoth("the pending card", holder.token, async (page, at) => {
+      const jobs = await hold(page, /\/feed-jobs$/);
+      const restores = await hold(page, /\/restore$/);
+      await page.goto(`${origin}/app`);
+      const publish = button(page, "Publish v3");
+      await until(async () => !(await publish.isDisabled()), 10_000);
+      const link = button(page, "Copy the public link");
+      await link.click();
+      const said = await until(
+        async () => (await button(page, "Public link copied").count()) === 1,
+      );
+      const links = await copied(page);
+
+      const close = button(page, "Dismiss notification");
+      await publish.dblclick();
+      await jobs.came(1);
+      await settle(150);
+      const busy =
+        (await button(page, "Publishing…").isDisabled()) &&
+        (await button(page, "Restore v1").isDisabled());
+      const refused = await failing(async () => {
+        jobs.answer({ status: 503 });
+        return until(async () => !(await publish.isDisabled()));
+      });
+      const told = await until(() =>
+        page.getByText("Publish failed.", { exact: true }).isVisible(),
+      );
+      await close.click();
+      const closedByClick = await until(
+        async () => (await close.count()) === 0,
+      );
+      check(
+        `${at}: the link is copied; a double click publishes once; a refusal says so and frees the button; the toast closes`,
+        said &&
+          links.length === 1 &&
+          links[0].startsWith(`${origin}/geofeed/`) &&
+          busy &&
+          jobs.count() === 1 &&
+          refused &&
+          told &&
+          closedByClick,
+        { said, links, busy, sent: jobs.count(), refused, told, closedByClick },
+      );
+
+      // The card's own Restore, refused and then not.
+      const restore = button(page, "Restore v1");
+      await restore.dblclick();
+      await restores.came(1);
+      await settle(150);
+      const held =
+        (await button(page, "Restoring…").isDisabled()) &&
+        (await publish.isDisabled());
+      const freed = await failing(async () => {
+        restores.answer({ status: 503 });
+        return until(async () => !(await restore.isDisabled()));
+      });
+      const saidSo = await until(() =>
+        page.getByText("Restore failed.", { exact: true }).isVisible(),
+      );
+      await restore.focus();
+      await page.keyboard.press("Enter");
+      await restores.came(2);
+      restores.answer({});
+      const served = await until(() =>
+        page
+          .getByText("The public link now serves v1.", { exact: true })
+          .isVisible(),
+      );
+      check(
+        `${at}: its Restore acts once for a double click, a refusal says so and frees both buttons, and Enter restores`,
+        held && restores.count() === 2 && freed && saidSo && served,
+        { held, sent: restores.count(), freed, saidSo, served },
+      );
+
+      // Published this time, so the toast offers the version before it.
+      await page.route(/\/feed-versions$/, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              versions: [
+                { id: randomUUID(), version: 3, current: true },
+                ...versions,
+              ],
+            },
+          }),
+        }),
+      );
+      await publish.focus();
+      await page.keyboard.press("Enter");
+      await jobs.came(2);
+      jobs.answer({
+        status: 202,
+        data: {
+          job: {
+            id: randomUUID(),
+            state: "succeeded",
+            receivedAt: new Date().toISOString(),
+            deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+            failureCode: null,
+            versionId: null,
+          },
+        },
+      });
+      const undo = page.locator('div[role="status"] button').first();
+      await until(async () => (await undo.innerText()) === "Restore v2");
+      const offer = await undo.innerText();
+      await undo.dblclick();
+      await restores.came(3);
+      await settle(150);
+      const restoring =
+        restores.count() === 3 &&
+        (await button(page, "Restoring…").isDisabled());
+      restores.answer({});
+      const restored = await until(() =>
+        page
+          .getByText("The public link now serves v2.", { exact: true })
+          .isVisible(),
+      );
+      await close.focus();
+      await page.keyboard.press("Enter");
+      check(
+        `${at}: Publish by Enter; its toast's Restore acts once for a double click, and Enter closes the toast`,
+        offer === "Restore v2" &&
+          restoring &&
+          restored &&
+          (await until(async () => (await close.count()) === 0)),
+        { offer, restoring, restored },
+      );
+    });
+
+    // A blocked record never holds the pending card, so no page draws its link
+    // unavailable: the component itself, on an empty page, beside one in use.
+    await step("a blocked record's public link", async () => {
+      const { outputFiles } = await build({
+        stdin: {
+          contents: `
+            import { createRoot } from "react-dom/client";
+            import { FeedUrlCopy } from "@/components/app/feed-url-copy";
+            createRoot(document.getElementById("root")).render(<>
+              <FeedUrlCopy url="blocked" disabled />
+              <FeedUrlCopy url="in use" />
+            </>);`,
+          resolveDir: process.cwd(),
+          loader: "tsx",
+        },
+        bundle: true,
+        write: false,
+        jsx: "automatic",
+        define: { "process.env.NODE_ENV": '"production"' },
+      });
+      const page = await open(null);
+      try {
+        await page.addInitScript(recorder);
+        await page.route(/\/public-links(\.js)?$/, (route) =>
+          route.fulfill(
+            route.request().url().endsWith(".js")
+              ? {
+                  status: 200,
+                  contentType: "text/javascript",
+                  body: outputFiles[0].text,
+                }
+              : {
+                  status: 200,
+                  contentType: "text/html",
+                  body: '<!doctype html><title>Public links</title><div id="root"></div><script src="/public-links.js"></script>',
+                },
+          ),
+        );
+        await page.goto(`${origin}/public-links`);
+        const blocked = button(page, "Public link unavailable while blocked");
+        await blocked.waitFor();
+        const at = await blocked.boundingBox();
+        assert.ok(at);
+        await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+        await blocked.focus();
+        const focus = await active(blocked);
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+        await settle(200);
+        await button(page, "Copy the public link").click();
+        await until(async () => (await copied(page)).length > 0);
+        const texts = await copied(page);
+        check(
+          "a blocked record's public link copies nothing by click, Enter or Space, takes the focus and says why in its title; the one in use copies",
+          focus &&
+            texts.join() === "in use" &&
+            (await blocked.getAttribute("title")) ===
+              "Unavailable while blocked" &&
+            (await blocked.getAttribute("disabled")) === null,
+          { focus, texts },
+        );
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    await onBoth("the strip's card", holder.token, async (page, at) => {
+      await page.goto(`${origin}/app`);
+      const strip = page.getByRole("group", { name: /^AS64520 address space/ });
+      const copy = page.getByRole("button", { name: /^(Copy line|Copied)$/ });
+      await strip.waitFor();
+      await until(async () => {
+        await strip.focus();
+        await page.keyboard.press("Home");
+        await page.keyboard.press("Enter");
+        return until(() => copy.isVisible(), 500);
+      }, 10_000);
+      const first = await copy.innerText();
+      await copy.click();
+      const done = await until(
+        async () => (await copy.innerText()) === "Copied",
+      );
+      const again = await until(
+        async () => (await copy.innerText()) === "Copy line",
+      );
+      await copy.focus();
+      await page.keyboard.press("Enter");
+      const byKey = await until(async () => (await copied(page)).length === 2);
+      check(
+        `${at}: Copy line copies the block's line by pointer and by Enter, and says so for a moment`,
+        first === "Copy line" &&
+          done &&
+          again &&
+          byKey &&
+          (await copied(page)).every(
+            (line) => line === "198.18.20.0/24,HK,,Kwai Chung,",
+          ),
+        { first, done, again, copied: await copied(page) },
+      );
+    });
+
+    await onBoth("the sortable headers", holder.token, async (page, at) => {
+      await page.goto(`${origin}/manage/asns/${serving}`);
+      const placesNow = () =>
+        page.evaluate<string>(
+          `[...document.querySelectorAll("main table tbody tr")].map((tr) => /Kwai Chung|Ashburn/.exec(tr.innerText)?.[0]).join()`,
+        );
+      const order = () =>
+        page.evaluate<string>(
+          `[...document.querySelectorAll("main table thead th[aria-sort]")].map((th) => th.innerText.trim() + " " + th.getAttribute("aria-sort")).join()`,
+        );
+      const [kwai, ashburn] = ["Kwai Chung", "Ashburn"];
+      const byNetwork = [kwai, ashburn, kwai, ashburn, kwai, ashburn].join();
+      const grouped = [
+        [kwai, kwai, kwai, ashburn, ashburn, ashburn].join(),
+        [ashburn, ashburn, ashburn, kwai, kwai, kwai].join(),
+      ];
+      await until(async () => (await placesNow()) === byNetwork);
+      const header = (label: string) =>
+        page.locator("main table thead button").filter({ hasText: label });
+      const seen: string[] = [];
+      const sorted = async (
+        press: () => Promise<void>,
+        state: string,
+        rows: string,
+      ) => {
+        await press();
+        await until(
+          async () => (await order()) === state && (await placesNow()) === rows,
+        );
+        seen.push(`${await order()}: ${await placesNow()}`);
+      };
+      await sorted(
+        () => header("Location").click(),
+        "Location ascending",
+        grouped[0],
+      );
+      await sorted(
+        async () => {
+          await header("Location").focus();
+          await page.keyboard.press("Enter");
+        },
+        "Location descending",
+        grouped[1],
+      );
+      await sorted(
+        async () => {
+          await header("Network").focus();
+          await page.keyboard.press("Space");
+        },
+        "Network ascending",
+        byNetwork,
+      );
+      check(
+        `${at} sort by pointer, Enter and Space`,
+        seen.join("; ") ===
+          [
+            `Location ascending: ${grouped[0]}`,
+            `Location descending: ${grouped[1]}`,
+            `Network ascending: ${byNetwork}`,
+          ].join("; "),
+        seen,
+      );
+    });
+
+    await onBoth("the sign-in sentence", null, async (page, at) => {
+      await page.goto(`${origin}/identity/login`);
+      await ready(page, "#login-email");
+      const email = page.locator("#login-email");
+      const secret = page.locator("#login-password");
+      const known = () =>
+        page.evaluate<string>(
+          `[...document.querySelectorAll("form input")].map((field) => [field.id, field.name, field.type, field.getAttribute("autocomplete")].join(" ")).join(", ")`,
+        );
+      const fields = await known();
+      const sizes = [await email.getAttribute("size")];
+      await email.fill("someone.with.a.rather.long.address@example.test");
+      sizes.push(await email.getAttribute("size"));
+      await secret.fill(password);
+      writes.length = 0;
+      const show = button(page, "Show password");
+      await show.click();
+      const shown = await known();
+      await button(page, "Hide password").focus();
+      await page.keyboard.press("Enter");
+      const hidden = await known();
+      check(
+        `${at}: a password manager still knows both fields, a blank grows with its text, and the eye shows and hides the password without submitting`,
+        fields ===
+          "login-email email email email, login-password password password current-password" &&
+          sizes.join() === "15,26" &&
+          shown ===
+            "login-email email email email, login-password password text current-password" &&
+          hidden === fields &&
+          (await secret.inputValue()) === password &&
+          writes.length === 0,
+        { fields, sizes, shown, hidden, writes },
+      );
+
+      const sent = await hold(page, /\/api\/identity\/login$/);
+      const arrow = page.locator('form button[type="submit"]');
+      await arrow.dblclick();
+      await sent.came(1);
+      await settle(150);
+      const busy =
+        (await arrow.isDisabled()) &&
+        (await arrow.getAttribute("aria-label")) === "Signing in…";
+      const refused = await failing(async () => {
+        sent.answer({ status: 401 });
+        return until(async () => !(await arrow.isDisabled()));
+      });
+      const said = await until(() =>
+        page.getByText("Email or password is incorrect.").isVisible(),
+      );
+      const turns: boolean[] = [];
+      for (const [link, lead] of [
+        ["Create account", "Create an account for"],
+        ["Forgot password", "Send a reset link to"],
+        ["Resend verification", "Send a new verification link to"],
+      ]) {
+        await button(page, link).click();
+        const there = await until(() =>
+          page.getByText(lead, { exact: true }).isVisible(),
+        );
+        await button(page, "Back to sign in").focus();
+        await page.keyboard.press("Enter");
+        turns.push(
+          there &&
+            (await until(() =>
+              page.getByText("Sign in as", { exact: true }).isVisible(),
+            )),
+        );
+      }
+      check(
+        `${at}: a double click on the arrow asks once, a refusal frees it, and the links turn to their sentence and back`,
+        busy && sent.count() === 1 && refused && said && turns.every(Boolean),
+        { busy, sent: sent.count(), refused, said, turns },
+      );
+    });
+
+    // The three boxes that say recovery codes are saved: each way of ticking
+    // one toggles it once.
+    const tick = async (page: Page, words: string) => {
+      const box = page.getByRole("checkbox", { name: words, exact: true });
+      const seen = [await box.isChecked()];
+      await box.click();
+      seen.push(await box.isChecked());
+      await page.getByText(words, { exact: true }).click();
+      seen.push(await box.isChecked());
+      await box.focus();
+      await page.keyboard.press("Space");
+      seen.push(await box.isChecked());
+      return seen.join() === "false,true,false,true";
+    };
+    const issued = Array.from({ length: 10 }, (_, i) =>
+      Array(4).fill(String(i).repeat(8)).join("-"),
+    );
+    const uri =
+      "otpauth://totp/Geofeed:walk?secret=JBSWY3DPEHPK3PXP&issuer=Geofeed&algorithm=SHA1&digits=6&period=30";
+    const enrolling = {
+      enrollment: true,
+      totp: false,
+      passkey: false,
+      management: false,
+      recovery: false,
+    };
+    const begun = {
+      challenge: "c",
+      action: "setup",
+      uri,
+      recoveryCodes: issued,
+    };
+
+    await onBoth("two-step at sign-in", null, async (page, at) => {
+      await reply(page, /\/api\/identity\/login$/, {
+        purpose: "password_verified",
+      });
+      await reply(page, /\/api\/identity\/mfa\/actions$/, enrolling);
+      await page.goto(`${origin}/identity/login`);
+      await ready(page, "#login-email");
+      await page.locator("#login-email").fill("walk@example.test");
+      await page.locator("#login-password").fill(password);
+      await page.keyboard.press("Enter");
+      const started = await hold(page, /\/api\/identity\/mfa\/begin$/);
+      const other = button(page, "Set up an authenticator app instead");
+      await other.dblclick();
+      await started.came(1);
+      await settle(150);
+      const busy = await other.isDisabled();
+      started.answer({ data: begun });
+      const digits = page.locator("#login-mfa-code");
+      await digits.waitFor();
+
+      // Backwards from the blank, by keyboard: the box, Copy, Copy setup link.
+      const copyCodes = button(page, "Copy");
+      const copyLink = button(page, "Copy setup link");
+      await digits.focus();
+      const rings = [
+        (await tabTo(page, copyCodes, "Shift+Tab")) &&
+          (await contractRing(page)),
+        (await tabTo(page, copyLink, "Shift+Tab")) &&
+          (await contractRing(page)),
+      ];
+      await page.keyboard.press("Enter");
+      const linkSaid = await until(
+        async () => (await button(page, "Copied").count()) === 1,
+      );
+      await copyCodes.click();
+      const codesSaid =
+        (await until(async () => (await copyLink.count()) === 1)) &&
+        (await button(page, "Copied").count()) === 1;
+      const texts = await copied(page);
+      check(
+        `${at}: the other way starts once; Copy setup link and Copy copy theirs, say so, and wear the contract's focus ring`,
+        busy &&
+          started.count() === 1 &&
+          rings.every(Boolean) &&
+          linkSaid &&
+          codesSaid &&
+          texts.join() === [uri, issued.join("\n")].join(),
+        {
+          busy,
+          started: started.count(),
+          rings,
+          linkSaid,
+          codesSaid,
+          texts: texts.length,
+        },
+      );
+
+      const verified = await hold(page, /\/api\/identity\/mfa\/setup$/);
+      const arrow = page.locator('form button[type="submit"]');
+      await digits.fill("123456");
+      const stays = await until(() =>
+        page
+          .getByText("Save your recovery codes before continuing.")
+          .isVisible(),
+      );
+      const shut = verified.count();
+      const ticked = await tick(page, "I saved these codes");
+      await arrow.dblclick();
+      await verified.came(1);
+      await settle(150);
+      const verifying =
+        (await arrow.isDisabled()) &&
+        (await button(page, "Back").isDisabled()) &&
+        verified.count() === 1;
+      verified.answer({ data: { purpose: "full", recoveryCodes: issued } });
+
+      // The codes once more, with the page's one full-width button.
+      const go = button(page, "Continue");
+      await go.waitFor();
+      const waits = await go.isDisabled();
+      const tickedAgain = await tick(page, "I saved these codes");
+      const box = page.getByRole("checkbox", { name: "I saved these codes" });
+      // It still reads Copied from the step before.
+      const copyAgain = button(page, /^Cop(y|ied)$/);
+      const forward =
+        (await tabTo(page, go, "Tab")) && (await contractRing(page));
+      await box.focus();
+      const back =
+        (await tabTo(page, copyAgain, "Shift+Tab")) &&
+        (await contractRing(page));
+      await page.keyboard.press("Space");
+      const third = await until(async () => (await copied(page)).length === 3);
+      await page.context().addCookies([
+        {
+          name: "geofeed_pg_session",
+          value: holder.token,
+          url: origin,
+          httpOnly: true,
+          secure: true,
+          sameSite: "Lax",
+        },
+      ]);
+      await go.dblclick();
+      await page.waitForURL(`${origin}/app`);
+      check(
+        `${at}: each box toggles once by pointer, words and Space; the step after it stays shut until then and acts once; Copy and Continue wear the ring`,
+        stays &&
+          shut === 0 &&
+          ticked &&
+          verifying &&
+          waits &&
+          tickedAgain &&
+          forward &&
+          back &&
+          third,
+        {
+          stays,
+          shut,
+          ticked,
+          verifying,
+          waits,
+          tickedAgain,
+          forward,
+          back,
+          third,
+        },
+      );
+    });
+
+    await onBoth("/identity/mfa", null, async (page, at) => {
+      await reply(page, /\/api\/identity\/mfa\/actions$/, enrolling);
+      await reply(page, /\/api\/identity\/mfa\/begin$/, begun);
+      await page.goto(`${origin}/identity/mfa`);
+      await button(page, "Set up an authenticator app").click();
+      const link = page.getByLabel("Authenticator setup", { exact: true });
+      await link.waitFor();
+      await link.focus();
+      await page.keyboard.type("x");
+      const text = await link.evaluate((element) => {
+        const field = element as HTMLTextAreaElement;
+        field.select();
+        return [
+          field.tagName,
+          field.readOnly,
+          field.selectionEnd === field.value.length,
+        ].join();
+      });
+      const verify = button(page, "Verify");
+      const waits = await verify.isDisabled();
+      const ticked = await tick(page, "I saved my recovery codes");
+      check(
+        `${at}: the setup link can be selected and not changed; the box toggles once by pointer, words and Space, and Verify waits for it`,
+        text === "TEXTAREA,true,true" &&
+          (await link.inputValue()) === uri &&
+          waits &&
+          ticked &&
+          !(await verify.isDisabled()) &&
+          (await noSideScroll(page)),
+        { text, waits, ticked },
+      );
     });
 
     /* ---- Before the scripts, and on a phone ---- */

@@ -1,12 +1,13 @@
 "use client";
 
-import {
-  useLayoutEffect,
-  useRef,
-  useSyncExternalStore,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+  SegmentedControlThumb,
+} from "@/components/ui/segmented-control";
 import {
   chooseTheme,
   nextTheme,
@@ -35,11 +36,6 @@ const choices: { value: ThemeChoice; label: string; Icon: typeof Sun }[] = [
   { value: "system", label: "System", Icon: Monitor },
 ];
 
-// DESIGN.md "Components · Button": the only qualified focus indicator is the
-// 2px solid accent ring; the accent-soft halo is decoration.
-const focusRing =
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-[6px] focus-visible:ring-accent-soft";
-
 const useTheme = () =>
   useSyncExternalStore(
     themeStore.subscribe,
@@ -58,8 +54,8 @@ export function ThemeButton({
   const theme = useTheme();
   const name = `Theme: ${choices.find(({ value }) => value === theme)!.label}`;
   return (
-    <button
-      type="button"
+    <Button
+      variant="bare"
       aria-label={name}
       title={name}
       // A held Enter would click over and over, and the page would flash.
@@ -86,78 +82,48 @@ export function ThemeButton({
           />
         ))}
       </span>
-    </button>
+    </Button>
   );
 }
 
 /*
- * The three buttons: a radio group in the Strip order's look (the track, the
- * white thumb). Tab stops on the chosen one; the arrow keys move to the next,
- * choose it and focus it.
+ * The three buttons, on the shared segmented control. Which one is chosen is
+ * drawn by globals.css, the thumb by `--theme-at` and the icon's ink by
+ * `data-theme-pick`: until React has run, the control itself still takes System
+ * for the chosen one. So the item's own ink for that is taken back here.
  */
 function ThemePicker() {
   const theme = useTheme();
-  const items = useRef<(HTMLButtonElement | null)[]>([]);
-
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const step =
-      event.key === "ArrowRight" || event.key === "ArrowDown"
-        ? 1
-        : event.key === "ArrowLeft" || event.key === "ArrowUp"
-          ? -1
-          : 0;
-    if (step === 0) return;
-    event.preventDefault();
-    // One step a press: a held key would flash the page from look to look.
-    if (event.repeat) return;
-    const from = items.current.indexOf(event.target as HTMLButtonElement);
-    const next = (from + step + choices.length) % choices.length;
-    chooseTheme(choices[next].value);
-    items.current[next]?.focus();
-  };
-
   return (
-    <div
-      role="radiogroup"
+    <SegmentedControl
+      value={theme}
+      onValueChange={chooseTheme}
       aria-label="Theme"
-      onKeyDown={onKeyDown}
-      className="relative grid shrink-0 grid-cols-3 rounded-md bg-toggle-track p-0.5"
     >
-      <span
-        aria-hidden="true"
+      <SegmentedControlThumb
+        at="var(--theme-at)"
         data-theme-thumb=""
-        className="absolute bottom-0.5 left-0.5 top-0.5 w-7 rounded-sm bg-card shadow-control transition-transform duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)]"
-        style={{ transform: "translateX(calc(var(--theme-at) * 100%))" }}
+        className="duration-[240ms]"
       />
-      {choices.map(({ value, label, Icon }, index) => {
-        const checked = value === theme;
-        return (
-          <button
-            key={value}
-            ref={(element) => {
-              items.current[index] = element;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            aria-label={label}
-            title={label}
-            tabIndex={checked ? 0 : -1}
-            data-theme-pick={value}
-            onClick={() => {
-              if (!checked) chooseTheme(value);
-            }}
-            className={cn(
-              "relative flex h-6 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[120ms] hover:text-foreground",
-              focusRing,
-            )}
-          >
-            <Icon aria-hidden="true" className="size-3.5" />
-          </button>
-        );
-      })}
-    </div>
+      {choices.map(({ value, label, Icon }) => (
+        <SegmentedControlItem
+          key={value}
+          value={value}
+          aria-label={label}
+          title={label}
+          data-theme-pick={value}
+          // One step a press: a held key would flash the page from look to look.
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey) return;
+            if (event.repeat && event.key.startsWith("Arrow"))
+              event.preventDefault();
+          }}
+          className="h-6 w-7 data-checked:text-muted-foreground data-checked:hover:text-foreground"
+        >
+          <Icon aria-hidden="true" className="size-3.5" />
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
   );
 }
 

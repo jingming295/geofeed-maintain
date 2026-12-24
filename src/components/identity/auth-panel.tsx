@@ -11,6 +11,7 @@ import {
   sentenceLink,
   sentenceText,
 } from "@/components/identity/sentence";
+import { Button } from "@/components/ui/button";
 import { tooManyAttemptsMessage } from "@/modules/shared/retry-after";
 
 export type AuthMode =
@@ -226,9 +227,9 @@ export function AuthPanel({
             {config.note}
           </p>
         )}
-        <button type="button" onClick={onBack} className={sentenceLink}>
+        <Button variant="bare" onClick={onBack} className={sentenceLink}>
           Back to sign in
-        </button>
+        </Button>
       </div>
     </div>
   );

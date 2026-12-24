@@ -29,6 +29,7 @@ import { IntentLink } from "@/components/app/intent-link";
 import { sheetKey } from "@/components/app/page-turn";
 import { Mark } from "@/components/app/mark";
 import { ThemeButton, ThemeSwitch } from "@/components/app/theme-switch";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
@@ -385,8 +386,8 @@ export function AppShell({
   // The footer copy fades with the collapse like every other trailing label;
   // its slot stays at the right edge in both states.
   const renderSignOut = (className: string, hiddenByCollapse = false) => (
-    <button
-      type="button"
+    <Button
+      variant="bare"
       onClick={() => void signOut()}
       disabled={signingOut}
       aria-label="Sign out"
@@ -401,7 +402,7 @@ export function AppShell({
       ) : (
         <LogOut aria-hidden="true" className="size-3.5" />
       )}
-    </button>
+    </Button>
   );
 
   return (
@@ -497,8 +498,8 @@ export function AppShell({
       >
         <div className="flex h-6 items-center gap-1.5">
           {collapsed ? (
-            <button
-              type="button"
+            <Button
+              variant="bare"
               ref={expandRef}
               onClick={() => setSidebar(false)}
               aria-label="Expand sidebar"
@@ -518,7 +519,7 @@ export function AppShell({
                   className="absolute size-4 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 group-focus-visible:opacity-100"
                 />
               </span>
-            </button>
+            </Button>
           ) : (
             <span className="flex h-6 w-9 shrink-0 items-center justify-center">
               <Mark />
@@ -531,8 +532,8 @@ export function AppShell({
             geofeed
             <span className="font-normal text-ink-tertiary">/maintain</span>
           </p>
-          <button
-            type="button"
+          <Button
+            variant="bare"
             ref={collapseRef}
             onClick={() => setSidebar(true)}
             aria-label="Collapse sidebar"
@@ -543,7 +544,7 @@ export function AppShell({
             className={cn(iconButton, fade)}
           >
             <PanelLeftClose aria-hidden="true" className="size-3.5" />
-          </button>
+          </Button>
         </div>
 
         <nav aria-label="Main" className="relative mt-8 space-y-px">

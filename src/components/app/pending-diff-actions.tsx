@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useRouter } from "next/navigation";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/app/toast";
 import { call } from "@/lib/client/api";
@@ -412,8 +413,8 @@ export function PendingDiffActions({
       {restorable || publishable ? (
         <div className="ledger-pop ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
           {restorable ? (
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={() => void runRestore(restorable.id, restorable.version)}
               disabled={disabled}
               className={cn(quietButton, focusRing)}
@@ -422,11 +423,11 @@ export function PendingDiffActions({
                 <Spinner className="size-3.5" aria-hidden="true" />
               ) : null}
               {restoring ? "Restoring…" : `Restore v${restorable.version}`}
-            </button>
+            </Button>
           ) : null}
           {publishable ? (
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={() => void runPublish()}
               disabled={disabled}
               className={cn(publishButton, focusRing)}
@@ -439,7 +440,7 @@ export function PendingDiffActions({
                 : nextVersion === null
                   ? "Publish"
                   : `Publish v${nextVersion}`}
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}

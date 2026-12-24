@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { AlertCircle, Check, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /*
@@ -23,6 +24,10 @@ import { cn } from "@/lib/utils";
  * auto-closes. `role="status"` carries the announcement; the entrance is the
  * design system's drop and the exit the shell's existing `ledger-leave`
  * (this provider always renders inside the shell's `.ledger` scope).
+ *
+ * The card and its clock stay written by hand, with the shared Button inside:
+ * UI SDK's Toast queues toasts and stacks them, and here the next one replaces
+ * the one on screen.
  */
 
 // ~4 s base, extended by roughly 1 s per 3 words of copy (UX spine), so long
@@ -212,8 +217,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               ) : null}
             </div>
             {spec.action ? (
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => spec.action?.onClick()}
                 className={cn(
                   "mt-0.5 h-7 shrink-0 rounded-md px-2 text-[12px] font-medium text-primary transition-colors duration-[120ms] hover:bg-accent-soft",
@@ -221,10 +226,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 )}
               >
                 {spec.action.label}
-              </button>
+              </Button>
             ) : null}
-            <button
-              type="button"
+            <Button
+              variant="bare"
               aria-label="Dismiss notification"
               onClick={close}
               className={cn(
@@ -233,7 +238,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               )}
             >
               <X className="size-3.5" />
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}

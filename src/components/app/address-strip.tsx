@@ -17,6 +17,7 @@ import { IntentLink } from "@/components/app/intent-link";
 import { useStripOrder } from "@/components/app/strip-order";
 import { call, MarkedCode } from "@/components/catalog/location-fields";
 import { retiredWord } from "@/components/catalog/location-view";
+import { Button } from "@/components/ui/button";
 import { genericMessage } from "@/modules/catalog/messages";
 import { cn } from "@/lib/utils";
 
@@ -43,6 +44,10 @@ import { cn } from "@/lib/utils";
  * gathered into one run. Every index below — the pin, the hover, the keys, the
  * cells and the card's "#k of N" — counts in the drawn order; only the dense
  * card's read translates it back to the server's address order.
+ *
+ * The strip itself stays written by hand: no shared component draws addresses
+ * as blocks that answer to hovering, scrubbing and the arrow keys. Its card's
+ * Copy line is the shared Button.
  */
 
 /*
@@ -989,9 +994,9 @@ export function AddressStrip({
                   !prefix && "invisible",
                 )}
               >
-                <button
+                <Button
                   ref={copyBtnRef}
-                  type="button"
+                  variant="bare"
                   disabled={!prefix}
                   onClick={copyLine}
                   className={cn(
@@ -1000,7 +1005,7 @@ export function AddressStrip({
                   )}
                 >
                   {copied ? "Copied" : "Copy line"}
-                </button>
+                </Button>
                 <IntentLink
                   href={`/manage/asns/${asnId}${prefix ? `?prefix=${encodeURIComponent(prefix.cidr)}` : ""}`}
                   prefetch={false}

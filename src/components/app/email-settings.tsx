@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
@@ -47,7 +46,6 @@ import {
 } from "@/components/app/email-settings-view";
 import {
   ledgerCard,
-  ledgerFocus,
   noteText,
   PageHeader,
   sectionLabel,
@@ -56,6 +54,11 @@ import { Unfold } from "@/components/app/unfold";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+  SegmentedControlThumb,
+} from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { call, type ApiCall } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
@@ -201,14 +204,9 @@ function LineText({ line }: { line: Line }) {
 }
 
 const modes: SmtpMode[] = ["tls", "starttls"];
-const EASE = "cubic-bezier(0.2,0,0,1)";
 
-/*
- * TLS or STARTTLS, in the look and with the keys of the Strip order toggle
- * (`strip-order.tsx`), 28px high. A third hand-written copy on purpose: ticket
- * 8 moves all three onto one shared control.
- */
-function EncryptionSwitch({
+/** TLS or STARTTLS; its track is as tall as the Port input beside it. */
+export function EncryptionSwitch({
   mode,
   disabled,
   describedBy,
@@ -219,78 +217,25 @@ function EncryptionSwitch({
   describedBy: string;
   onChoose: (mode: SmtpMode) => void;
 }) {
-  const items = useRef<(HTMLButtonElement | null)[]>([]);
-  const at = modes.indexOf(mode);
-
-  const choose = (index: number) => {
-    if (modes[index] !== mode) onChoose(modes[index]);
-  };
-
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const step =
-      event.key === "ArrowRight" || event.key === "ArrowDown"
-        ? 1
-        : event.key === "ArrowLeft" || event.key === "ArrowUp"
-          ? -1
-          : 0;
-    if (step === 0) return;
-    event.preventDefault();
-    const next = (at + step + modes.length) % modes.length;
-    choose(next);
-    items.current[next]?.focus();
-  };
-
   return (
-    <div
-      role="radiogroup"
+    <SegmentedControl
+      value={mode}
+      onValueChange={onChoose}
       aria-label="Encryption"
       aria-describedby={describedBy}
-      onKeyDown={onKeyDown}
-      className="relative inline-grid shrink-0 grid-cols-2 rounded-md bg-toggle-track p-0.5"
     >
-      <span
-        aria-hidden="true"
-        className="absolute bottom-0.5 left-0.5 top-0.5 w-[calc(50%-2px)] rounded-sm bg-card shadow-control transition-transform duration-[120ms] motion-reduce:transition-none"
-        style={{
-          transform: `translateX(${at * 100}%)`,
-          transitionTimingFunction: EASE,
-        }}
-      />
-      {modes.map((each, index) => (
-        <button
+      <SegmentedControlThumb at={modes.indexOf(mode)} />
+      {modes.map((each) => (
+        <SegmentedControlItem
           key={each}
-          ref={(element) => {
-            items.current[index] = element;
-          }}
-          type="button"
-          role="radio"
-          aria-checked={index === at}
-          tabIndex={index === at ? 0 : -1}
+          value={each}
           disabled={disabled}
-          onClick={() => choose(index)}
-          className={cn(
-            "relative inline-flex h-[28px] items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-[12px] transition-colors duration-[120ms] disabled:pointer-events-none disabled:opacity-50",
-            ledgerFocus,
-            index === at
-              ? "font-medium text-foreground"
-              : "text-muted-foreground hover:text-foreground",
-          )}
+          className="h-[28px]"
         >
-          {/* The hidden 500-weight copy holds the width the label takes when
-              checked. */}
-          <span className="grid">
-            <span
-              aria-hidden="true"
-              className="invisible col-start-1 row-start-1 font-medium"
-            >
-              {modeNames[each]}
-            </span>
-            <span className="col-start-1 row-start-1">{modeNames[each]}</span>
-          </span>
-        </button>
+          {modeNames[each]}
+        </SegmentedControlItem>
       ))}
-    </div>
+    </SegmentedControl>
   );
 }
 

@@ -692,7 +692,7 @@ async function main() {
       );
       same(
         "each input: its name, kind and autofill",
-        await page.evaluate(`[...document.querySelectorAll("main form input")].map((input) =>
+        await page.evaluate(`[...document.querySelectorAll('main form input:not([aria-hidden="true"])')].map((input) =>
           [input.getAttribute("aria-label") ?? input.labels[0].textContent, input.type, input.autocomplete].join(", "))`),
         [
           "SMTP server, text, off",
@@ -713,7 +713,7 @@ async function main() {
       );
       same(
         "each input is described by the line under it",
-        await page.evaluate(`[...document.querySelectorAll("main form input")].map((input) => {
+        await page.evaluate(`[...document.querySelectorAll('main form input:not([aria-hidden="true"])')].map((input) => {
           const line = document.getElementById(input.getAttribute("aria-describedby"));
           return !!line && input.closest("dd").contains(line);
         })`),
@@ -1122,7 +1122,7 @@ async function main() {
       same(
         "the SMTP password's input is gone; the one left is the sign-in password's",
         await page.evaluate(
-          `[...document.querySelectorAll("main form input")].map((input) => [input.dataset.at, input.type, input.autocomplete].join(", "))`,
+          `[...document.querySelectorAll('main form input:not([aria-hidden="true"])')].map((input) => [input.dataset.at, input.type, input.autocomplete].join(", "))`,
         ),
         ["currentPassword, password, current-password"],
       );
