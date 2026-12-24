@@ -36,7 +36,8 @@
 // pending card's Publish and Restore; the toast's own two buttons; the strip's
 // Copy line; the sortable headers; the sign-in sentence, its field, arrow and
 // links; two-step at sign-in, its buttons in the one focus ring, and
-// /identity/mfa, each with the box for the saved codes. Two presses count once.
+// /identity/mfa, its setup link in a field's, each with the box for the saved
+// codes. Two presses count once.
 // Scripts held back: the controls already drawn as they will stay, each switch
 // on what this browser remembers. 390px: a list and a dialog inside the screen,
 // no sideways scroll. No page or console error, and no request a page did not
@@ -1720,9 +1721,10 @@ async function main() {
       }
       return false;
     };
-    // DESIGN.md "Components · Button": the qualified focus ring, on what the
-    // keyboard has just reached.
-    const contractRing = (page: Page) =>
+    // DESIGN.md "Components · Button": the qualified focus ring, on what has
+    // the focus. A button's stands off it; a field's is its own border and 1px
+    // round that, and takes 150ms to come.
+    const ringed = (page: Page, worn: string) =>
       page.evaluate<boolean>(`(() => {
         const probe = document.createElement("i");
         probe.style.color = "var(--ring)";
@@ -1730,9 +1732,22 @@ async function main() {
         const accent = getComputedStyle(probe).color;
         probe.remove();
         const s = getComputedStyle(document.activeElement);
-        return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor].join() ===
-          ["solid", "2px", "2px", accent].join();
+        return ${worn};
       })()`);
+    const contractRing = (page: Page) =>
+      ringed(
+        page,
+        `[s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor].join() ===
+          ["solid", "2px", "2px", accent].join()`,
+      );
+    const fieldRing = (page: Page) =>
+      until(() =>
+        ringed(
+          page,
+          `s.outlineStyle === "none" && s.borderTopWidth === "1px" &&
+            s.borderTopColor === accent && s.boxShadow.includes(accent + " 0px 0px 0px 1px,")`,
+        ),
+      );
 
     /*
      * A switch as it stands: the chosen item, the one Tab stop, the item under
@@ -2789,7 +2804,16 @@ async function main() {
       await button(page, "Set up an authenticator app").click();
       const link = page.getByLabel("Authenticator setup", { exact: true });
       await link.waitFor();
-      await link.focus();
+      // The code field has the focus by itself; the link then takes it by
+      // keyboard and by pointer, and wears the same ring.
+      const code = page.locator("#evidence");
+      const rings = [
+        (await active(code)) && (await fieldRing(page)),
+        (await tabTo(page, link, "Shift+Tab")) && (await fieldRing(page)),
+      ];
+      await code.focus();
+      await link.click();
+      rings.push((await active(link)) && (await fieldRing(page)));
       await page.keyboard.type("x");
       const text = await link.evaluate((element) => {
         const field = element as HTMLTextAreaElement;
@@ -2804,14 +2828,15 @@ async function main() {
       const waits = await verify.isDisabled();
       const ticked = await tick(page, "I saved my recovery codes");
       check(
-        `${at}: the setup link can be selected and not changed; the box toggles once by pointer, words and Space, and Verify waits for it`,
-        text === "TEXTAREA,true,true" &&
+        `${at}: the setup link can be selected and not changed, in the focus ring of the code field; the box toggles once by pointer, words and Space, and Verify waits for it`,
+        rings.every(Boolean) &&
+          text === "TEXTAREA,true,true" &&
           (await link.inputValue()) === uri &&
           waits &&
           ticked &&
           !(await verify.isDisabled()) &&
           (await noSideScroll(page)),
-        { text, waits, ticked },
+        { rings, text, waits, ticked },
       );
     });
 

@@ -8,9 +8,8 @@ import { cn } from "@/lib/utils";
 /*
  * Text over several lines. The app has one such box, the authenticator's setup
  * link on `/identity/mfa`, so its look is this component's: a mono value to
- * read and copy, broken wherever it has to be. Focused, it keeps the browser's
- * own box, unlike every other control: ticket 8 moved it here unchanged, and
- * the solid accent ring would be a visible change of its own.
+ * read and copy, broken wherever it has to be. Focused, it is ringed as an
+ * Input is.
  */
 function Textarea({
   className,
@@ -22,7 +21,8 @@ function Textarea({
     <TextareaPrimitive
       data-slot="textarea"
       className={cn(
-        "min-h-24 w-full break-all rounded-lg border border-border bg-card p-2 font-mono text-[11.5px]",
+        "min-h-24 w-full break-all rounded-lg border border-border bg-card p-2 font-mono text-[11.5px] transition-[box-shadow,border-color] duration-150 outline-none",
+        "focus-visible:border-primary focus-visible:shadow-[0_0_0_1px_var(--primary),0_0_0_4px_var(--accent-soft)]",
         className,
       )}
       {...props}
