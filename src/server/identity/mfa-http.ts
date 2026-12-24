@@ -25,9 +25,9 @@ import {
 /*
  * An erase that failed: 503 like every fault, and one line for the operator,
  * because nobody else can tell what went wrong with somebody's delete. The line
- * carries the error's code (a SQLSTATE, or a network error's) or its class,
- * never the account. `outcome_unknown` is the one answer that does not mean
- * "nothing changed", so the page can tell the two apart.
+ * carries the error's code or its class (`faultCode`), never the account.
+ * `outcome_unknown` is the one answer that does not mean "nothing changed", so
+ * the page can tell the two apart.
  */
 function eraseFailureResponse(
   error: unknown,

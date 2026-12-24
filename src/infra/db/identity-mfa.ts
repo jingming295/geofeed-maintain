@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { PostgresIdentityStore } from "./identity-store";
 import { clearIdentityMaterial } from "./identity-material";
-import { eraseAccount } from "./erase-account";
+import { eraseAccount, rolledBackAtCommit } from "./erase-account";
 import { PostgresCredentials } from "./identity-credentials";
 import { liveSessionUserId } from "./rate-limit";
 import {
@@ -176,12 +176,11 @@ export class PostgresMfa implements MfaService {
     }
     let failure: unknown;
     try {
-      // PostgreSQL answers ROLLBACK to the COMMIT of a failed transaction.
       if ((await tx.query("COMMIT")).command === "COMMIT") {
         tx.release();
         return result;
       }
-      failure = new Error("The erase was rolled back at COMMIT.");
+      failure = rolledBackAtCommit();
     } catch (error) {
       failure = error;
     }

@@ -2,7 +2,7 @@
 
 登录相关操作集中在 `/identity/login`：用 `?mode=register|request-reset|resend-verification|reset-password|verify-email` 在同一页切换；旧的独立入口保留为跳转。所有入口使用 PostgreSQL。旧 SQLite 栈的 `/login`、`/api/auth/*` 和 dashboard 已于 2026-11-21 下线（404）。会话 Cookie 是 `geofeed_pg_session`。
 
-密码登录仅签发 `email_pending` 或 `password_verified` 受限会话。验证邮箱后必须重新输入密码；旧 pending 会话被撤销。私有读取、写入及管理员操作要求真实 MFA 后的 `full` 会话。后续 [TOTP 与恢复码切片](identity-mfa.md) 已提供 `/identity/mfa` 绑定/验证；首管理员由一次性 [bootstrap CLI](bootstrap-admin.md) 创建，邮箱直接算已验证（两步验证照旧），不会提升旧用户。
+密码登录仅签发 `email_pending` 或 `password_verified` 受限会话。验证邮箱后必须重新输入密码；旧 pending 会话被撤销。邮箱算验证过有两种办法：点开验证链接，或用找回密码改好新密码（见 [API 与密码策略](#api-与密码策略)）。私有读取、写入及管理员操作要求真实 MFA 后的 `full` 会话。后续 [TOTP 与恢复码切片](identity-mfa.md) 已提供 `/identity/mfa` 绑定/验证；首管理员由一次性 [bootstrap CLI](bootstrap-admin.md) 创建，邮箱直接算已验证（两步验证照旧），不会提升旧用户。
 
 ## 配置与启动
 
@@ -77,7 +77,7 @@ worker 输出仅包含 processed/sent、`waiting` 和各状态数量，失败存
 
 注册、重新发送和找回的成功提示不区分存在/不存在/不可用账号。一直没验证的账号不会永远占着邮箱：注册满 30 天、手上也没有能用的验证链接时由发布 worker 彻底抹掉，被管理员删除的账号从删除算起也是 30 天，之后同一个邮箱可以重新注册（[account-cleanup.md](account-cleanup.md)）。停用而没有被删除的账号不抹，邮箱一直由它占着。账号还在时再注册一次，提示照旧，但不会寄信。邮箱 trim+lowercase，使用有界 ASCII 邮箱格式。新密码为 12..128 Unicode code points、最多 1024 UTF-8 字节，不 trim，不做 Unicode 规范化；拒绝孤立 surrogate。旧密码登录允许短密码但仍受 1024 字节上限约束。
 
-新凭据使用 Argon2id（19456 KiB、2 次、parallelism=1）；显式支持 legacy_double_sha256（sha256(sha256(plain).hex + 历史固定盐)）与 argon2id_sha256。成功旧密码登录升级为原文 Argon2id。昂贵哈希在事务外完成，用户锁内重新核对刚验证的 hash/scheme/auth_version；变化则拒绝签发。未知账号进行 dummy Argon2 校验。密码重置锁定用户后原子消费 token、更新密码、递增 auth_version、撤销全部会话/token、取消邮件并写审计；任何失败全部回滚。不会修改 MFA 因素。
+新凭据使用 Argon2id（19456 KiB、2 次、parallelism=1）；显式支持 legacy_double_sha256（sha256(sha256(plain).hex + 历史固定盐)）与 argon2id_sha256。成功旧密码登录升级为原文 Argon2id。昂贵哈希在事务外完成，用户锁内重新核对刚验证的 hash/scheme/auth_version；变化则拒绝签发。未知账号进行 dummy Argon2 校验。密码重置锁定用户后原子消费 token、更新密码、递增 auth_version、撤销全部会话/token、取消邮件并写审计；任何失败全部回滚。不会修改 MFA 因素。重置链接只发到账号的邮箱，所以从没验证过的账号改好新密码，就说明邮箱是本人的：同一事务里账号变成 `active`、记为已验证（来源 `email`），审计在 `reset_password` 之外再写一条 `verify_email`。已经验证过的账号，验证时间和来源不变；停用或删除的账号照旧重置不了。
 
 **登录状态下改密码（epic 9 story 4）。** 账号页 `/account` Security 卡 Password 行的 Change 调用 `POST /api/identity/change-password`，请求体只允许 `currentPassword`、`newPassword` 两个键，账号只由会话 Cookie 决定。要求完整会话的 `private_write`：没有会话、已登出、已过期、旧 `auth_version`，或停在两步验证那一步的受限会话，都在限流计数（计入 `invalid-session`）后直接 401，不做 Argon2 计算（epic 9 回顾起；此前受限会话要先校验当前密码再得到 403）；不再要求第二因素（2026-11-13 决定：会话已过两步验证，邮件找回也不要求因素）。新密码按上面的新密码规则（12..128 code points），当前密码只按旧密码登录的边界校验，所以较短的旧密码也能改。与登录同样拆分：当前密码的 Argon2 校验和新密码的哈希都在锁外完成；store 随后在一个事务里按 users → sessions 的锁顺序加锁并复核 `private_write`，锁内的 hash/scheme/auth_version 必须仍是刚验证的那一份（否则 401，什么都不写），然后依次：写入新的 Argon2id 哈希（旧方案账号也就此转为 `argon2id`），像邮件重置一样消费全部未用的身份 token 并取消其待发邮件；`auth_version` 加 1；用 `revokeSessionsExcept` 撤销本账号其他所有会话（不论 purpose，与 Sessions 卡的 "Sign out all other sessions" 同一条语句）；把调用者的会话行原地换成新 token 和新版本，保留其 id、登录时间、设备标签、过期时间与因素证据——不签发新会话、不延长寿命，旧 token 随摘要被替换而失效；写审计 `password_change`（actor 与 target 都是本人，无 metadata）；最后确认这个会话直到最后一次写入仍未过期。任何一步失败整体回滚，旧密码、旧 Cookie 和其他会话都保持原样。它不经过 `authorizedWrite`：那条路径的第二次锁内读取会拒绝版本递增。成功应答为 `{ "code": 0, "message": "Password changed. Other sessions were signed out.", "data": { "revoked": n } }`（没有其他会话时 message 为 "Password changed."），并设置新 Cookie，Expires 与原会话相同。同一账号的两个会话同时改密码时只有一个成功，另一个 401 且什么都不改。不发通知邮件，不改登录、邮件重置、两步验证、因素和恢复码。
 

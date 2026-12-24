@@ -115,7 +115,7 @@ Cookie 是整个浏览器共用的：一个标签页还开着甲账号的账号�
 }
 ```
 
-`error` 是 SQLSTATE、网络错误代码或错误的类名。结果不明时 `event` 是 `delete_outcome_unknown`。被拒绝的请求（密码不对、次数太多等）不写这一行；限流照旧有它自己的一行。
+`error` 是 SQLSTATE、网络错误代码、[清理日志里的那几个词](account-cleanup.md#日志)或错误的类名。结果不明时 `event` 是 `delete_outcome_unknown`。被拒绝的请求（密码不对、次数太多等）不写这一行；限流照旧有它自己的一行。
 
 ## 公开链接与文件
 

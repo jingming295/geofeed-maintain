@@ -542,24 +542,32 @@ export class PostgresCredentials {
       [id, purpose ?? null],
     );
   }
+  /**
+   * A link mailed to the address came back, so it is the account's: a pending
+   * account is active from here, and the audit says when. The caller holds the
+   * users row and has checked that the account is not verified yet.
+   */
+  private async markAddressProven(tx: PoolClient, id: string): Promise<void> {
+    await tx.query(
+      "UPDATE users SET status='active',email_verified_at=clock_timestamp(),verification_source='email',updated_at=clock_timestamp() WHERE id=$1",
+      [id],
+    );
+    await tx.query(
+      "INSERT INTO identity_audit_events(target_user_id,action) VALUES($1,'verify_email')",
+      [id],
+    );
+  }
   async verifyEmail(input: unknown, source: string): Promise<void> {
     const token = await this.tokenInput("verify-email", input, source);
     await this.transaction(async (tx) => {
       const user = await this.consume(tx, token, "verify_email");
       if (user.emailVerifiedAt) throw new IdentityFailure("invalid_request");
-      await tx.query(
-        "UPDATE users SET status='active',email_verified_at=clock_timestamp(),verification_source='email',updated_at=clock_timestamp() WHERE id=$1",
-        [user.id],
-      );
+      await this.markAddressProven(tx, user.id);
       await tx.query(
         "UPDATE sessions SET revoked_at=clock_timestamp() WHERE user_id=$1 AND purpose='email_pending' AND revoked_at IS NULL",
         [user.id],
       );
       await this.revokeTokens(tx, user.id, "verify_email");
-      await tx.query(
-        "INSERT INTO identity_audit_events(target_user_id,action) VALUES($1,'verify_email')",
-        [user.id],
-      );
     });
   }
   async resetPassword(
@@ -575,6 +583,9 @@ export class PostgresCredentials {
         "UPDATE users SET password_hash=$2,credential_scheme='argon2id',auth_version=auth_version+1,updated_at=clock_timestamp() WHERE id=$1",
         [user.id, passwordHash],
       );
+      // The reset link goes to the address only, so it proves what the
+      // verification link proves.
+      if (!user.emailVerifiedAt) await this.markAddressProven(tx, user.id);
       await tx.query(
         "UPDATE sessions SET revoked_at=clock_timestamp() WHERE user_id=$1 AND revoked_at IS NULL",
         [user.id],

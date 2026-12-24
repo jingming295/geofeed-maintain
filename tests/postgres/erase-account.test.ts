@@ -1115,6 +1115,24 @@ test("an erase that fails erases nothing", { timeout: 300_000 }, async (t) => {
         );
         await w.admin.query("DROP TABLE added_later");
         assert.deepEqual(await w.state(), before);
+
+        // The row the erase ends with does not go.
+        await w.admin.query(
+          `CREATE FUNCTION skip_the_row() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RETURN NULL; END $$`,
+        );
+        await w.admin.query(
+          `CREATE TRIGGER skip_erase BEFORE DELETE ON users FOR EACH ROW
+             EXECUTE FUNCTION skip_the_row()`,
+        );
+        await assertFailed(
+          await via.call("passkey", "delete", a.token, good),
+          via,
+          a,
+          { error: "account_gone" },
+        );
+        await w.admin.query("DROP TRIGGER skip_erase ON users");
+        assert.deepEqual(await w.state(), before);
         assert.equal((await w.link(publicId)).status, 200);
         await assertErased(await via.call("passkey", "delete", a.token, good));
       },
@@ -1207,7 +1225,7 @@ test("an erase that fails erases nothing", { timeout: 300_000 }, async (t) => {
           return run();
         });
         await assertFailed(never.response, never.via, never.a, {
-          error: "Error",
+          error: "connection_lost",
         });
         assert.ok(!never.gone);
         assert.deepEqual(await w.state(), never.before);
@@ -1224,7 +1242,7 @@ test("an erase that fails erases nothing", { timeout: 300_000 }, async (t) => {
           return run();
         });
         await assertFailed(ruined.response, ruined.via, ruined.a, {
-          error: "Error",
+          error: "commit_rolled_back",
         });
         assert.ok(!ruined.gone);
         assert.deepEqual(await w.state(), ruined.before);

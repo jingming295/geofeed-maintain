@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
 import { faultCode, logLine } from "../logging/redact";
-import { eraseAccount } from "./erase-account";
+import { eraseAccount, rolledBackAtCommit } from "./erase-account";
 
 /*
  * The clean-up of stale accounts (ticket 11): an account nobody verified and an
@@ -72,9 +72,8 @@ async function eraseIfDue(
   );
   const erase = still.rowCount === 1;
   if (erase) await eraseAccount(tx, account.id, "cleanup");
-  // PostgreSQL answers ROLLBACK to the COMMIT of a failed transaction.
   if ((await tx.query("COMMIT")).command !== "COMMIT")
-    throw new Error("The erase was rolled back at COMMIT.");
+    throw rolledBackAtCommit();
   return erase;
 }
 

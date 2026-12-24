@@ -70,7 +70,7 @@
 
 这条 `UPDATE` 自带状态检查（`WHERE id = $1 AND status = 'disabled' AND deleted_at IS NULL`）：没有行就是 `400`，因此并发或重复点击不会写出第二条审计，也不会把已启用的账号“再启用”一次。它**不**撤销会话（停用已经撤销了全部，它们不会复活）、**不**签发会话、**不**动 `deleted_at`、`role`、`email`、`email_verified_at` 或任何 MFA 材料，也不碰 `user_asns`、`prefixes`、`feed_versions`、`feed_pointers` 与版本文件。
 
-`pending` 仍然是 `pending`：停用前还没验证邮箱的账号，解除停用后回到 `pending` 而不是 `active`——行政操作不能替代邮箱验证。注册早过 30 天的，一小时之内就会被[自动抹掉](account-cleanup.md)，除非本人先重新要一封验证邮件。
+`pending` 仍然是 `pending`：停用前还没验证邮箱的账号，解除停用后回到 `pending` 而不是 `active`——行政操作不能替代邮箱验证。注册早过 30 天的，一小时之内就会被[自动抹掉](account-cleanup.md)，除非本人先重新要一封验证邮件，或用找回密码改好新密码（改好也算验证过邮箱）。
 
 ## 恢复的是什么
 

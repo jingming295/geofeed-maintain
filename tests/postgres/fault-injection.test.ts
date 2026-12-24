@@ -939,6 +939,28 @@ test(
             ].map(faultCode),
             ["23505", "TypeError", "unknown", "unknown"],
           );
+          // The driver's faults that come with no code get a word each, for
+          // the whole message and nothing that merely holds it.
+          assert.deepEqual(
+            [
+              "timeout exceeded when trying to connect",
+              "Connection terminated due to connection timeout",
+              "timeout expired",
+              "Connection terminated unexpectedly",
+              "Client has encountered a connection error and is not queryable",
+              `timeout expired for ${address}`,
+              `${address}: Connection terminated unexpectedly`,
+            ].map((message) => faultCode(new Error(message))),
+            [
+              "connect_timeout",
+              "connect_timeout",
+              "connect_timeout",
+              "connection_lost",
+              "connection_lost",
+              "Error",
+              "Error",
+            ],
+          );
           const counts = {
             erased: 2,
             failed: 1,

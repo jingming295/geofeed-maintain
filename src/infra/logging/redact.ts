@@ -81,15 +81,30 @@ export function faultText(error: unknown): string {
   }
 }
 
+// The database driver (`pg`, `pg-pool`) gives no code to a connect that timed
+// out or to a connection that went away, so each of these messages has a word.
+const driverFaults: ReadonlyMap<string, string> = new Map([
+  ["timeout exceeded when trying to connect", "connect_timeout"],
+  ["Connection terminated due to connection timeout", "connect_timeout"],
+  ["timeout expired", "connect_timeout"],
+  ["Connection terminated unexpectedly", "connection_lost"],
+  [
+    "Client has encountered a connection error and is not queryable",
+    "connection_lost",
+  ],
+]);
+
 /**
  * The same as a code, for a line that may say nothing else about the fault: the
- * error's own code (a SQLSTATE, or a network error's) or its class. A message is
- * never read, so whatever it carries stays out.
+ * error's own code (a SQLSTATE, a network error's or one of ours), else the word
+ * above for its whole message, else its class. The message is only compared,
+ * never put out, so nothing it carries reaches the line.
  */
 export function faultCode(error: unknown): string {
   if (error && typeof error === "object" && "code" in error)
     return String(error.code);
-  return error instanceof Error ? error.name : "unknown";
+  if (!(error instanceof Error)) return "unknown";
+  return driverFaults.get(error.message) ?? error.name;
 }
 
 /** How deep a value is walked before it is replaced by the marker outright. */
@@ -313,8 +328,8 @@ const logFields: Record<LogScope, ReadonlySet<string>> = {
   ]),
   health: new Set(["config", "db", "schema", "uptime", "error"]),
   // Only non-identifying diagnostics of a rate limit or a failed account
-  // delete, whose `error` is the database's or the network's error code and
-  // nothing else: never email, id, raw IP or token.
+  // delete, whose `error` is a `faultCode` and nothing else: never email, id,
+  // raw IP or token.
   identity: new Set([
     "action",
     "buckets",

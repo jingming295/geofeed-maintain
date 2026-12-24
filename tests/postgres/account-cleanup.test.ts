@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import type { Pool, PoolClient, QueryResult } from "pg";
+import { Client, Pool, type PoolClient, type QueryResult } from "pg";
 import {
   loopAccountCleanup,
   runAccountCleanup,
@@ -18,6 +19,7 @@ import { PostgresFeedJobs } from "../../src/infra/db/feed-jobs";
 import { PostgresCredentials } from "../../src/infra/db/identity-credentials";
 import { PostgresIdentityStore } from "../../src/infra/db/identity-store";
 import { migrateConnection } from "../../src/infra/db/migrate";
+import { faultCode } from "../../src/infra/logging/redact";
 import { MailOutbox } from "../../src/infra/mail/outbox";
 import { catalogRows } from "./catalog-fixture";
 import {
@@ -383,6 +385,64 @@ test(
       );
 
       await t.test(
+        "a password reset in time: the address is proven, and the account stays",
+        async () => {
+          const user = await signUp();
+          await age(user, "720 hours");
+          // Only the link asked for again keeps it.
+          await w.credentials.requestMail(
+            user.email,
+            "verify_email",
+            randomUUID(),
+          );
+          await post();
+          assert.deepEqual(await clean(w.pool), says());
+          await w.credentials.requestMail(
+            user.email,
+            "reset_password",
+            randomUUID(),
+          );
+          const renewed = "a new password for this account";
+          await w.credentials.resetPassword(
+            (await post()).get(user.email),
+            renewed,
+            "test",
+          );
+
+          // The reset ended every link, and that costs nothing now.
+          assert.deepEqual(await clean(w.pool), says());
+          assert.deepEqual(
+            await w.rows(
+              `SELECT status, email_verified_at IS NOT NULL AS verified,
+                      verification_source AS source
+                 FROM users WHERE id = $1`,
+              user.id,
+            ),
+            [{ status: "active", verified: true, source: "email" }],
+          );
+          assert.deepEqual(
+            await w.rows(
+              `SELECT action FROM identity_audit_events
+                WHERE target_user_id = $1 ORDER BY action`,
+              user.id,
+            ),
+            [{ action: "reset_password" }, { action: "verify_email" }],
+          );
+          // And signing in goes on to setting up two-step verification.
+          const signedIn = await w.credentials.login(
+            user.email,
+            renewed,
+            randomUUID(),
+          );
+          assert.equal(signedIn.session.purpose, "password_verified");
+          const begun = await w.http.call("passkey", "begin", signedIn.token, {
+            purpose: "authenticate",
+          });
+          assert.equal((await begun.json()).data.action, "setup");
+        },
+      );
+
+      await t.test(
         "a link that would not verify any more delays nothing",
         async () => {
           for (const spent of [
@@ -649,10 +709,11 @@ test(
               await client.query("SELECT 1/0").catch(() => undefined);
             return run();
           });
-          assert.deepEqual(ruined.result, hurt("Error"));
+          assert.deepEqual(ruined.result, hurt("commit_rolled_back"));
           assert.ok(ruined.kept);
 
-          // The connection dies on the way: the third has a new one.
+          // The connection dies on the way: the third has a new one. The words
+          // for it are the driver's own, from the driver.
           const dead = (client: PoolClient) =>
             (
               client as unknown as {
@@ -663,8 +724,22 @@ test(
             if (sql === "COMMIT") dead(client);
             return run();
           }, ruined.second);
-          assert.deepEqual(cut.result, hurt("Error"));
+          assert.deepEqual(cut.result, hurt("connection_lost"));
           assert.ok(cut.kept);
+
+          // It dies between two statements, and the driver knows by the next.
+          const idle = await three(async (sql, run, client) => {
+            if (sql.startsWith("DELETE FROM prefixes")) {
+              const gone = new Promise((resolve) =>
+                client.once("end", resolve),
+              );
+              dead(client);
+              await gone;
+            }
+            return run();
+          }, ruined.second);
+          assert.deepEqual(idle.result, hurt("connection_lost"));
+          assert.ok(idle.kept);
 
           // It dies with the answer: the account is gone, and nobody calls it
           // overdue.
@@ -675,10 +750,82 @@ test(
             throw new Error("Connection terminated unexpectedly");
           }, ruined.second);
           assert.deepEqual(lost.result, {
-            ...hurt("Error"),
+            ...hurt("connection_lost"),
             overdue: 0,
           });
           assert.ok(!lost.kept);
+        },
+      );
+
+      await t.test(
+        "a row that will not go costs only that one, and is said so",
+        async () => {
+          await w.admin.query(
+            `CREATE FUNCTION skip_the_row() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN RETURN NULL; END $$`,
+          );
+          await w.admin.query(
+            `CREATE TRIGGER skip_erase BEFORE DELETE ON users FOR EACH ROW
+               WHEN (OLD.deleted_at IS NOT NULL) EXECUTE FUNCTION skip_the_row()`,
+          );
+          const skipped = await three((_sql, run) => run());
+          assert.deepEqual(skipped.result, hurt("account_gone"));
+          assert.ok(skipped.kept);
+          await w.admin.query("DROP TRIGGER skip_erase ON users");
+          assert.deepEqual(await clean(w.pool), says({ erased: 1 }));
+        },
+      );
+
+      await t.test(
+        "a former administrator goes once the pages name a current one",
+        async () => {
+          // Somebody whose role was taken back by hand, and was then deleted:
+          // the Dictionary and the Settings page still name them.
+          const former = await seed(w.admin, {
+            signedUp: "1 year",
+            status: "active",
+            deleted: "31 days",
+          });
+          await w.admin.query(
+            `INSERT INTO location_dictionary_syncs
+               (version, synced_by, countries_added, countries_renamed, subdivisions_added)
+             VALUES ('4.20.1', $1, 0, 0, 1)`,
+            [former.id],
+          );
+          await w.admin.query(
+            `INSERT INTO email_settings
+               (key, host, port, mode, username, password_key_id,
+                password_ciphertext, from_address, changed_by)
+             VALUES ('global', 'smtp.example.test', 465, 'tls', 'sender', 'test',
+                     'sealed', 'sender@example.test', $1)`,
+            [former.id],
+          );
+          assert.deepEqual(
+            await clean(w.pool),
+            says({ failed: 1, overdue: 1, errors: { "23503": 1 } }),
+          );
+
+          // The statements of the clean-up doc, as they are written there.
+          const doc = await readFile("docs/account-cleanup.md", "utf8");
+          const statements =
+            /```sql\n(UPDATE location_dictionary_syncs[\s\S]*?)```/.exec(
+              doc,
+            )![1];
+          await w.admin.query(
+            statements
+              .replaceAll("former@example.com", former.email)
+              .replaceAll("admin@example.com", boss.email),
+          );
+          assert.deepEqual(await clean(w.pool), says({ erased: 1 }));
+          assert.deepEqual(await w.traces(former.id), []);
+          assert.deepEqual(
+            await w.rows(
+              `SELECT (SELECT synced_by FROM location_dictionary_syncs
+                        ORDER BY synced_at DESC LIMIT 1) AS dictionary,
+                      (SELECT changed_by FROM email_settings) AS settings`,
+            ),
+            [{ dictionary: boss.id, settings: boss.id }],
+          );
         },
       );
 
@@ -779,6 +926,61 @@ test("no database: the run ends, and the next is an hour later", async (t) => {
   stop.abort();
   await looping;
   assert.equal(lines.length, 2);
+});
+
+test("a connect that times out has a word of its own", async () => {
+  // It takes the connection and never says a thing.
+  const sockets: Socket[] = [];
+  const server = createServer((socket) => void sockets.push(socket));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const config = readPostgresConfig(process.env, "test");
+  const silent = {
+    ...config,
+    host: "127.0.0.1",
+    port: (server.address() as AddressInfo).port,
+    ssl: false as const,
+  };
+  const pool = createPostgresPool(silent, { max: 1 });
+  const full = new Pool({
+    connectionString: config.connectionString,
+    max: 1,
+    connectionTimeoutMillis: 1_000,
+  });
+  const timedOut = (error: unknown) => faultCode(error) === "connect_timeout";
+  try {
+    // The clean-up as the worker runs it, with its 5 seconds of patience.
+    assert.deepEqual(await clean(pool), {
+      event: "failed",
+      erased: 0,
+      failed: 0,
+      overdue: null,
+      errors: { connect_timeout: 1 },
+    });
+    // The driver's two other ways of giving up: a client on its own, and a
+    // pool whose every connection is taken.
+    const { host, port, user, database } = silent;
+    await assert.rejects(
+      new Client({
+        host,
+        port,
+        user,
+        database,
+        connectionTimeoutMillis: 100,
+      }).connect(),
+      timedOut,
+    );
+    const held = await full.connect();
+    try {
+      await assert.rejects(full.connect(), timedOut);
+    } finally {
+      held.release();
+    }
+  } finally {
+    await full.end();
+    await pool.end();
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
 });
 
 test("a big day", { timeout: 300_000 }, async (t) => {
@@ -885,20 +1087,24 @@ test(
          VALUES ($1,$2,'2001:db8::/32','HK')`,
         [owner, record.id],
       );
-      /** A click on Publish, until the worker has done it. */
-      const publish = async (country: string) => {
+      /** A click on Publish. Answers how its job stands, whenever asked. */
+      const click = async (country: string) => {
         await pool.query("UPDATE prefixes SET country_code = $1", [country]);
         const { job } = await new PostgresFeedJobs(store).enqueue(
           token,
           record.id,
           randomUUID().replaceAll("-", ""),
         );
-        const state = async () =>
+        return async () =>
           (
             await pool.query("SELECT state FROM feed_jobs WHERE id = $1", [
               job.id,
             ])
           ).rows[0].state as string;
+      };
+      /** The same, until the worker has done it. */
+      const publish = async (country: string) => {
+        const state = await click(country);
         await until("a publish", async () =>
           ["succeeded", "failed"].includes(await state()),
         );
@@ -1019,7 +1225,10 @@ test(
       const second = start();
       await publish("HK");
       await until("its line", async () => second.lines().length > 0);
+      const asked = performance.now();
       await second.stop();
+      const waited = Math.round(performance.now() - asked);
+      assert.ok(waited < 3_000, `it ended ${waited} ms after the signal`);
       assert.deepEqual(second.lines(), [
         says({ erased: 50, failed: 1, overdue: 1, errors: { "23P01": 1 } }),
       ]);
@@ -1041,6 +1250,34 @@ test(
         (await pool.query("SELECT id FROM users ORDER BY created_at")).rows,
         [{ id: refused.id }, { id: owner }],
       );
+
+      // A publish that runs longer than those 5 seconds is waited for: they
+      // count from the last job, not from the signal.
+      await pool.query(
+        `CREATE FUNCTION dawdle() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN PERFORM pg_sleep(7); RETURN NEW; END $$`,
+      );
+      await pool.query(
+        `CREATE TRIGGER dawdle BEFORE INSERT ON feed_versions
+           FOR EACH ROW EXECUTE FUNCTION dawdle()`,
+      );
+      const third = start();
+      const state = await click("US");
+      await until(
+        "the publish to be writing",
+        async () =>
+          (
+            await pool.query(
+              `SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event = 'PgSleep'`,
+            )
+          ).rowCount === 1,
+      );
+      const stopped = performance.now();
+      await third.stop();
+      const outlived = Math.round(performance.now() - stopped);
+      assert.ok(outlived > 5_000, `the publish took only ${outlived} ms more`);
+      assert.equal(await state(), "succeeded");
     } finally {
       for (const child of running) child.kill("SIGKILL");
       await pool.end();

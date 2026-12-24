@@ -487,6 +487,149 @@ test(
         },
       );
 
+      const actions = async (id: string) =>
+        (
+          await admin.query(
+            "SELECT action FROM identity_audit_events WHERE target_user_id=$1 ORDER BY action",
+            [id],
+          )
+        ).rows.map((row) => row.action);
+      /** An account and the reset link just mailed to it. */
+      async function forgot(verified = false) {
+        const a = await register(verified);
+        await credentials.requestMail(a.mail, "reset_password", "fixture");
+        return { ...a, reset: await token(a.mail) };
+      }
+
+      await t.test(
+        "a reset proves the address; one that was proven keeps its time and source",
+        async () => {
+          // Never verified, signed up a moment ago.
+          const young = await forgot();
+          const pending = await credentials.login(
+            young.mail,
+            password,
+            "fixture",
+          );
+          assert.equal(pending.session.purpose, "email_pending");
+          await credentials.resetPassword(
+            young.reset,
+            "replacement password",
+            "fixture",
+          );
+          const after = await user(young.mail);
+          assert.equal(after.status, "active");
+          assert.ok(after.email_verified_at);
+          assert.equal(after.verification_source, "email");
+          assert.deepEqual(await actions(young.id), [
+            "reset_password",
+            "verify_email",
+          ]);
+          assert.equal(await store.currentSession(pending.token), null);
+          await denied(credentials.verifyEmail(young.proof, "fixture"));
+          assert.equal(
+            (
+              await credentials.login(
+                young.mail,
+                "replacement password",
+                "fixture",
+              )
+            ).session.purpose,
+            "password_verified",
+          );
+
+          for (const source of ["email", "migration", "bootstrap"]) {
+            const a = await forgot(true);
+            await admin.query(
+              "UPDATE users SET verification_source=$2,email_verified_at=clock_timestamp()-interval '1 year' WHERE id=$1",
+              [a.id, source],
+            );
+            const before = await user(a.mail);
+            await credentials.resetPassword(
+              a.reset,
+              "replacement password",
+              "fixture",
+            );
+            const later = await user(a.mail);
+            assert.deepEqual(
+              later.email_verified_at,
+              before.email_verified_at,
+              source,
+            );
+            assert.equal(later.verification_source, source);
+            // The one `verify_email` is the sign-up's own.
+            assert.deepEqual(await actions(a.id), [
+              "reset_password",
+              "verify_email",
+            ]);
+          }
+        },
+      );
+
+      await t.test("a reset that fails proves nothing", async () => {
+        const audits = () => count("identity_audit_events");
+        /** Everything a reset writes to, for one account. */
+        const asIs = async (a: { mail: string; id: string }) => ({
+          user: await user(a.mail),
+          tokens: (
+            await admin.query(
+              "SELECT * FROM identity_tokens WHERE user_id=$1 ORDER BY id",
+              [a.id],
+            )
+          ).rows,
+          audits: await audits(),
+        });
+        async function refused(
+          a: { mail: string; id: string; reset: string },
+          attempt: () => Promise<void>,
+        ) {
+          const before = await asIs(a);
+          assert.equal(before.user.email_verified_at, null);
+          await attempt();
+          assert.deepEqual(await asIs(a), before);
+        }
+        const reset = (link: string, to = "replacement password") =>
+          credentials.resetPassword(link, to, "fixture");
+
+        for (const spoil of [
+          "expired",
+          "used",
+          "disabled",
+          "deleted",
+        ] as const) {
+          const a = await forgot();
+          await admin.query(
+            {
+              expired:
+                "UPDATE identity_tokens SET created_at=clock_timestamp()-interval '2 hours',expires_at=clock_timestamp()-interval '1 hour' WHERE user_id=$1",
+              used: "UPDATE identity_tokens SET consumed_at=clock_timestamp() WHERE user_id=$1",
+              disabled: "UPDATE users SET status='disabled' WHERE id=$1",
+              deleted:
+                "UPDATE users SET deleted_at=clock_timestamp() WHERE id=$1",
+            }[spoil],
+            [a.id],
+          );
+          await refused(a, () => denied(reset(a.reset)));
+        }
+
+        const a = await forgot();
+        for (const password of ["too short", "x".repeat(129)])
+          await refused(a, () => denied(reset(a.reset, password)));
+        // The verification is part of the reset, not something that follows it.
+        await admin.query(
+          "ALTER TABLE identity_audit_events ADD CONSTRAINT injected_verify_failure CHECK (action <> 'verify_email') NOT VALID",
+        );
+        try {
+          await refused(a, () => assert.rejects(reset(a.reset)));
+        } finally {
+          await admin.query(
+            "ALTER TABLE identity_audit_events DROP CONSTRAINT injected_verify_failure",
+          );
+        }
+        await reset(a.reset);
+        assert.ok((await user(a.mail)).email_verified_at);
+      });
+
       await t.test(
         "atomic fixed windows count concurrent failures; same source supports independent users",
         async () => {

@@ -12,6 +12,15 @@ export const eraseAuditAction = "delete_account";
 export type ErasedBy = "owner" | "cleanup";
 
 /**
+ * PostgreSQL answers ROLLBACK to the COMMIT of a failed transaction, so nothing
+ * was erased. Its `code` is the word the log line says.
+ */
+export const rolledBackAtCommit = () =>
+  Object.assign(new Error("The erase was rolled back at COMMIT."), {
+    code: "commit_rolled_back",
+  });
+
+/**
  * Erases one account for good (ticket 10): every row it owns, whatever state it
  * is in, a record an administrator blocked or soft-deleted included. The caller
  * owns the transaction and decides who may ask; it has already locked the users
@@ -141,5 +150,7 @@ export async function eraseAccount(
   // holds a row of this account stops the erase here instead of keeping it.
   const erased = await tx.query("DELETE FROM users WHERE id = $1", [userId]);
   if (erased.rowCount !== 1)
-    throw new Error("The account to erase was not there.");
+    throw Object.assign(new Error("The account to erase was not there."), {
+      code: "account_gone",
+    });
 }
