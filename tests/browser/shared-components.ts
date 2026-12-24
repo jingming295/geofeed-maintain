@@ -36,8 +36,8 @@
 // pending card's Publish and Restore; the toast's own two buttons; the strip's
 // Copy line; the sortable headers; the sign-in sentence, its field, arrow and
 // links; two-step at sign-in, its buttons in the one focus ring, and
-// /identity/mfa, its setup link in a field's, each with the box for the saved
-// codes. Two presses count once.
+// /identity/mfa, its text box in a field's and its links in the buttons', each
+// with the box for the saved codes. Two presses count once.
 // Scripts held back: the controls already drawn as they will stay, each switch
 // on what this browser remembers. 390px: a list and a dialog inside the screen,
 // no sideways scroll. No page or console error, and no request a page did not
@@ -2804,12 +2804,19 @@ async function main() {
       await button(page, "Set up an authenticator app").click();
       const link = page.getByLabel("Authenticator setup", { exact: true });
       await link.waitFor();
-      // The code field has the focus by itself; the link then takes it by
-      // keyboard and by pointer, and wears the same ring.
+      // The code field has the focus by itself; the link's text box then takes
+      // it by keyboard and by pointer, and wears the same ring. By keyboard, so
+      // do the page's two real links, in the buttons'.
       const code = page.locator("#evidence");
+      const anchor = (name: string) =>
+        page.getByRole("link", { name, exact: true });
+      const opens = anchor("Open this setup link in your authenticator");
+      const leaves = anchor("Session status / sign out");
       const rings = [
         (await active(code)) && (await fieldRing(page)),
         (await tabTo(page, link, "Shift+Tab")) && (await fieldRing(page)),
+        (await tabTo(page, opens, "Shift+Tab")) && (await contractRing(page)),
+        (await tabTo(page, leaves, "Tab")) && (await contractRing(page)),
       ];
       await code.focus();
       await link.click();
@@ -2828,7 +2835,7 @@ async function main() {
       const waits = await verify.isDisabled();
       const ticked = await tick(page, "I saved my recovery codes");
       check(
-        `${at}: the setup link can be selected and not changed, in the focus ring of the code field; the box toggles once by pointer, words and Space, and Verify waits for it`,
+        `${at}: the setup link can be selected and not changed, in the focus ring of the code field, and the page's links wear the buttons'; the box toggles once by pointer, words and Space, and Verify waits for it`,
         rings.every(Boolean) &&
           text === "TEXTAREA,true,true" &&
           (await link.inputValue()) === uri &&

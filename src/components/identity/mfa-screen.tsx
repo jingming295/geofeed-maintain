@@ -10,13 +10,21 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
+import { focusRing } from "@/components/identity/sentence";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import type { MfaBegin } from "@/modules/identity/application/mfa";
 import { TooManyAttemptsError } from "@/modules/shared/retry-after";
+
+// The way on, under the screen.
+const quietLink = cn(
+  "rounded-sm underline-offset-2 hover:text-foreground hover:underline",
+  focusRing,
+);
 
 /** Why the options did not load. A 429 already says when to try again. */
 export function optionsFailedMessage(error: unknown): string {
@@ -379,7 +387,10 @@ export function MfaScreen() {
             />
           ) : null}
           <a
-            className="block break-all rounded-lg border border-border p-2 text-[12.5px] underline"
+            className={cn(
+              "block break-all rounded-lg border border-border p-2 text-[12.5px] underline",
+              focusRing,
+            )}
             href={pending.uri}
           >
             Open this setup link in your authenticator
@@ -401,7 +412,7 @@ export function MfaScreen() {
           </div>
           <p className="text-[12.5px] leading-[1.5]">
             Scan the code with your authenticator, or open the{" "}
-            <code>otpauth://</code> link below. This screen is shown only for
+            <code>otpauth://</code> link above. This screen is shown only for
             this setup — keep it private.
           </p>
         </div>
@@ -514,17 +525,11 @@ export function MfaScreen() {
       {actions ? (
         <nav className="flex gap-4 text-[13px] text-muted-foreground">
           {actions.management ? (
-            <Link
-              className="underline-offset-2 hover:text-foreground hover:underline"
-              href="/app"
-            >
+            <Link className={quietLink} href="/app">
               Back to Overview
             </Link>
           ) : (
-            <Link
-              className="underline-offset-2 hover:text-foreground hover:underline"
-              href="/identity/status"
-            >
+            <Link className={quietLink} href="/identity/status">
               Session status / sign out
             </Link>
           )}
