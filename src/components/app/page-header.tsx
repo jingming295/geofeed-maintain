@@ -47,14 +47,18 @@ export const inlineLink = cn(
   ledgerFocus,
 );
 
+// The sentence's tail, "One draft is waiting.", on the Overview and elsewhere.
+// The padding takes the ring clear of the low underline; no line moves for it.
+export const draftLink = cn(
+  "rounded-sm pb-0.5 text-draft-ink underline decoration-draft-ink/30 decoration-2 underline-offset-[6px] transition-[text-decoration-color] duration-[120ms] hover:decoration-draft-ink/70",
+  ledgerFocus,
+);
+
 // The sentence's tail on a page outside the Overview: the jump back to the one
 // place a draft can be published.
 export function DraftTail({ href, text }: { href: string; text: string }) {
   return (
-    <Link
-      href={href}
-      className="text-draft-ink underline decoration-draft-ink/30 decoration-2 underline-offset-[6px] transition-[text-decoration-color] duration-[120ms] hover:decoration-draft-ink/70"
-    >
+    <Link href={href} className={draftLink}>
       {text}
     </Link>
   );

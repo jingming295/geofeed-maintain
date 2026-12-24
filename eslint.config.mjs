@@ -34,13 +34,23 @@ const handWritten = [
   },
 ];
 
+// Every link wears the app's focus ring (DESIGN.md "Components · Button"): its
+// className names the ring, or a look that holds it. A link that passes its props
+// on gets its look where it is used.
+const bareLink = {
+  selector:
+    "JSXOpeningElement[name.name=/^(a|Link|IntentLink)$/]:not(:has(> JSXSpreadAttribute)):not(:has(JSXAttribute[name.name='className'] Identifier[name=/(focusRing|ledgerFocus|Link|buttonVariants)$/]))",
+  message:
+    'Give the link the focus ring: ledgerFocus from "@/components/app/page-header" in its className, or a look that holds it, such as inlineLink there.',
+};
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
     files: ["src/**/*.tsx"],
     ignores: ["src/components/ui/**"],
-    rules: { "no-restricted-syntax": ["error", ...handWritten] },
+    rules: { "no-restricted-syntax": ["error", ...handWritten, bareLink] },
   },
   // Override default ignores of eslint-config-next.
   globalIgnores([

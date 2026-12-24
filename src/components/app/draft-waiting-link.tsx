@@ -1,6 +1,7 @@
 "use client";
 
 import type { MouseEvent } from "react";
+import { draftLink } from "@/components/app/page-header";
 
 /*
  * The sentence tail's jump (story 8.6; EXPERIENCE · Interaction Primitives,
@@ -83,11 +84,7 @@ export function DraftWaitingLink({ count }: { count: number }) {
       <style href="ledger-draft-flash" precedence="medium">
         {flashCss}
       </style>
-      <a
-        href="#pending"
-        onClick={jump}
-        className="text-draft-ink underline decoration-draft-ink/30 decoration-2 underline-offset-[6px] transition-[text-decoration-color] duration-[120ms] hover:decoration-draft-ink/70"
-      >
+      <a href="#pending" onClick={jump} className={draftLink}>
         {count === 1 ? "One draft is waiting." : `${count} drafts are waiting.`}
       </a>
     </>

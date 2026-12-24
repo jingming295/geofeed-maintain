@@ -38,6 +38,9 @@
 // links; two-step at sign-in, its buttons in the one focus ring, and
 // /identity/mfa, its text box in a field's and its links in the buttons', each
 // with the box for the saved codes. Two presses count once.
+// Every page file, opened and gone through with Tab from its first stop to its
+// last: each stop wears the app's focus ring, never the browser's own box. A page
+// file the list does not name fails the walk too.
 // Scripts held back: the controls already drawn as they will stay, each switch
 // on what this browser remembers. 390px: a list and a dialog inside the screen,
 // no sideways scroll. No page or console error, and no request a page did not
@@ -45,7 +48,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import type { RequestListener } from "node:http";
 import { createServer, type Server } from "node:https";
 import { createRequire } from "node:module";
@@ -395,9 +398,11 @@ async function main() {
         }) => {
           if (message.type() !== "error") return;
           const answer = /status of [45]\d\d/.test(message.text());
-          // An unpublished feed answers 404, which is what My ASNs asks it.
-          const feed = /\/geofeed\/f_[^/]+\/geofeed\.csv(\?|$)/;
-          if (answer && (expected || feed.test(message.location().url))) return;
+          // An unpublished feed answers 404, which is what My ASNs asks it; so
+          // does the page that is not there.
+          const missing = /\/geofeed\/f_[^/]+\/geofeed\.csv(\?|$)|\/no-such-page$/;
+          if (answer && (expected || missing.test(message.location().url)))
+            return;
           errors.push(
             `console: ${message.text().slice(0, 300)} (${message.location().url}, on ${page.url()})`,
           );
@@ -1749,6 +1754,18 @@ async function main() {
         ),
       );
 
+    // Whichever way it is drawn (an outline, a ring, a border with a ring round
+    // it, the underline of a sentence's blank): 2px of solid accent at least.
+    const anyRing = (page: Page) =>
+      ringed(
+        page,
+        `s.outlineStyle === "solid"
+          ? s.outlineColor === accent && parseFloat(s.outlineWidth) >= 2
+          : s.outlineStyle === "none" &&
+            (s.borderBottomColor === accent ? parseFloat(s.borderBottomWidth) : 0) +
+              parseFloat(s.boxShadow.split(accent + " 0px 0px 0px ")[1] ?? "0") >= 2`,
+      );
+
     /*
      * A switch as it stands: the chosen item, the one Tab stop, the item under
      * the thumb, and the one with the focus ("-" for none). They are the same
@@ -2844,6 +2861,114 @@ async function main() {
           !(await verify.isDisabled()) &&
           (await noSideScroll(page)),
         { rings, text, waits, ticked },
+      );
+    });
+
+    /* ---- Every page, from its first stop to its last, by Tab ---- */
+    // Each page file, the address and account that open it, and a link or button
+    // it must stop on: a page that came up empty, or failed, has none.
+    type Visit = [
+      file: string,
+      path: string,
+      token: string | null,
+      role: "link" | "button",
+      name: string,
+      width?: number,
+    ];
+    await step("every page by Tab", async () => {
+      const record = `/manage/asns/${serving}`;
+      // No records yet, and a passkey: every row of /account has its button.
+      const newcomer = await account();
+      const factor = await row<{ id: string }>(
+        "INSERT INTO mfa_accounts (user_id,enabled) VALUES ($1,true) RETURNING id",
+        [newcomer.id],
+      );
+      await admin.query(
+        `INSERT INTO passkey_credentials (id,user_id,account_id,public_key,counter,backup_eligible,backed_up)
+         VALUES ($1,$2,$3,'walk',0,true,false)`,
+        [randomUUID(), newcomer.id, factor.id],
+      );
+      // prettier-ignore
+      const visits: Visit[] = [
+        ["(app)/app/page.tsx", "/app", holder.token, "link", "One draft is waiting."],
+        ["(app)/app/page.tsx", "/app", holder.token, "button", "Sign out", 390],
+        ["(app)/app/page.tsx", "/app", newcomer.token, "link", "Add your first ASN"],
+        ["(app)/manage/asns/page.tsx", "/manage/asns", holder.token, "link", "One draft is waiting."],
+        ["(app)/manage/asns/[asnId]/page.tsx", record, holder.token, "link", "A draft is waiting."],
+        ["(app)/manage/asns/[asnId]/versions/page.tsx", `${record}/versions`, holder.token, "link", "A draft is waiting."],
+        ["(app)/manage/locations/page.tsx", "/manage/locations", owner.token, "button", "Add city"],
+        ["(app)/account/page.tsx", "/account", newcomer.token, "button", "Delete account"],
+        ["(app)/admin/users/page.tsx", "/admin/users", keeper.token, "button", "Search"],
+        ["(app)/admin/dictionary/page.tsx", "/admin/dictionary", keeper.token, "button", "Check for updates"],
+        ["(app)/admin/settings/page.tsx", "/admin/settings", keeper.token, "button", "Save…"],
+        ["page.tsx", "/", null, "button", "Forgot password"],
+        ["identity/login/page.tsx", "/identity/login", null, "button", "Forgot password"],
+        ["identity/register/page.tsx", "/identity/register", null, "button", "Back to sign in"],
+        ["identity/request-reset/page.tsx", "/identity/request-reset", null, "button", "Back to sign in"],
+        ["identity/resend-verification/page.tsx", "/identity/resend-verification", null, "button", "Back to sign in"],
+        ["identity/reset-password/page.tsx", "/identity/reset-password", null, "button", "Back to sign in"],
+        ["identity/verify-email/page.tsx", "/identity/verify-email", null, "button", "Back to sign in"],
+        ["identity/(shell)/mfa/page.tsx", "/identity/mfa", null, "button", "Set up an authenticator app"],
+        ["identity/(shell)/status/page.tsx", "/identity/status", holder.token, "link", "Sign in"],
+        ["not-found.tsx", "/no-such-page", null, "link", "Back to home"],
+      ];
+      const listed = visits.map(([file]) => file);
+      const unlisted = readdirSync("src/app", { encoding: "utf8", recursive: true })
+        .filter((file) => /(^|\/)(page|not-found|error|global-error)\.tsx$/.test(file))
+        .filter((file) => !listed.includes(file));
+      check("every page file is on the Tab list", unlisted.length === 0, unlisted);
+
+      let stops = 0;
+      const wrong: string[] = [];
+      const walk = async ([, path, token, role, name, width = 1280]: Visit) => {
+        const at = width === 1280 ? path : `${path} at ${width}px`;
+        const page = await open(token, { width });
+        try {
+          await reply(page, /\/api\/identity\/mfa\/actions$/, enrolling);
+          await page.goto(origin + path);
+          await page.getByRole(role, { name, exact: true }).first().waitFor();
+          await settle(800);
+          // A page may give a field the focus itself, half way down: start above
+          // everything instead. Past the last stop Tab goes to nothing, back to
+          // the top or, in Firefox, nowhere: never to a stop it has not made.
+          await page.evaluate(`(() => {
+            const start = document.createElement("button");
+            document.body.prepend(start);
+            start.focus();
+            window.stops = new Set([null, document.body, start]);
+          })()`);
+          const names: string[] = [];
+          while (names.length < 200) {
+            await page.keyboard.press("Tab");
+            const moved = await page.evaluate<boolean>(`(() => {
+              const before = window.stops.size;
+              return window.stops.add(document.activeElement).size > before;
+            })()`);
+            if (!moved) break;
+            const stop = await focused(page);
+            names.push(stop);
+            if (!(await until(() => anyRing(page), 1000)))
+              wrong.push(`${at}: ${stop}`);
+          }
+          stops += names.length;
+          if (!names.includes(`${role === "link" ? "a" : role} ${name}`))
+            wrong.push(`${at}: Tab never stops on "${name}"`);
+        } catch (error) {
+          wrong.push(`${at}: ${String(error).split("\n")[0]}`);
+        } finally {
+          await page.context().close();
+        }
+      };
+      const queue = [...visits];
+      await Promise.all(
+        Array.from({ length: 5 }, async () => {
+          for (let visit; (visit = queue.shift()); ) await walk(visit);
+        }),
+      );
+      check(
+        "Tab through every page: each stop wears the app's focus ring, never the browser's own box",
+        wrong.length === 0,
+        { pages: visits.length, stops, wrong },
       );
     });
 

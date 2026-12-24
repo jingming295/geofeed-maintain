@@ -8,7 +8,11 @@ import {
   type CountryCount,
 } from "@/components/app/address-strip";
 import { DraftWaitingLink } from "@/components/app/draft-waiting-link";
-import { masthead, sentenceSize } from "@/components/app/page-header";
+import {
+  ledgerFocus,
+  masthead,
+  sentenceSize,
+} from "@/components/app/page-header";
 import { PendingDiffCard } from "@/components/app/pending-diff-card";
 import { OperatorLog } from "@/components/app/operator-log";
 import { overviewHint } from "@/components/app/record-hints";
@@ -154,9 +158,13 @@ async function OverviewBody({
           No networks yet.
         </h1>
         <p className="mt-2 text-[13px] text-muted-foreground">
+          {/* The padding takes the ring below the low underline. */}
           <Link
             href="/manage/asns"
-            className="text-primary underline underline-offset-[6px] decoration-primary/30 decoration-2 hover:decoration-primary/70"
+            className={cn(
+              "rounded-sm pb-[3px] text-primary underline underline-offset-[6px] decoration-primary/30 decoration-2 hover:decoration-primary/70",
+              ledgerFocus,
+            )}
           >
             Add your first ASN
           </Link>{" "}

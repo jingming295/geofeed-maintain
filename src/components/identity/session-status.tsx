@@ -1,7 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { ledgerFocus } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+const plainLink = cn("rounded-sm underline", ledgerFocus);
 
 export function SessionStatus() {
   const [message, setMessage] = useState("Checking your session…");
@@ -63,10 +67,10 @@ export function SessionStatus() {
         {busy ? "Signing out…" : "Sign out"}
       </Button>
       <nav className="flex gap-4 text-[12.5px]">
-        <Link className="underline" href="/identity/mfa">
+        <Link className={plainLink} href="/identity/mfa">
           Two-step verification
         </Link>
-        <Link className="underline" href="/identity/login">
+        <Link className={plainLink} href="/identity/login">
           Sign in
         </Link>
       </nav>

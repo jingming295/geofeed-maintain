@@ -3,9 +3,10 @@ import test from "node:test";
 import { ESLint } from "eslint";
 
 /*
- * The project's own lint rule (`eslint.config.mjs`): a page that writes its own
+ * The project's own lint rules (`eslint.config.mjs`): a page that writes its own
  * button, input, text box, checkbox or switch is told which shared component to
- * use, and the shared components themselves may write them.
+ * use, and the shared components themselves may write them. A link that would
+ * show the browser's own focus box is told to wear the app's ring.
  */
 const eslint = new ESLint();
 const says = async (
@@ -20,9 +21,10 @@ const says = async (
     .filter(({ ruleId }) => ruleId === "no-restricted-syntax")
     .map(({ message, severity }) => {
       assert.equal(severity, 2, "an error, so `npm run lint` fails");
-      return /^Use <(\w+)> from "@\/components\/ui\/([a-z-]+)"/
+      return /^(?:Use <(\w+)> from "@\/components\/ui\/([a-z-]+)"|Give the link the (focus ring): )/
         .exec(message)
         ?.slice(1)
+        .filter(Boolean)
         .join(" ");
     });
 };
@@ -93,10 +95,27 @@ test("a switch written by hand is refused at the group and at each choice", asyn
   );
 });
 
+test("a link has to name the focus ring, or a look that holds it", async () => {
+  for (const jsx of [
+    '<a href="/app">Overview</a>',
+    '<Link href="/app" className="underline">Overview</Link>',
+    '<IntentLink href="/app" className={cn("underline", muted)}>Overview</IntentLink>',
+  ])
+    assert.deepEqual(await says(jsx), ["focus ring"], jsx);
+  for (const jsx of [
+    '<a href="/app" className={cn("underline", focusRing)}>Overview</a>',
+    '<Link href="/app" className={cn("underline", ledgerFocus)}>Overview</Link>',
+    '<Link href="/app" className={inlineLink}>Overview</Link>',
+    '<IntentLink href="/app" className={buttonVariants({ size: "sm" })}>Overview</IntentLink>',
+    "<Link {...props} prefetch={false} />",
+  ])
+    assert.deepEqual(await says(jsx), [], jsx);
+});
+
 test("links, the shared components and a form's hidden value pass, on every page", async () => {
   for (const file of ["src/app/(app)/app/page.tsx", "src/components/x.tsx"])
     for (const jsx of [
-      '<a href="/app">Overview</a>',
+      '<a href="/app" className={focusRing}>Overview</a>',
       '<Button variant="bare" className="size-6">Copy</Button>',
       '<input type="hidden" name="id" value="1" />',
       "<details><summary>Show 3 earlier</summary></details>",
