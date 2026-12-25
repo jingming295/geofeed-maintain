@@ -60,7 +60,10 @@ function addressBits(ip: string): bigint {
   return ip.includes(":") ? ipv6ToNumber(ip) : BigInt(ipv4ToNumber(ip));
 }
 
-/** A cidr's family, mask and address bits; `null` for anything malformed. */
+/**
+ * A cidr's family, mask and address bits; `null` for anything malformed, an
+ * address with bits set right of its mask included: that is not a network.
+ */
 export function parseCidr(
   cidr: string,
 ): { ipv6: boolean; mask: number; bits: bigint } | null {
@@ -72,7 +75,9 @@ export function parseCidr(
   const mask = Number(maskText);
   if (mask > (ipv6 ? 128 : 32)) return null;
   try {
-    return { ipv6, mask, bits: addressBits(ip) };
+    const bits = addressBits(ip);
+    if (bits !== networkBits(bits, mask, ipv6)) return null;
+    return { ipv6, mask, bits };
   } catch {
     return null;
   }
@@ -101,23 +106,26 @@ function isSubnet(child: string, parent: string): boolean {
 
 /**
  * Related prefixes that could be another AS announcing part of `prefix`:
- * strictly more-specific sub-prefixes of `prefix` outside the record's own
- * annotated children. Less-specific covering parents (e.g. a foreign `/21`
- * over an owned `/22`), equal, disjoint, IPv6, and malformed entries are
- * ignored so they neither trigger extra RIPE lookups nor block the owned
- * prefix.
+ * strictly more-specific sub-prefixes of an IPv4 `prefix`, `/24` or broader,
+ * outside the record's own annotated children. IPv6 is published verbatim and
+ * the IPv4 split works in `/24`s, so nothing else can change a line.
+ * Less-specific covering parents (e.g. a foreign `/21` over an owned `/22`),
+ * equal, disjoint, IPv6, `/25`+ and malformed entries are ignored so they
+ * neither trigger extra RIPE lookups nor block the owned prefix.
  */
 export function foreignRelatedCandidates(
   prefix: string,
   relatedPrefixes: readonly string[],
   annotatedCidrs: readonly string[] = [],
 ): string[] {
+  if (prefix.includes(":")) return [];
   const children = annotatedCidrs.filter(
     (candidate) => candidate !== prefix && isSubnet(candidate, prefix),
   );
   return relatedPrefixes.filter(
     (candidate) =>
       isSubnet(candidate, prefix) &&
+      Number(candidate.split("/")[1]) <= 24 &&
       !children.some(
         (child) => candidate === child || isSubnet(candidate, child),
       ),

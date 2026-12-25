@@ -26,6 +26,8 @@ import { UpstreamUnavailable } from "../../src/modules/publication/domain/job";
 import {
   LegacyFeedGenerator,
   buildFeedLines,
+  foreignRelatedCandidates,
+  parseCidr,
   runClaimedFeedJob,
   runOneFeedJob,
 } from "../../src/modules/publication/application/generate";
@@ -72,6 +74,30 @@ function fakeLookup(
       asked.push(resource);
       return answers[resource] ?? { relatedPrefixes: [], originAsn: null };
     },
+  };
+}
+
+/** The real adapter over a local stand-in for RIPE, which answers `data`. */
+async function liveRipe(data: (resource: string) => unknown) {
+  const asked: string[] = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "", "http://127.0.0.1");
+    const resource = url.searchParams.get("resource") ?? "";
+    asked.push(resource);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ data: data(resource) }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return {
+    asked,
+    lookup: new RipePrefixOverview({
+      url: `http://127.0.0.1:${address.port}/data.json`,
+      timeoutMs: 1_000,
+      maxRetry: 3,
+    }),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
 
@@ -239,6 +265,36 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
             () => parsePrefixOverview({ data: { related_prefixes: related } }),
             /related prefixes/,
           );
+        // One entry that is not a network written exactly spoils the list.
+        for (const entry of [
+          "not-a-cidr",
+          "",
+          " 216.236.13.0/24",
+          "216.236.13.0/24 ",
+          "216.236.013.0/24",
+          "216.236.13.1/24",
+          "2001:db8::1/32",
+        ])
+          assert.throws(
+            () =>
+              parsePrefixOverview({
+                data: { related_prefixes: ["216.236.8.0/21", entry] },
+              }),
+            /related prefixes/,
+            entry,
+          );
+        // Every network PostgreSQL would take passes, as it was written.
+        const usable = [
+          "216.236.8.0/21",
+          "216.236.13.7/32",
+          "2001:DB8::/48",
+          "::ffff:192.0.2.0/120",
+        ];
+        assert.deepEqual(
+          parsePrefixOverview({ data: { related_prefixes: usable } })
+            .relatedPrefixes,
+          usable,
+        );
       },
     );
 
@@ -533,6 +589,12 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
           "216.236.12.0/33",
           "216.236.12.0/24 ",
           "",
+          // Each would name a /24 inside the /22 if one octet check were
+          // gone: a wrapping value, an empty octet, a leading zero, a space.
+          "472.236.13.0/24",
+          "216.236.13./24",
+          "216.236.013.0/24",
+          " 216.236.13.0/24",
         ];
         const foreignAnswers: Record<string, PrefixOverview> = {
           "216.236.12.0/22": { relatedPrefixes: noise, originAsn: "138997" },
@@ -553,6 +615,134 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
           "216.236.15.0/24,US,US-CA,San Jose,95101",
         ]);
         assert.deepEqual(lookup.asked, ["216.236.12.0/22"]);
+      },
+    );
+
+    await t.test(
+      "a /23 another AS announces takes both its /24s out of an owned /22",
+      async () => {
+        const lookup = fakeLookup({
+          "216.236.12.0/22": {
+            relatedPrefixes: ["216.236.14.0/23"],
+            originAsn: "138997",
+          },
+          "216.236.14.0/23": { relatedPrefixes: [], originAsn: "64501" },
+        });
+        const lines = await buildFeedLines(
+          source([row("216.236.12.0/22")], "138997"),
+          lookup,
+          never,
+        );
+        assert.deepEqual(lines, [
+          "216.236.12.0/24,US,US-CA,San Jose,95101",
+          "216.236.13.0/24,US,US-CA,San Jose,95101",
+        ]);
+        assert.deepEqual(lookup.asked, ["216.236.12.0/22", "216.236.14.0/23"]);
+      },
+    );
+
+    await t.test(
+      "a /24 inside an owned child is not asked about on the parent's account",
+      async () => {
+        // Only the /22's answer names it: named by the /23's too, it would
+        // have to be asked about for the /23.
+        const lookup = fakeLookup({
+          "216.236.12.0/22": {
+            relatedPrefixes: ["216.236.13.0/24"],
+            originAsn: "138997",
+          },
+          "216.236.13.0/24": { relatedPrefixes: [], originAsn: "64501" },
+        });
+        const lines = await buildFeedLines(
+          source(
+            [
+              row("216.236.12.0/22"),
+              row("216.236.12.0/23", { city: "Oakland" }),
+            ],
+            "138997",
+          ),
+          lookup,
+          never,
+        );
+        assert.deepEqual(lines, [
+          "216.236.12.0/24,US,US-CA,Oakland,95101",
+          "216.236.13.0/24,US,US-CA,Oakland,95101",
+          "216.236.14.0/24,US,US-CA,San Jose,95101",
+          "216.236.15.0/24,US,US-CA,San Jose,95101",
+        ]);
+        assert.deepEqual([...lookup.asked].sort(), [
+          "216.236.12.0/22",
+          "216.236.12.0/23",
+        ]);
+      },
+    );
+
+    await t.test(
+      "nothing longer than /24 is asked about, so it cannot fail a publish",
+      async () => {
+        const answers: Record<string, PrefixOverview> = {
+          "198.51.100.0/24": {
+            relatedPrefixes: ["198.51.100.128/25", "198.51.100.8/29"],
+            originAsn: "138997",
+          },
+          "216.236.12.0/22": {
+            relatedPrefixes: [
+              "216.236.12.0/25",
+              "216.236.13.0/24",
+              "216.236.14.64/26",
+              "216.236.15.7/32",
+            ],
+            originAsn: "138997",
+          },
+          "216.236.13.0/24": { relatedPrefixes: [], originAsn: "64501" },
+        };
+        const asked: string[] = [];
+        const lines = await buildFeedLines(
+          source([row("198.51.100.0/24"), row("216.236.12.0/22")], "138997"),
+          {
+            async overview(resource) {
+              asked.push(resource);
+              const answer = answers[resource];
+              if (!answer) throw new UpstreamUnavailable();
+              return answer;
+            },
+          },
+          never,
+        );
+        // The foreign /24 beside them in the same answer is still left out.
+        assert.deepEqual(lines, [
+          "198.51.100.0/24,US,US-CA,San Jose,95101",
+          "216.236.12.0/24,US,US-CA,San Jose,95101",
+          "216.236.14.0/24,US,US-CA,San Jose,95101",
+          "216.236.15.0/24,US,US-CA,San Jose,95101",
+        ]);
+        assert.deepEqual(asked.sort(), Object.keys(answers).sort());
+      },
+    );
+
+    await t.test(
+      "host bits make no network, and IPv6 has no related candidates",
+      () => {
+        for (const cidr of ["216.236.13.1/24", "2001:db8::1/32"])
+          assert.equal(parseCidr(cidr), null, cidr);
+        for (const cidr of [
+          "0.0.0.0/0",
+          "216.236.12.0/22",
+          "216.236.13.1/32",
+          "::/0",
+          "2001:db8::/32",
+          "2001:db8::1/128",
+        ])
+          assert.notEqual(parseCidr(cidr), null, cidr);
+        assert.deepEqual(
+          foreignRelatedCandidates("2001:db8::/32", ["2001:db8:1::/48"]),
+          [],
+        );
+        // A /24 child: only the family can turn this one away.
+        assert.deepEqual(
+          foreignRelatedCandidates("2001::/16", ["2001:d00::/24"]),
+          [],
+        );
       },
     );
 
@@ -652,6 +842,122 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
             ["198.51.100.0/24", "216.236.12.0/22", "216.236.13.0/24"],
           );
         } finally {
+          await rm(storage, { recursive: true, force: true });
+        }
+      },
+    );
+
+    await t.test(
+      "a live answer with an unusable related prefix fails the publish",
+      async () => {
+        await drainQueue();
+        const storage = await newStore();
+        let entry = "";
+        const ripe = await liveRipe(() => ({
+          asns: [{ asn: 138997 }],
+          related_prefixes: ["216.236.8.0/21", entry],
+        }));
+        try {
+          const files = new FileFeedStore(storage);
+          const userId = await user();
+          const asnId = (await asnRecord(userId, 138997)).id;
+          const token = await full(userId);
+          await admin.query(
+            `INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, country_code)
+             VALUES ($1,$2,'216.236.12.0/22','US')`,
+            [userId, asnId],
+          );
+          const unusable = [
+            "not-a-cidr",
+            " 216.236.13.0/24",
+            "216.236.13.1/24",
+            "2001:db8::1/32",
+          ];
+          const outcomes: unknown[] = [];
+          for (entry of unusable) {
+            await enqueue(asnId, token);
+            outcomes.push([
+              entry,
+              await runOneFeedJob({
+                queue,
+                source: dbSource,
+                generator,
+                lookup: ripe.lookup,
+                files,
+              }),
+            ]);
+          }
+          assert.deepEqual(
+            outcomes,
+            unusable.map((entry) => [
+              entry,
+              { state: "failed", failureCode: "generation_failed" },
+            ]),
+          );
+          // One request a run: the answer is refused, not fetched again.
+          assert.deepEqual(
+            ripe.asked,
+            unusable.map(() => "216.236.12.0/22"),
+          );
+          assert.equal(await versions(asnId), 0);
+          assert.deepEqual(await readdir(storage), []);
+        } finally {
+          await ripe.close();
+          await rm(storage, { recursive: true, force: true });
+        }
+      },
+    );
+
+    await t.test(
+      "live parents, siblings, IPv6 and /25 prefixes publish all four /24s of an owned /22",
+      async () => {
+        await drainQueue();
+        const storage = await newStore();
+        const ripe = await liveRipe((resource) =>
+          resource === "216.236.12.0/22"
+            ? {
+                asns: [{ asn: 138997 }],
+                related_prefixes: [
+                  "216.236.8.0/21",
+                  "216.236.16.0/22",
+                  "2001:db8::/48",
+                  "216.236.13.128/25",
+                ],
+              }
+            : { asns: [{ asn: 64501 }], related_prefixes: [] },
+        );
+        try {
+          const files = new FileFeedStore(storage);
+          const userId = await user();
+          const asnId = (await asnRecord(userId, 138997)).id;
+          const token = await full(userId);
+          await admin.query(
+            `INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, country_code)
+             VALUES ($1,$2,'216.236.12.0/22','US')`,
+            [userId, asnId],
+          );
+          await enqueue(asnId, token);
+          const outcome = await runOneFeedJob({
+            queue,
+            source: dbSource,
+            generator,
+            lookup: ripe.lookup,
+            files,
+          });
+          assert.equal(outcome.state, "succeeded");
+          const versionId = (outcome as { versionId: string }).versionId;
+          assert.equal(
+            (await readFile(join(storage, versionId, "geofeed.csv"))).toString(
+              "utf8",
+            ),
+            "216.236.12.0/24,US,,,\r\n" +
+              "216.236.13.0/24,US,,,\r\n" +
+              "216.236.14.0/24,US,,,\r\n" +
+              "216.236.15.0/24,US,,,\r\n",
+          );
+          assert.deepEqual(ripe.asked, ["216.236.12.0/22"]);
+        } finally {
+          await ripe.close();
           await rm(storage, { recursive: true, force: true });
         }
       },

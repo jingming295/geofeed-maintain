@@ -61,11 +61,12 @@ export class PostgresPrefixOverviews {
 
   /**
    * A lookup that answers from the stored rows and never touches the network.
-   * The split only asks about a record's own prefixes and strictly more-specific
-   * related sub-prefixes outside its own children, so at most two reads load
-   * everything it can ask (ignoring any stale less-specific parent entries). A
-   * prefix never looked up answers empty: the preview shows its full expansion
-   * until the next sync or publish.
+   * The split only asks about a record's own prefixes and the related ones
+   * `foreignRelatedCandidates` keeps, so at most two reads load everything it
+   * can ask. A stored answer's other entries (less-specific parents, `/25`+,
+   * dirty ones) are ignored: the second read never fetches them. A prefix never
+   * looked up answers empty: the preview shows its full expansion until the next
+   * sync or publish.
    */
   async storedLookup(cidrs: string[]): Promise<PrefixLookup> {
     const ipv4 = ipv4Only(cidrs);
@@ -114,10 +115,11 @@ export class RecordingPrefixLookup implements PrefixLookup {
 /**
  * Asks about everything a generation of this record would: each IPv4 prefix,
  * then strictly more-specific related sub-prefixes outside the record's own
- * children (using the same filter as feed generation, so less-specific parent
- * prefixes are never queried or stored). It never throws: a lookup that fails
- * or runs out of budget leaves that prefix's previous answer in place, and the
- * sync that called this has already succeeded.
+ * children (using the same filter as feed generation, so less-specific parents
+ * and anything longer than `/24` are never asked about or stored on their
+ * account). It never throws: a lookup that fails or runs out of budget leaves
+ * that prefix's previous answer in place, and the sync that called this has
+ * already succeeded.
  */
 export async function refreshPrefixOverviews(
   source: FeedSource,

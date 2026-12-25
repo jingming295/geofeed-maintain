@@ -3,6 +3,7 @@ import type {
   PrefixOverview,
 } from "../../modules/publication/ports/generator";
 import { UpstreamUnavailable } from "../../modules/publication/domain/job";
+import { parseCidr } from "../../modules/catalog/domain/prefix";
 import { defaultRipeSourceApp, type RipeGate } from "./gate";
 
 export type RipeOverviewConfig = {
@@ -34,11 +35,20 @@ const delay = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", onAbort, { once: true });
   });
 
+/** A network written exactly: no padding, no host bits, nothing else. */
+function isNetwork(value: unknown): boolean {
+  try {
+    return parseCidr(value) === value;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Validates one `prefix-overview` body down to what the split needs. A missing
  * `related_prefixes` is the legacy reading — no related prefixes — because that
  * is how the old generator treated it; a field that is present but is not a list
- * of strings is still an error, never an empty set. Treating an unparseable
+ * of networks is still an error, never an empty set. Treating an unparseable
  * answer as "nothing is announced by others" would let this feed claim /24s that
  * another network announces (AD-12), and treating a missing one as fatal failed a
  * whole generation over a single odd prefix.
@@ -50,10 +60,9 @@ export function parsePrefixOverview(body: unknown): PrefixOverview {
   const related = (data as { related_prefixes?: unknown }).related_prefixes;
   if (
     related !== undefined &&
-    (!Array.isArray(related) ||
-      related.some((prefix) => typeof prefix !== "string"))
+    (!Array.isArray(related) || !related.every(isNetwork))
   )
-    throw new Error("RIPE prefix-overview returned no related prefixes.");
+    throw new Error("RIPE prefix-overview returned unusable related prefixes.");
   const asns = (data as { asns?: unknown }).asns;
   let originAsn: string | null = null;
   const first = Array.isArray(asns) ? asns[0] : undefined;

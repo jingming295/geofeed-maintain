@@ -447,6 +447,178 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
     );
 
     await t.test(
+      "dirty entries in a cached answer are ignored and their rows are not read",
+      async () => {
+        const u = await user();
+        const token = await full(u);
+        const asn = await record(u, 64525);
+        await addPrefix(u, asn.id, "198.56.12.0/22", "SG");
+        const dirty = [
+          "not-a-cidr",
+          " 198.56.14.0/24",
+          "198.56.15.0/24 ",
+          "198.56.12.1/23",
+        ];
+        const overviews = new PostgresPrefixOverviews(pool!);
+        await overviews.save("198.56.12.0/22", {
+          relatedPrefixes: dirty,
+          originAsn: "64525",
+        });
+        for (const entry of dirty)
+          await overviews.save(entry, {
+            relatedPrefixes: [],
+            originAsn: "64999",
+          });
+
+        const lookup = await overviews.storedLookup(["198.56.12.0/22"]);
+        for (const entry of dirty)
+          assert.deepEqual(
+            await lookup.overview(entry, new AbortController().signal),
+            { relatedPrefixes: [], originAsn: null },
+            entry,
+          );
+        assert.deepEqual((await diff.get(token, asn.id)).additions, [
+          "198.56.12.0/24,SG,,,",
+          "198.56.13.0/24,SG,,,",
+          "198.56.14.0/24,SG,,,",
+          "198.56.15.0/24,SG,,,",
+        ]);
+      },
+    );
+
+    await t.test(
+      "a refresh neither asks about nor stores anything longer than /24",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64526);
+        await addPrefix(u, asn.id, "198.57.0.0/22", "SG");
+        await addPrefix(u, asn.id, "198.57.8.0/24", "HK");
+        const answers: Record<string, string[]> = {
+          "198.57.0.0/22": ["198.57.1.0/25", "198.57.2.64/26", "198.57.3.7/32"],
+          "198.57.8.0/24": ["198.57.8.128/25"],
+        };
+        const asked: string[] = [];
+        await refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          new RecordingPrefixLookup(
+            {
+              async overview(resource) {
+                asked.push(resource);
+                return {
+                  relatedPrefixes: answers[resource] ?? [],
+                  originAsn: "64999",
+                };
+              },
+            },
+            new PostgresPrefixOverviews(pool!),
+          ),
+          asn.id,
+          AbortSignal.timeout(5_000),
+        );
+        assert.deepEqual(asked.sort(), Object.keys(answers));
+        const stored = await admin.query(
+          "SELECT prefix FROM prefix_overviews WHERE prefix LIKE '198.57.%' ORDER BY prefix",
+        );
+        assert.deepEqual(
+          stored.rows.map((row) => row.prefix),
+          Object.keys(answers),
+        );
+      },
+    );
+
+    await t.test(
+      "cached rows longer than /24 are neither read nor heeded by the preview",
+      async () => {
+        const u = await user();
+        const token = await full(u);
+        const asn = await record(u, 64527);
+        await addPrefix(u, asn.id, "198.58.0.0/22", "SG");
+        await addPrefix(u, asn.id, "198.58.8.0/24", "HK");
+        const answers: Record<string, string[]> = {
+          "198.58.0.0/22": ["198.58.1.0/25", "198.58.2.64/26", "198.58.3.7/32"],
+          "198.58.8.0/24": ["198.58.8.128/25"],
+        };
+        const longer = Object.values(answers).flat();
+        const overviews = new PostgresPrefixOverviews(pool!);
+        for (const [prefix, relatedPrefixes] of Object.entries(answers))
+          await overviews.save(prefix, { relatedPrefixes, originAsn: "64527" });
+        // As an earlier build left them: a row each, announced by another AS.
+        for (const entry of longer)
+          await overviews.save(entry, {
+            relatedPrefixes: [],
+            originAsn: "64999",
+          });
+
+        const lookup = await overviews.storedLookup(Object.keys(answers));
+        for (const entry of longer)
+          assert.deepEqual(
+            await lookup.overview(entry, new AbortController().signal),
+            { relatedPrefixes: [], originAsn: null },
+            entry,
+          );
+        assert.deepEqual((await diff.get(token, asn.id)).additions, [
+          "198.58.0.0/24,SG,,,",
+          "198.58.1.0/24,SG,,,",
+          "198.58.2.0/24,SG,,,",
+          "198.58.3.0/24,SG,,,",
+          "198.58.8.0/24,HK,,,",
+        ]);
+      },
+    );
+
+    await t.test(
+      "a /24 inside an owned child is not asked about, stored or read for the parent",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64528);
+        await addPrefix(u, asn.id, "198.59.0.0/22", "SG");
+        await addPrefix(u, asn.id, "198.59.0.0/23", "HK");
+        const owned = ["198.59.0.0/22", "198.59.0.0/23"];
+        const overviews = new PostgresPrefixOverviews(pool!);
+        const asked: string[] = [];
+        await refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          new RecordingPrefixLookup(
+            {
+              // Only the /22's answer names it: named by the /23's too, it
+              // would have to be asked about for the /23.
+              async overview(resource) {
+                asked.push(resource);
+                return {
+                  relatedPrefixes:
+                    resource === "198.59.0.0/22" ? ["198.59.1.0/24"] : [],
+                  originAsn: "64528",
+                };
+              },
+            },
+            overviews,
+          ),
+          asn.id,
+          AbortSignal.timeout(5_000),
+        );
+        assert.deepEqual(asked.sort(), owned);
+        const stored = await admin.query(
+          "SELECT prefix FROM prefix_overviews WHERE prefix LIKE '198.59.%' ORDER BY prefix",
+        );
+        assert.deepEqual(
+          stored.rows.map((row) => row.prefix),
+          owned,
+        );
+
+        // A row for it, as another record's refresh could leave, is not read.
+        await overviews.save("198.59.1.0/24", {
+          relatedPrefixes: [],
+          originAsn: "64999",
+        });
+        const lookup = await overviews.storedLookup(owned);
+        assert.deepEqual(
+          await lookup.overview("198.59.1.0/24", new AbortController().signal),
+          { relatedPrefixes: [], originAsn: null },
+        );
+      },
+    );
+
+    await t.test(
       "a failed save never fails the lookup that made it",
       async () => {
         const answer = { relatedPrefixes: [], originAsn: "64999" };
