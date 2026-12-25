@@ -204,6 +204,13 @@
       "when": 1798009400726,
       "tag": "0028_robust_loners",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798132125747,
+      "tag": "0029_sticky_stone_men",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,25 @@
+import "server-only";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { HomePage } from "@/components/public/home";
+import { home } from "@/content/home.en";
+import { identityCookieName } from "@/server/identity/http";
+import { getIdentityStore } from "@/server/identity/runtime";
+import { loadPublicSite, publicMetadata } from "@/server/public-site";
+
+export const dynamic = "force-dynamic";
+
+export const generateMetadata = () => publicMetadata("home", "en");
+
+// The site's front door. Whoever is signed in goes on into the application, or
+// to finish two-step verification first. Everybody else gets the landing page
+// while the public pages are open, and is sent to sign in while they are not.
+export default async function Home() {
+  const token = (await cookies()).get(identityCookieName)?.value ?? "";
+  const current = token ? await getIdentityStore().currentSession(token) : null;
+  if (current)
+    redirect(current.session.purpose === "full" ? "/app" : "/identity/mfa");
+  const site = await loadPublicSite();
+  if (!site.open) redirect("/identity/login");
+  return <HomePage language="en" origin={site.origin} words={home} />;
+}

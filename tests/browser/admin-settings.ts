@@ -1089,7 +1089,8 @@ async function main() {
       await fresh();
       upgrading.messages.length = 0;
       const page = await open(ada.token);
-      // The two lines a screen reader hears: under Test, and under the card.
+      // The lines a screen reader hears: under Test, under the card, and under
+      // the Public pages card below.
       await page.evaluate(
         `void (window.__announced = [...document.querySelectorAll('main [role="status"]')])`,
       );
@@ -1231,11 +1232,11 @@ async function main() {
       );
 
       same(
-        "the two lines that are announced were there all along",
+        "the lines that are announced were there all along",
         await page.evaluate(
           "window.__announced.map((each) => each.isConnected)",
         ),
-        [true, true],
+        [true, true, true],
       );
 
       gateway.messages.length = 0;
@@ -1791,10 +1792,11 @@ async function main() {
           "unreadable is never called not set up: the sentence, one line, no card",
           [
             headline(await face(page)),
+            // The second is the Public pages section's, which has nothing to say.
             await page.locator('main [role="status"]').allInnerTexts(),
             await page.locator("main form").count(),
           ],
-          [ready, ["Couldn't load the settings. Reload to try again."], 0],
+          [ready, ["Couldn't load the settings. Reload to try again.", ""], 0],
         );
         await page.context().close();
       } finally {

@@ -113,7 +113,10 @@ test("a link has to name the focus ring, or a look that holds it", async () => {
 });
 
 test("links, the shared components and a form's hidden value pass, on every page", async () => {
-  for (const file of ["src/app/(app)/app/page.tsx", "src/components/x.tsx"])
+  for (const file of [
+    "src/app/(en)/(app)/app/page.tsx",
+    "src/components/x.tsx",
+  ])
     for (const jsx of [
       '<a href="/app" className={focusRing}>Overview</a>',
       '<Button variant="bare" className="size-6">Copy</Button>',
@@ -122,7 +125,8 @@ test("links, the shared components and a form's hidden value pass, on every page
       "<AppShell role={actor.user.role} />",
     ])
       assert.deepEqual(await says(jsx, file), [], jsx);
-  assert.deepEqual(await says("<button />", "src/app/(app)/app/page.tsx"), [
-    "Button button",
-  ]);
+  assert.deepEqual(
+    await says("<button />", "src/app/(en)/(app)/app/page.tsx"),
+    ["Button button"],
+  );
 });

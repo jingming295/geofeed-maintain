@@ -20,6 +20,7 @@ import { PostgresLocations } from "@/infra/db/locations";
 import { PostgresAdmin } from "@/infra/db/admin";
 import { PostgresDictionary } from "@/infra/db/dictionary";
 import { PostgresEmailSettings } from "@/infra/db/email-settings";
+import { PostgresPublicPagesSettings } from "@/infra/db/public-pages-settings";
 import {
   IsoCodesReleaseSource,
   readIsoCodesConfig,
@@ -225,6 +226,16 @@ export function emailSettingsDependencies() {
     ),
     origin: config.origin,
     source: readSourceConfig,
+  };
+}
+
+// The switch behind the public pages (epic 11), as the Settings page reads and
+// sets it. The pages themselves read it through `loadPublicSite`.
+export function publicPagesSettingsDependencies() {
+  const config = readIdentityRuntimeConfig();
+  return {
+    settings: new PostgresPublicPagesSettings(getIdentityStore()),
+    origin: config.origin,
   };
 }
 

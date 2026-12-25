@@ -29,6 +29,15 @@ body {
   @apply h-full;
 }
 
+/* Chinese inside monospaced data (epic 11): the system's own monospaced family
+   draws it in a serif, so a plain face is asked first. Outside every layer, to
+   win over `font-mono`; only the public pages are ever in Chinese. */
+:lang(zh) .font-mono {
+  font-family:
+    ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas,
+    "PingFang SC", "Microsoft YaHei", monospace;
+}
+
 :root {
   /* 滚动条等浏览器自己画的部分跟着页面的深浅 */
   color-scheme: light;
@@ -129,7 +138,7 @@ body {
   --hover-wash: rgba(255, 255, 255, 0.07);
   --plus-wash: rgba(217, 130, 43, 0.14);
   --minus-wash: rgba(255, 255, 255, 0.03);
-  --block-edge: rgba(242, 241, 236, 0.35);
+  --block-edge: rgba(242, 241, 236, 0.38);
   --draft: #d9822b;
   --draft-ink: #eba772;
   --draft-wash: #7d5228;

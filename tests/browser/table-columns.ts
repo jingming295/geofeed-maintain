@@ -300,10 +300,10 @@ async function main() {
     // Nothing scrolls sideways, no table in its box, and no cell's content
     // spills out of its cell's content box, on either side (a right-aligned
     // cell spills to the left, which scrollWidth does not see); a retired
-    // mark sits inside its cell. Then the same with the sans text 8% wider,
-    // about what Segoe UI or SF set where this browser has Liberation Sans:
-    // the fixed widths keep that much room. Mono text is left as it is, since
-    // this browser's DejaVu Sans Mono is as wide as monospace fonts come.
+    // mark sits inside its cell. Then the same with the sans text 8% wider: the
+    // fixed widths keep more room than any reader needs, since Segoe UI is about
+    // as wide as this browser's Liberation Sans and SF at most 4% wider. Mono
+    // text is left as it is: DejaVu Sans Mono is as wide as such fonts come.
     const report = (page: Page) =>
       page.evaluate(() => {
         const root = document.documentElement;

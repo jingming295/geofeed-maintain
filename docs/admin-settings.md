@@ -1,4 +1,6 @@
-# 平台管理员：Settings 页（网站的发信设置）
+# 平台管理员：Settings 页（发信设置与公开页开关）
+
+`/admin/settings` 上有两节，都管整个网站，只有平台管理员看得到：**Email** 是网站的发信设置，本文大部分在讲它；**Public pages** 是公开页的开关，见[公开页开关](#公开页开关)。两节各读各的，一节读不到时只有它自己写 "Couldn't load the settings. Reload to try again."，另一节照常能用。
 
 网站经哪个 SMTP 网关发邮件，由平台管理员在 `/admin/settings` 填写：先发一封测试邮件试通，再输自己的登录密码保存。设置存在数据库里，SMTP 密码是密文。邮箱验证、找回密码和两步验证重置通知这三种邮件都用它，从邮件 worker 的下一批起生效（最多约 30 秒），不用重启任何程序。
 
@@ -98,9 +100,27 @@ worker 每批都重新读一次设置。设置没填好时它不发信、不消�
 
 改对之后，等着的邮件从下一批开始发。只跟某一封有关的问题（收件邮箱被拒、网关没有接受这一封）照旧：那一封最多试 5 次，别的不受影响。
 
+## 公开页开关
+
+Email 下面的 Public pages 决定不登录的人看不看得到落地页：没碰过就是 Off，拨到 On，下一个打开首页的访客就看得到，再拨回 Off，下一个人又去登录页（epic 11）。开着关着各是什么样，见 [公开页](public-pages.md)。
+
+- 点了马上存，不用输登录密码，也没有次数限制。
+- 存在 `public_pages_settings` 里，最多一行，没有行就是关着。这张空表由迁移 `drizzle/0029_sticky_stone_men.sql` 新建，先迁移，再部署；别的表一行都不改，上一个版本在它之后照常运行。
+- 管理员自己登录着，打开首页会直接进应用，所以要用无痕窗口看落地页。
+
+### `POST /api/admin/settings/public-pages`
+
+正文只有 `{"enabled": true}` 或 `{"enabled": false}`：写的是想要的状态，不是「翻一下」，重复点同一边没有坏处。上限、检查顺序和 `Cache-Control: no-store` 同上面两个接口。
+
+开关和一行审计在同一个事务里写，要么都写，要么都不写。成功应答是 `{"code":0,"message":"Public pages saved.","data":{"enabled":true}}`，页面照应答里的显示。两位管理员同时拨时，后提交的为准，各留一行审计。
+
+失败应答：正文不对 `400`，没有会话或会话已失效 `401`，`Origin` 不对或不是平台管理员 `403`，正文太大 `413`，网站自己出错 `503`（日志里有一行 `[public pages settings] request failed (<类别>)`）。这些都什么也没写，页面把滑块退回去，写 "Couldn’t change it. Nothing changed."。应答丢了或读不懂时可能已经改了，所以写 "Couldn’t tell whether it changed. Reload to check."。
+
 ## 审计
 
 每次保存写一行 `identity_audit_events`：`action = 'save_email_settings'`，操作者与目标都是这位管理员，`metadata.changed` 用文字写改了哪几项（如 `server, username, SMTP password`），不写值。测试邮件不写审计。
+
+每拨一次公开页开关也写一行：`action = 'set_public_pages'`，操作者与目标都是这位管理员，`metadata` 是 `{"after": "on"}` 或 `{"after": "off"}`。
 
 ## 验证
 
@@ -108,5 +128,7 @@ worker 每批都重新读一次设置。设置没填好时它不发信、不消�
 - `npm run test:pg` 里的 `tests/postgres/email-settings.test.ts`：保存、测试、限次、并发、密钥轮换、审计、脱敏，以及 worker 在每种设置下的行为；另有首个管理员的 `bootstrap-admin.test.ts`。
 - `npm run test:client` 里的 `tests/client/email-settings.test.ts`：每一句文案、共用的检查，以及怎么读服务端的应答。
 - `tests/browser/admin-settings.ts`（手动跑，开头写着怎么跑）：构建好的网站加构建好的邮件 worker 与两个本机网关，1280、640、390 与 320px、浅色与深色，走过每一种状态，并只用键盘走完一遍修改、测试与保存。
+
+公开页开关的检查见 [公开页](public-pages.md#验证)。
 
 所有测试都只连本机的网关，没有向外部发过邮件；真实邮件服务商要在上线后用 Settings 的测试邮件验证。

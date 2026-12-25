@@ -339,7 +339,9 @@ const logFields: Record<LogScope, ReadonlySet<string>> = {
   ]),
   // The public read gate's own 429s: which buckets filled and how long the
   // window has left. Never the source itself — the bucket names are hashes.
-  public: new Set(["endpoint", "buckets", "retryAfterSeconds"]),
+  // And the public pages' switch when it cannot be read: `error` is a
+  // `faultCode` and nothing else.
+  public: new Set(["endpoint", "buckets", "retryAfterSeconds", "error"]),
 };
 
 /**

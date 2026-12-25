@@ -1,0 +1,38 @@
+import { FooterLink } from "@/components/public/footer-link";
+import { MailAddress } from "@/components/public/mail-address";
+import { siteFacts } from "./site-facts";
+import type { FrameWords } from "./words";
+
+const { owner, issuesUrl } = siteFacts();
+
+export const frame: FrameWords = {
+  label: {
+    skip: "Skip to content",
+    home: "Geofeed Maintain, home page",
+    header: "Main",
+    footer: "More",
+  },
+  register: "Create account",
+  signIn: "Sign in",
+  footer: {
+    who: (
+      <>
+        Geofeed Maintain is run by{" "}
+        <FooterLink href={owner.url}>{owner.name}</FooterLink>.
+      </>
+    ),
+    issues: (
+      <>
+        Questions and problems:{" "}
+        <FooterLink href={issuesUrl}>GitHub Issues</FooterLink>. Everyone can
+        read them, so leave out anything private.
+      </>
+    ),
+    mail: (
+      <>
+        Private matters and security: <MailAddress />
+      </>
+    ),
+    code: "Source code (MIT)",
+  },
+};

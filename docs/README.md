@@ -30,7 +30,8 @@
 - [管理员停用账号与下架](admin-disable.md) — 账号停用、软删除（保留 30 天）与单条记录下架
 - [管理员 MFA 重置](admin-mfa-reset.md) — 人工核验后重置两步验证
 - [ISO 3166 地理字典同步](admin-dictionary.md) — 跟随 Debian iso-codes 正式版同步国家与地区
-- [Settings 页](admin-settings.md) — 在网页上填写、测试并保存网站的发信设置（SMTP）
+- [Settings 页](admin-settings.md) — 在网页上填写、测试并保存网站的发信设置（SMTP），打开或关掉公开页
+- [公开页（落地页）](public-pages.md) — 不登录也能看的 `/` 与 `/zh`：开着和关着各是什么样，怎么改字、加一页、重画预览图
 - [备份、版本回收与恢复演练](feed-backup.md) — 屏障备份、过期版本清理与恢复校验
 - [负载测试说明](load-test.md) — 本地压测脚本说明
 - [旧库迁移预检](migration-preflight.md) / [导入](migration-import.md) / [切流检查](cutover.md) — 从旧版 SQLite 迁移的只读预检与导入工具

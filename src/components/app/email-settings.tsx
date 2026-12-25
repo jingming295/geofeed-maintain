@@ -304,11 +304,14 @@ const post = (url: string, body: unknown, signal?: AbortSignal) =>
 export function EmailSettingsPage({
   saved: loaded,
   email,
+  children,
 }: {
   /** What the page was served with; null when nothing has ever been saved. */
   saved: SavedEmailSettings | null;
   /** The admin's own address, where a test goes unless they say otherwise. */
   email: string;
+  /** The sections below Email. The line under its card is the gap above them. */
+  children?: ReactNode;
 }) {
   const router = useRouter();
   const id = useId();
@@ -897,6 +900,7 @@ export function EmailSettingsPage({
             </p>
           </div>
         </section>
+        {children}
       </div>
     </section>
   );

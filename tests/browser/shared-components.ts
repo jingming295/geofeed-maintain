@@ -354,6 +354,10 @@ async function main() {
     // are the answers a step makes up on purpose, which the console also names.
     const writes: string[] = [];
     let expected = false;
+    // An address nobody made, a record nobody has, and the public pages while
+    // they are closed.
+    const unknownRecord = `/manage/asns/${randomUUID()}`;
+    const notThere = ["/no-such-page", unknownRecord, "/zh"];
     // `beside`: another tab of that page's browser, and signed in as it is.
     const open = async (
       token: string | null,
@@ -399,10 +403,12 @@ async function main() {
           if (message.type() !== "error") return;
           const answer = /status of [45]\d\d/.test(message.text());
           // An unpublished feed answers 404, which is what My ASNs asks it; so
-          // does the page that is not there.
-          const missing = /\/geofeed\/f_[^/]+\/geofeed\.csv(\?|$)|\/no-such-page$/;
-          if (answer && (expected || missing.test(message.location().url)))
-            return;
+          // do the pages that are not there.
+          const from = message.location().url;
+          const missing =
+            /\/geofeed\/f_[^/]+\/geofeed\.csv(\?|$)/.test(from) ||
+            notThere.some((path) => from === origin + path);
+          if (answer && (expected || missing)) return;
           errors.push(
             `console: ${message.text().slice(0, 300)} (${message.location().url}, on ${page.url()})`,
           );
@@ -2890,31 +2896,44 @@ async function main() {
       );
       // prettier-ignore
       const visits: Visit[] = [
-        ["(app)/app/page.tsx", "/app", holder.token, "link", "One draft is waiting."],
-        ["(app)/app/page.tsx", "/app", holder.token, "button", "Sign out", 390],
-        ["(app)/app/page.tsx", "/app", newcomer.token, "link", "Add your first ASN"],
-        ["(app)/manage/asns/page.tsx", "/manage/asns", holder.token, "link", "One draft is waiting."],
-        ["(app)/manage/asns/[asnId]/page.tsx", record, holder.token, "link", "A draft is waiting."],
-        ["(app)/manage/asns/[asnId]/versions/page.tsx", `${record}/versions`, holder.token, "link", "A draft is waiting."],
-        ["(app)/manage/locations/page.tsx", "/manage/locations", owner.token, "button", "Add city"],
-        ["(app)/account/page.tsx", "/account", newcomer.token, "button", "Delete account"],
-        ["(app)/admin/users/page.tsx", "/admin/users", keeper.token, "button", "Search"],
-        ["(app)/admin/dictionary/page.tsx", "/admin/dictionary", keeper.token, "button", "Check for updates"],
-        ["(app)/admin/settings/page.tsx", "/admin/settings", keeper.token, "button", "Save…"],
-        ["page.tsx", "/", null, "button", "Forgot password"],
-        ["identity/login/page.tsx", "/identity/login", null, "button", "Forgot password"],
-        ["identity/register/page.tsx", "/identity/register", null, "button", "Back to sign in"],
-        ["identity/request-reset/page.tsx", "/identity/request-reset", null, "button", "Back to sign in"],
-        ["identity/resend-verification/page.tsx", "/identity/resend-verification", null, "button", "Back to sign in"],
-        ["identity/reset-password/page.tsx", "/identity/reset-password", null, "button", "Back to sign in"],
-        ["identity/verify-email/page.tsx", "/identity/verify-email", null, "button", "Back to sign in"],
-        ["identity/(shell)/mfa/page.tsx", "/identity/mfa", null, "button", "Set up an authenticator app"],
-        ["identity/(shell)/status/page.tsx", "/identity/status", holder.token, "link", "Sign in"],
-        ["not-found.tsx", "/no-such-page", null, "link", "Back to home"],
+        ["(en)/(app)/app/page.tsx", "/app", holder.token, "link", "One draft is waiting."],
+        ["(en)/(app)/app/page.tsx", "/app", holder.token, "button", "Sign out", 390],
+        ["(en)/(app)/app/page.tsx", "/app", newcomer.token, "link", "Add your first ASN"],
+        ["(en)/(app)/manage/asns/page.tsx", "/manage/asns", holder.token, "link", "One draft is waiting."],
+        ["(en)/(app)/manage/asns/[asnId]/page.tsx", record, holder.token, "link", "A draft is waiting."],
+        ["(en)/(app)/manage/asns/[asnId]/versions/page.tsx", `${record}/versions`, holder.token, "link", "A draft is waiting."],
+        ["(en)/(app)/manage/locations/page.tsx", "/manage/locations", owner.token, "button", "Add city"],
+        ["(en)/(app)/account/page.tsx", "/account", newcomer.token, "button", "Delete account"],
+        ["(en)/(app)/admin/users/page.tsx", "/admin/users", keeper.token, "button", "Search"],
+        ["(en)/(app)/admin/dictionary/page.tsx", "/admin/dictionary", keeper.token, "button", "Check for updates"],
+        ["(en)/(app)/admin/settings/page.tsx", "/admin/settings", keeper.token, "button", "Save…"],
+        ["(en)/page.tsx", "/", null, "button", "Forgot password"],
+        ["(en)/identity/login/page.tsx", "/identity/login", null, "button", "Forgot password"],
+        ["(en)/identity/register/page.tsx", "/identity/register", null, "button", "Back to sign in"],
+        ["(en)/identity/request-reset/page.tsx", "/identity/request-reset", null, "button", "Back to sign in"],
+        ["(en)/identity/resend-verification/page.tsx", "/identity/resend-verification", null, "button", "Back to sign in"],
+        ["(en)/identity/reset-password/page.tsx", "/identity/reset-password", null, "button", "Back to sign in"],
+        ["(en)/identity/verify-email/page.tsx", "/identity/verify-email", null, "button", "Back to sign in"],
+        ["(en)/identity/(shell)/mfa/page.tsx", "/identity/mfa", null, "button", "Set up an authenticator app"],
+        ["(en)/identity/(shell)/status/page.tsx", "/identity/status", holder.token, "link", "Sign in"],
+        ["(en)/(app)/not-found.tsx", unknownRecord, owner.token, "link", "Back to home"],
+        ["(zh)/not-found.tsx", "/zh", null, "link", "Back to home"],
+        ["global-not-found.tsx", "/no-such-page", null, "link", "Back to home"],
       ];
-      const listed = visits.map(([file]) => file);
+      // And these once the public pages are open.
+      // prettier-ignore
+      const whenOpen: Visit[] = [
+        ["(en)/page.tsx", "/", null, "link", "Create account"],
+        ["(en)/page.tsx", "/", null, "link", "Sign in", 390],
+        ["(zh)/zh/page.tsx", "/zh", null, "link", "注册账号"],
+        ["(zh)/zh/page.tsx", "/zh", null, "link", "登录", 390],
+      ];
+      const listed = [...visits, ...whenOpen].map(([file]) => file);
       const unlisted = readdirSync("src/app", { encoding: "utf8", recursive: true })
-        .filter((file) => /(^|\/)(page|not-found|error|global-error)\.tsx$/.test(file))
+        .filter((file) => /(^|\/)(page|(global-)?(not-found|error))\.tsx$/.test(file))
+        // The same page as `(zh)/not-found.tsx`; no address leads to it until an
+        // English public page other than `/` can be closed (epic 11).
+        .filter((file) => file !== "(en)/not-found.tsx")
         .filter((file) => !listed.includes(file));
       check("every page file is on the Tab list", unlisted.length === 0, unlisted);
 
@@ -2959,16 +2978,26 @@ async function main() {
           await page.context().close();
         }
       };
-      const queue = [...visits];
-      await Promise.all(
-        Array.from({ length: 5 }, async () => {
-          for (let visit; (visit = queue.shift()); ) await walk(visit);
-        }),
+      const walkAll = async (queue: Visit[]) => {
+        await Promise.all(
+          Array.from({ length: 5 }, async () => {
+            for (let visit; (visit = queue.shift()); ) await walk(visit);
+          }),
+        );
+      };
+      await walkAll([...visits]);
+      await admin.query(
+        "INSERT INTO public_pages_settings (key, enabled) VALUES ('global', true)",
       );
+      try {
+        await walkAll([...whenOpen]);
+      } finally {
+        await admin.query("DELETE FROM public_pages_settings");
+      }
       check(
         "Tab through every page: each stop wears the app's focus ring, never the browser's own box",
         wrong.length === 0,
-        { pages: visits.length, stops, wrong },
+        { pages: listed.length, stops, wrong },
       );
     });
 

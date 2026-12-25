@@ -1,0 +1,38 @@
+import { FooterLink } from "@/components/public/footer-link";
+import { MailAddress } from "@/components/public/mail-address";
+import { siteFacts } from "./site-facts";
+import type { FrameWords } from "./words";
+
+const { owner, issuesUrl } = siteFacts();
+
+export const frame: FrameWords = {
+  label: {
+    skip: "跳到正文",
+    home: "Geofeed Maintain 首页",
+    header: "主要链接",
+    footer: "更多链接",
+  },
+  register: "注册账号",
+  signIn: "登录",
+  footer: {
+    who: (
+      <>
+        Geofeed Maintain 由{" "}
+        <FooterLink href={owner.url}>{owner.name}</FooterLink> 负责。
+      </>
+    ),
+    issues: (
+      <>
+        问题和建议：<FooterLink href={issuesUrl}>GitHub Issues</FooterLink>
+        。那里谁都看得到，别写私人信息。
+      </>
+    ),
+    mail: (
+      <>
+        私人的事和安全漏洞：
+        <MailAddress />
+      </>
+    ),
+    code: "源代码（MIT）",
+  },
+};

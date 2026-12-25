@@ -1,9 +1,13 @@
 import "server-only";
 import { cookies } from "next/headers";
+import { faultCode, logLine } from "@/infra/logging/redact";
 import type { SavedEmailSettings } from "@/modules/settings/domain/email";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import { identityCookieName } from "@/server/identity/http";
-import { emailSettingsDependencies } from "@/server/identity/runtime";
+import {
+  emailSettingsDependencies,
+  publicPagesSettingsDependencies,
+} from "@/server/identity/runtime";
 
 /**
  * The saved email settings for `/admin/settings`, so that the page arrives
@@ -19,6 +23,26 @@ export async function loadEmailSettings(): Promise<{
     return { saved: await emailSettingsDependencies().settings.read(token) };
   } catch (error) {
     if (error instanceof IdentityFailure) throw error;
+    return null;
+  }
+}
+
+/**
+ * How the public pages' switch stands, for the same page. `null` is "couldn't
+ * read it", and the page must never show that as Off.
+ */
+export async function loadPublicPagesSetting(): Promise<{
+  enabled: boolean;
+} | null> {
+  const token = (await cookies()).get(identityCookieName)?.value ?? "";
+  try {
+    const { settings } = publicPagesSettingsDependencies();
+    return { enabled: await settings.read(token) };
+  } catch (error) {
+    if (error instanceof IdentityFailure) throw error;
+    console.error(
+      logLine("public", "switch_unreadable", { error: faultCode(error) }),
+    );
     return null;
   }
 }

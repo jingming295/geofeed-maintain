@@ -290,6 +290,22 @@ export const emailSettings = pgTable(
   ],
 );
 
+// Epic 11: whether the public pages (the landing page, and what later tickets
+// add) are open to everyone, switched by a platform admin on the Settings page.
+// At most one row, and none until somebody touches the switch: no row is off.
+// Who switched it and when is in the audit rows, so an erased account leaves
+// nothing here.
+//
+// The key is the singleton constraint, as in `email_settings` above.
+export const publicPagesSettings = pgTable(
+  "public_pages_settings",
+  {
+    key: text("key").primaryKey(),
+    enabled: boolean("enabled").notNull(),
+  },
+  (t) => [check("public_pages_settings_key", sql`${t.key} = 'global'`)],
+);
+
 export const identityRateCounters = pgTable(
   "identity_rate_counters",
   {

@@ -99,6 +99,7 @@ const holdsNoAccount: Record<string, string> = {
   countries: "ISO 3166",
   subdivisions: "ISO 3166",
   email_settings: "the site's mail gateway, saved by an administrator",
+  public_pages_settings: "whether the public pages are open to everyone",
   identity_rate_counters: "hashes, gone within 15 minutes",
   migration_runs: "how many rows an import moved",
   prefix_overviews: "the registry's public answers, which have no owner",

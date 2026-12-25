@@ -1,0 +1,64 @@
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+
+/*
+ * A sheet of data (DESIGN.md "公开页 · Sheet"): what it is, on a sunken head,
+ * and its lines below. The type is as large as fits the sheet's own width, up to
+ * the size the caller asks for, so the longest line stays whole on a phone; if a
+ * reader's own font is wider still, the sheet scrolls and the page does not.
+ */
+export function Sheet({
+  head,
+  className,
+  children,
+}: {
+  /** What the sheet shows, left, and a word about it, right. */
+  head: [ReactNode, ReactNode];
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "@container overflow-hidden rounded-lg font-mono",
+        className,
+      )}
+    >
+      <p className="flex h-9 items-center justify-between gap-2.5 whitespace-nowrap border-b border-border bg-muted px-[13px] text-[min(12px,4cqw)] leading-none text-muted-foreground">
+        <span>{head[0]}</span>
+        <span>{head[1]}</span>
+      </p>
+      {children}
+    </div>
+  );
+}
+
+/** One line, with the mark in front that says what is going on with it. */
+export function SheetLine({
+  sign,
+  className,
+  children,
+}: {
+  sign?: "›" | "+";
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <li
+      className={cn(
+        "grid grid-cols-[16px_minmax(0,1fr)]",
+        sign === "+" && "bg-plus-wash",
+        className,
+      )}
+    >
+      {/* The plus is news and is read out; the pointer only points. */}
+      <span
+        aria-hidden={sign === "+" ? undefined : true}
+        className="text-draft-ink"
+      >
+        {sign}
+      </span>
+      <span>{children}</span>
+    </li>
+  );
+}
