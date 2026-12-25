@@ -24,6 +24,8 @@ import {
 } from "../../src/infra/db/prefix-overviews";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
 import { CatalogFailure } from "../../src/modules/catalog/domain/user-asn";
+import { buildFeedLines } from "../../src/modules/publication/application/generate";
+import type { PrefixOverview } from "../../src/modules/publication/ports/generator";
 import { catalogRows, testSchema } from "./catalog-fixture";
 
 const config = readPostgresConfig(process.env, "test");
@@ -281,6 +283,166 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
           stored.rows.map((row) => row.prefix),
           ["198.52.0.0/23", "198.52.1.0/24"],
         );
+      },
+    );
+
+    await t.test(
+      "stale prefix_overviews rows with a foreign less-specific parent are ignored immediately",
+      async () => {
+        const u = await user();
+        const token = await full(u);
+        const asn = await record(u, 138997);
+        await addPrefix(u, asn.id, "216.236.12.0/22", "SG");
+
+        const overviews = new PostgresPrefixOverviews(pool!);
+        await overviews.save("216.236.12.0/22", {
+          relatedPrefixes: ["216.236.8.0/21"],
+          originAsn: "138997",
+        });
+        await overviews.save("216.236.8.0/21", {
+          relatedPrefixes: [],
+          originAsn: "402310",
+        });
+
+        // Without re-syncing, storedLookup ignores the less-specific parent row
+        // (and skips the second DB read when no valid sub-prefixes remain), and
+        // the pending preview emits all four /24s.
+        let readCount = 0;
+        const countedPool = {
+          query: (...args: Parameters<Pool["query"]>) => {
+            readCount++;
+            return pool!.query(...args);
+          },
+        } as unknown as Pool;
+        const lookup = await new PostgresPrefixOverviews(
+          countedPool,
+        ).storedLookup(["216.236.12.0/22"]);
+        assert.equal(readCount, 1);
+        assert.deepEqual(
+          await lookup.overview("216.236.8.0/21", new AbortController().signal),
+          { relatedPrefixes: [], originAsn: null },
+        );
+        const view = await diff.get(token, asn.id);
+        assert.equal(view.firstPublish, true);
+        assert.equal(view.totalAdded, 4);
+        assert.deepEqual(view.additions, [
+          "216.236.12.0/24,SG,,,",
+          "216.236.13.0/24,SG,,,",
+          "216.236.14.0/24,SG,,,",
+          "216.236.15.0/24,SG,,,",
+        ]);
+
+        // When a stale row lists both a foreign parent and a foreign child,
+        // only the more-specific child is excluded.
+        await overviews.save("216.236.12.0/22", {
+          relatedPrefixes: ["216.236.8.0/21", "216.236.13.0/24"],
+          originAsn: "138997",
+        });
+        await overviews.save("216.236.13.0/24", {
+          relatedPrefixes: [],
+          originAsn: "64501",
+        });
+        const mixed = await diff.get(token, asn.id);
+        assert.equal(mixed.totalAdded, 3);
+        assert.deepEqual(mixed.additions, [
+          "216.236.12.0/24,SG,,,",
+          "216.236.14.0/24,SG,,,",
+          "216.236.15.0/24,SG,,,",
+        ]);
+      },
+    );
+
+    await t.test(
+      "refreshPrefixOverviews queries and stores only more-specific related prefixes, matching publish",
+      async () => {
+        const u = await user();
+        const token = await full(u);
+        const asn = await record(u, 64524);
+        await addPrefix(u, asn.id, "198.54.12.0/22", "SG");
+        await addPrefix(u, asn.id, "198.54.14.0/24", "HK");
+        await addPrefix(u, asn.id, "198.55.100.0/24", "SG");
+        const asked: string[] = [];
+        const answers: Record<string, PrefixOverview> = {
+          "198.54.12.0/22": {
+            relatedPrefixes: [
+              "198.54.8.0/21",
+              "198.54.13.0/24",
+              "198.54.14.0/24",
+            ],
+            originAsn: "64524",
+          },
+          "198.54.14.0/24": {
+            relatedPrefixes: ["198.54.8.0/21", "198.54.12.0/22"],
+            originAsn: "64524",
+          },
+          "198.54.8.0/21": { relatedPrefixes: [], originAsn: "402310" },
+          "198.54.13.0/24": {
+            relatedPrefixes: ["198.54.13.128/25"],
+            originAsn: "64501",
+          },
+          "198.55.100.0/24": {
+            relatedPrefixes: ["198.55.100.0/23"],
+            originAsn: "64524",
+          },
+          "198.55.100.0/23": { relatedPrefixes: [], originAsn: "64502" },
+        };
+        const liveLookup = {
+          async overview(resource: string) {
+            asked.push(resource);
+            return (
+              answers[resource] ?? { relatedPrefixes: [], originAsn: null }
+            );
+          },
+        };
+        const feedSource = new PostgresFeedSource(pool!);
+        await refreshPrefixOverviews(
+          feedSource,
+          new RecordingPrefixLookup(
+            liveLookup,
+            new PostgresPrefixOverviews(pool!),
+          ),
+          asn.id,
+          AbortSignal.timeout(5_000),
+        );
+        assert.deepEqual(asked.sort(), [
+          "198.54.12.0/22",
+          "198.54.13.0/24",
+          "198.54.14.0/24",
+          "198.55.100.0/24",
+        ]);
+        const stored = await admin.query(
+          "SELECT prefix FROM prefix_overviews WHERE prefix LIKE '198.54.%' OR prefix LIKE '198.55.%' ORDER BY prefix",
+        );
+        assert.deepEqual(
+          stored.rows.map((row) => row.prefix),
+          [
+            "198.54.12.0/22",
+            "198.54.13.0/24",
+            "198.54.14.0/24",
+            "198.55.100.0/24",
+          ],
+        );
+
+        // Preview from refreshed cache matches real generation line for line.
+        const preview = await diff.get(token, asn.id);
+        const published = await buildFeedLines(
+          await feedSource.load(asn.id),
+          {
+            async overview(resource: string) {
+              return (
+                answers[resource] ?? { relatedPrefixes: [], originAsn: null }
+              );
+            },
+          },
+          new AbortController().signal,
+        );
+        assert.deepEqual(preview.additions, published);
+        assert.deepEqual(preview.additions, [
+          "198.54.14.0/24,HK,,,",
+          "198.54.12.0/24,SG,,,",
+          "198.54.15.0/24,SG,,,",
+          "198.55.100.0/24,SG,,,",
+        ]);
       },
     );
 

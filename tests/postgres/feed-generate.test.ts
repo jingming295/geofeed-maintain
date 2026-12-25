@@ -404,6 +404,260 @@ test("PostgreSQL feed generation", { timeout: 120_000 }, async (t) => {
     );
 
     await t.test(
+      "a less-specific parent announced by another AS never blocks an owned /22 or /24",
+      async () => {
+        const wideLookup = fakeLookup({
+          "216.236.12.0/22": {
+            relatedPrefixes: ["216.236.8.0/21"],
+            originAsn: "138997",
+          },
+          "216.236.8.0/21": { relatedPrefixes: [], originAsn: "402310" },
+        });
+        const wideLines = await buildFeedLines(
+          source(
+            [
+              row("216.236.12.0/22", {
+                countryCode: "SG",
+                region: "",
+                city: "Queenstown Estate",
+                postal: "",
+              }),
+            ],
+            "138997",
+          ),
+          wideLookup,
+          never,
+        );
+        assert.deepEqual(wideLines, [
+          "216.236.12.0/24,SG,,Queenstown Estate,",
+          "216.236.13.0/24,SG,,Queenstown Estate,",
+          "216.236.14.0/24,SG,,Queenstown Estate,",
+          "216.236.15.0/24,SG,,Queenstown Estate,",
+        ]);
+        assert.deepEqual(wideLookup.asked, ["216.236.12.0/22"]);
+
+        const singleLookup = fakeLookup({
+          "198.51.100.0/24": {
+            relatedPrefixes: ["198.51.100.0/23"],
+            originAsn: "64500",
+          },
+          "198.51.100.0/23": { relatedPrefixes: [], originAsn: "64501" },
+        });
+        const singleLines = await buildFeedLines(
+          source([row("198.51.100.0/24")], "64500"),
+          singleLookup,
+          never,
+        );
+        assert.deepEqual(singleLines, [
+          "198.51.100.0/24,US,US-CA,San Jose,95101",
+        ]);
+        assert.deepEqual(singleLookup.asked, ["198.51.100.0/24"]);
+      },
+    );
+
+    await t.test(
+      "mixed foreign parent and foreign child excludes only the more-specific child",
+      async () => {
+        const lookup = fakeLookup({
+          "216.236.12.0/22": {
+            relatedPrefixes: ["216.236.8.0/21", "216.236.13.0/24"],
+            originAsn: "138997",
+          },
+          "216.236.8.0/21": { relatedPrefixes: [], originAsn: "402310" },
+          "216.236.13.0/24": { relatedPrefixes: [], originAsn: "64501" },
+        });
+        const lines = await buildFeedLines(
+          source([row("216.236.12.0/22")], "138997"),
+          lookup,
+          never,
+        );
+        assert.deepEqual(lines, [
+          "216.236.12.0/24,US,US-CA,San Jose,95101",
+          "216.236.14.0/24,US,US-CA,San Jose,95101",
+          "216.236.15.0/24,US,US-CA,San Jose,95101",
+        ]);
+        assert.deepEqual(lookup.asked, ["216.236.12.0/22", "216.236.13.0/24"]);
+      },
+    );
+
+    await t.test(
+      "an owned child alongside a foreign parent keeps its location and ignores the parent",
+      async () => {
+        const lookup = fakeLookup({
+          "216.236.12.0/22": {
+            relatedPrefixes: ["216.236.8.0/21", "216.236.13.0/24"],
+            originAsn: "138997",
+          },
+          "216.236.13.0/24": {
+            relatedPrefixes: ["216.236.8.0/21", "216.236.12.0/22"],
+            originAsn: "138997",
+          },
+          "216.236.8.0/21": { relatedPrefixes: [], originAsn: "402310" },
+        });
+        const lines = await buildFeedLines(
+          source(
+            [
+              row("216.236.12.0/22"),
+              row("216.236.13.0/24", { city: "Oakland" }),
+            ],
+            "138997",
+          ),
+          lookup,
+          never,
+        );
+        assert.deepEqual(lines, [
+          "216.236.13.0/24,US,US-CA,Oakland,95101",
+          "216.236.12.0/24,US,US-CA,San Jose,95101",
+          "216.236.14.0/24,US,US-CA,San Jose,95101",
+          "216.236.15.0/24,US,US-CA,San Jose,95101",
+        ]);
+        assert.deepEqual(
+          [...lookup.asked].sort(),
+          ["216.236.12.0/22", "216.236.13.0/24"],
+        );
+      },
+    );
+
+    await t.test(
+      "equal, disjoint, IPv6, and malformed related_prefixes are ignored and never queried",
+      async () => {
+        const noise = [
+          "216.236.12.0/22",
+          "216.236.16.0/22",
+          "216.236.11.0/24",
+          "2001:db8::/48",
+          "not-a-cidr",
+          "216.236.12.0/24/extra",
+          "999.0.0.1/24",
+          "216.236..0/24",
+          "216.236.12.0/33",
+          "216.236.12.0/24 ",
+          "",
+        ];
+        const foreignAnswers: Record<string, PrefixOverview> = {
+          "216.236.12.0/22": { relatedPrefixes: noise, originAsn: "138997" },
+        };
+        for (const entry of noise)
+          if (entry !== "216.236.12.0/22")
+            foreignAnswers[entry] = { relatedPrefixes: [], originAsn: "64501" };
+        const lookup = fakeLookup(foreignAnswers);
+        const lines = await buildFeedLines(
+          source([row("216.236.12.0/22")], "138997"),
+          lookup,
+          never,
+        );
+        assert.deepEqual(lines, [
+          "216.236.12.0/24,US,US-CA,San Jose,95101",
+          "216.236.13.0/24,US,US-CA,San Jose,95101",
+          "216.236.14.0/24,US,US-CA,San Jose,95101",
+          "216.236.15.0/24,US,US-CA,San Jose,95101",
+        ]);
+        assert.deepEqual(lookup.asked, ["216.236.12.0/22"]);
+      },
+    );
+
+    await t.test(
+      "the worker publishes owned /22 and /24 under foreign parents without querying them",
+      async () => {
+        await drainQueue();
+        const storage = await newStore();
+        try {
+          const files = new FileFeedStore(storage);
+          await admin.query(
+            "INSERT INTO countries (code, name) VALUES ('SG','Singapore') ON CONFLICT DO NOTHING",
+          );
+          const userId = await user();
+          const token = await full(userId);
+
+          // Owned /22 alone under a foreign /21 parent: publishes all four /24s.
+          const wideOnly = (await asnRecord(userId, 138997)).id;
+          await admin.query(
+            `INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, country_code)
+             VALUES ($1,$2,'216.236.12.0/22','SG')`,
+            [userId, wideOnly],
+          );
+          await enqueue(wideOnly, token);
+          const wideLookup = fakeLookup({
+            "216.236.12.0/22": {
+              relatedPrefixes: ["216.236.8.0/21"],
+              originAsn: "138997",
+            },
+            "216.236.8.0/21": { relatedPrefixes: [], originAsn: "402310" },
+          });
+          const wideOutcome = await runOneFeedJob({
+            queue,
+            source: dbSource,
+            generator,
+            lookup: wideLookup,
+            files,
+          });
+          assert.equal(wideOutcome.state, "succeeded");
+          const wideVersionId = (wideOutcome as { versionId: string })
+            .versionId;
+          assert.equal(
+            (
+              await readFile(join(storage, wideVersionId, "geofeed.csv"))
+            ).toString("utf8"),
+            "216.236.12.0/24,SG,,,\r\n" +
+              "216.236.13.0/24,SG,,,\r\n" +
+              "216.236.14.0/24,SG,,,\r\n" +
+              "216.236.15.0/24,SG,,,\r\n",
+          );
+          assert.deepEqual(wideLookup.asked, ["216.236.12.0/22"]);
+
+          // Owned /22 with both a foreign /21 parent and a foreign /24 child,
+          // plus an owned /24 under a foreign /23 parent.
+          const mixed = (await asnRecord(userId, 138998)).id;
+          await admin.query(
+            `INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, country_code)
+             VALUES ($1,$2,'198.51.100.0/24','US'),
+                    ($1,$2,'216.236.12.0/22','SG')`,
+            [userId, mixed],
+          );
+          await enqueue(mixed, token);
+          const mixedLookup = fakeLookup({
+            "198.51.100.0/24": {
+              relatedPrefixes: ["198.51.100.0/23"],
+              originAsn: "138998",
+            },
+            "198.51.100.0/23": { relatedPrefixes: [], originAsn: "64502" },
+            "216.236.12.0/22": {
+              relatedPrefixes: ["216.236.8.0/21", "216.236.13.0/24"],
+              originAsn: "138998",
+            },
+            "216.236.8.0/21": { relatedPrefixes: [], originAsn: "402310" },
+            "216.236.13.0/24": { relatedPrefixes: [], originAsn: "64501" },
+          });
+          const mixedOutcome = await runOneFeedJob({
+            queue,
+            source: dbSource,
+            generator,
+            lookup: mixedLookup,
+            files,
+          });
+          assert.equal(mixedOutcome.state, "succeeded");
+          const mixedVersionId = (mixedOutcome as { versionId: string })
+            .versionId;
+          assert.equal(
+            (
+              await readFile(join(storage, mixedVersionId, "geofeed.csv"))
+            ).toString("utf8"),
+            "198.51.100.0/24,US,,,\r\n" +
+              "216.236.12.0/24,SG,,,\r\n" +
+              "216.236.14.0/24,SG,,,\r\n" +
+              "216.236.15.0/24,SG,,,\r\n",
+          );
+          assert.deepEqual(
+            [...mixedLookup.asked].sort(),
+            ["198.51.100.0/24", "216.236.12.0/22", "216.236.13.0/24"],
+          );
+        } finally {
+          await rm(storage, { recursive: true, force: true });
+        }
+      },
+    );
+
+    await t.test(
       "an untrustworthy upstream answer fails the run instead of emptying it",
       async () => {
         const failing: PrefixLookup = {

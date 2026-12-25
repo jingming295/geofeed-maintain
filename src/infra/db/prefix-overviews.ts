@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { faultText, logLine } from "../logging/redact";
+import { foreignRelatedCandidates } from "../../modules/publication/application/generate";
 import type {
   FeedSource,
   PrefixLookup,
@@ -40,6 +41,7 @@ export class PostgresPrefixOverviews {
   private async read(
     resources: string[],
   ): Promise<Map<string, PrefixOverview>> {
+    if (resources.length === 0) return new Map();
     const { rows } = await this.pool.query<{
       prefix: string;
       origin_asn: string | null;
@@ -59,16 +61,22 @@ export class PostgresPrefixOverviews {
 
   /**
    * A lookup that answers from the stored rows and never touches the network.
-   * The split only asks about a record's own prefixes and what those list as
-   * related, so two reads load everything it can ask. A prefix never looked up
-   * answers empty: the preview shows its full expansion until the next sync or
-   * publish.
+   * The split only asks about a record's own prefixes and strictly more-specific
+   * related sub-prefixes outside its own children, so at most two reads load
+   * everything it can ask (ignoring any stale less-specific parent entries). A
+   * prefix never looked up answers empty: the preview shows its full expansion
+   * until the next sync or publish.
    */
   async storedLookup(cidrs: string[]): Promise<PrefixLookup> {
-    const known = await this.read(ipv4Only(cidrs));
-    const related = [...known.values()].flatMap((row) => row.relatedPrefixes);
-    for (const [prefix, row] of await this.read([...new Set(related)]))
-      known.set(prefix, row);
+    const ipv4 = ipv4Only(cidrs);
+    const known = await this.read(ipv4);
+    const related = [...known.entries()].flatMap(([prefix, row]) =>
+      foreignRelatedCandidates(prefix, row.relatedPrefixes, ipv4),
+    );
+    if (related.length > 0) {
+      for (const [prefix, row] of await this.read([...new Set(related)]))
+        known.set(prefix, row);
+    }
     return {
       async overview(resource) {
         return known.get(resource) ?? { relatedPrefixes: [], originAsn: null };
@@ -105,9 +113,11 @@ export class RecordingPrefixLookup implements PrefixLookup {
 
 /**
  * Asks about everything a generation of this record would: each IPv4 prefix,
- * then whatever those list as related. It never throws: a lookup that fails or
- * runs out of budget leaves that prefix's previous answer in place, and the sync
- * that called this has already succeeded.
+ * then strictly more-specific related sub-prefixes outside the record's own
+ * children (using the same filter as feed generation, so less-specific parent
+ * prefixes are never queried or stored). It never throws: a lookup that fails
+ * or runs out of budget leaves that prefix's previous answer in place, and the
+ * sync that called this has already succeeded.
  */
 export async function refreshPrefixOverviews(
   source: FeedSource,
@@ -117,8 +127,13 @@ export async function refreshPrefixOverviews(
 ): Promise<void> {
   try {
     const { rows } = await source.load(asnId);
+    const cidrs = ipv4Only(rows.map((row) => row.cidr));
+    if (cidrs.length === 0) return;
     const asked = new Set<string>();
-    const askAll = async (resources: string[]): Promise<string[]> => {
+    const askAll = async (
+      resources: string[],
+      collectRelated: boolean,
+    ): Promise<string[]> => {
       const queue = [...new Set(resources)].filter((r) => !asked.has(r));
       queue.forEach((resource) => asked.add(resource));
       const related: string[] = [];
@@ -126,13 +141,17 @@ export async function refreshPrefixOverviews(
         for (let next = queue.shift(); next; next = queue.shift()) {
           if (signal.aborted) return;
           const answer = await lookup.overview(next, signal).catch(() => null);
-          if (answer) related.push(...answer.relatedPrefixes);
+          if (answer && collectRelated)
+            related.push(
+              ...foreignRelatedCandidates(next, answer.relatedPrefixes, cidrs),
+            );
         }
       };
       await Promise.all(Array.from({ length: refreshConcurrency }, worker));
       return related;
     };
-    await askAll(await askAll(ipv4Only(rows.map((row) => row.cidr))));
+    const related = await askAll(cidrs, true);
+    if (related.length > 0) await askAll(related, false);
   } catch (error) {
     console.error(
       logLine("prefix-overviews", "refresh_failed", {

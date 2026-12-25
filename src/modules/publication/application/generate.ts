@@ -22,8 +22,14 @@ export const minIpv4Mask = 8;
 export const feedCommitMarginMs = 2_000;
 
 function ipv4ToNumber(ip: string): number {
-  const parts = ip.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part)))
+  const raw = ip.split(".");
+  if (
+    raw.length !== 4 ||
+    raw.some((part) => !/^(?:0|[1-9][0-9]{0,2})$/.test(part))
+  )
+    throw new Error("Invalid IPv4 address.");
+  const parts = raw.map(Number);
+  if (parts.some((part) => part > 255))
     throw new Error("Invalid IPv4 address.");
   return (
     ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0
@@ -58,10 +64,12 @@ function addressBits(ip: string): bigint {
 export function parseCidr(
   cidr: string,
 ): { ipv6: boolean; mask: number; bits: bigint } | null {
-  const [ip, maskText] = cidr.split("/");
-  const ipv6 = cidr.includes(":");
+  const parts = cidr.split("/");
+  if (parts.length !== 2) return null;
+  const [ip, maskText] = parts;
+  if (!/^(?:0|[1-9][0-9]{0,2})$/.test(maskText)) return null;
+  const ipv6 = ip.includes(":");
   const mask = Number(maskText);
-  if (!maskText || !Number.isInteger(mask) || mask < 0) return null;
   if (mask > (ipv6 ? 128 : 32)) return null;
   try {
     return { ipv6, mask, bits: addressBits(ip) };
@@ -79,33 +87,41 @@ export function networkBits(bits: bigint, mask: number, ipv6: boolean): bigint {
 }
 
 /**
- * `child` lies inside `parent`; both must be the same family — an IPv4 prefix
- * never contains an IPv6 one or the reverse.
+ * `child` lies strictly inside `parent`; both must be the same family — an IPv4
+ * prefix never contains an IPv6 one or the reverse.
  */
 function isSubnet(child: string, parent: string): boolean {
-  if (child.includes(":") !== parent.includes(":")) return false;
-  const [childIp, childMaskText] = child.split("/");
-  const [parentIp, parentMaskText] = parent.split("/");
-  const childMask = Number(childMaskText);
-  const parentMask = Number(parentMaskText);
-  const width = child.includes(":") ? 128 : 32;
-  if (!Number.isInteger(childMask) || !Number.isInteger(parentMask))
-    return false;
-  if (childMask > width || parentMask >= childMask) return false;
-  if (parentMask < 0 || parentMask > width) return false;
-  let childBits: bigint;
-  let parentBits: bigint;
-  try {
-    childBits = addressBits(childIp);
-    parentBits = addressBits(parentIp);
-  } catch {
-    // A malformed prefix is not a containment claim; leaving it false keeps the
-    // caller's other filters (and the row itself) in charge of what is emitted.
-    return false;
-  }
-  const mask =
-    ((1n << BigInt(width)) - 1n) ^ ((1n << BigInt(width - parentMask)) - 1n);
-  return (childBits & mask) === (parentBits & mask);
+  const c = parseCidr(child);
+  const p = parseCidr(parent);
+  if (!c || !p || c.ipv6 !== p.ipv6 || p.mask >= c.mask) return false;
+  return (
+    networkBits(c.bits, p.mask, c.ipv6) === networkBits(p.bits, p.mask, p.ipv6)
+  );
+}
+
+/**
+ * Related prefixes that could be another AS announcing part of `prefix`:
+ * strictly more-specific sub-prefixes of `prefix` outside the record's own
+ * annotated children. Less-specific covering parents (e.g. a foreign `/21`
+ * over an owned `/22`), equal, disjoint, IPv6, and malformed entries are
+ * ignored so they neither trigger extra RIPE lookups nor block the owned
+ * prefix.
+ */
+export function foreignRelatedCandidates(
+  prefix: string,
+  relatedPrefixes: readonly string[],
+  annotatedCidrs: readonly string[] = [],
+): string[] {
+  const children = annotatedCidrs.filter(
+    (candidate) => candidate !== prefix && isSubnet(candidate, prefix),
+  );
+  return relatedPrefixes.filter(
+    (candidate) =>
+      isSubnet(candidate, prefix) &&
+      !children.some(
+        (child) => candidate === child || isSubnet(candidate, child),
+      ),
+  );
 }
 
 /**
@@ -178,18 +194,14 @@ async function prefetchOverviews(
   };
   await readAll(annotatedCidrs);
   const related: string[] = [];
-  for (const prefix of annotatedCidrs) {
-    const children = annotatedCidrs.filter(
-      (candidate) => candidate !== prefix && isSubnet(candidate, prefix),
+  for (const prefix of annotatedCidrs)
+    related.push(
+      ...foreignRelatedCandidates(
+        prefix,
+        cache.get(prefix)?.relatedPrefixes ?? [],
+        annotatedCidrs,
+      ),
     );
-    for (const candidate of cache.get(prefix)?.relatedPrefixes ?? [])
-      if (
-        !children.some(
-          (child) => candidate === child || isSubnet(candidate, child),
-        )
-      )
-        related.push(candidate);
-  }
   await readAll(related);
 }
 
@@ -215,11 +227,11 @@ async function expand(
   );
   const overview = await overviewOf(prefix, lookup, signal, cache);
   const blocked: string[] = [];
-  for (const related of overview.relatedPrefixes) {
-    // A related prefix that is ours (or under one of our children) is handled by
-    // the recursion, not blocked.
-    if (children.some((child) => related === child || isSubnet(related, child)))
-      continue;
+  for (const related of foreignRelatedCandidates(
+    prefix,
+    overview.relatedPrefixes,
+    annotatedCidrs,
+  )) {
     const relatedOverview = await overviewOf(related, lookup, signal, cache);
     if (relatedOverview.originAsn && relatedOverview.originAsn !== asNumber)
       blocked.push(related);
