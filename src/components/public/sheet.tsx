@@ -24,7 +24,7 @@ export function Sheet({
         className,
       )}
     >
-      <p className="flex h-9 items-center justify-between gap-2.5 whitespace-nowrap border-b border-border bg-muted px-[13px] text-[min(12px,4cqw)] leading-none text-muted-foreground">
+      <p className="flex h-9 items-center justify-between gap-1 whitespace-nowrap border-b border-border bg-muted px-[13px] text-[min(12px,4cqw)] leading-none text-muted-foreground">
         <span>{head[0]}</span>
         <span>{head[1]}</span>
       </p>
@@ -39,26 +39,34 @@ export function SheetLine({
   className,
   children,
 }: {
-  sign?: "›" | "+";
+  sign?: "›" | "−" | "+";
   className?: string;
   children: ReactNode;
 }) {
+  const leaving = sign === "−";
   return (
     <li
       className={cn(
         "grid grid-cols-[16px_minmax(0,1fr)]",
         sign === "+" && "bg-plus-wash",
+        leaving && "bg-minus-wash text-muted-foreground",
         className,
       )}
     >
-      {/* The plus is news and is read out; the pointer only points. */}
+      {/* Plus and minus are news and are read out; the pointer only points. */}
       <span
-        aria-hidden={sign === "+" ? undefined : true}
-        className="text-draft-ink"
+        aria-hidden={sign === "+" || leaving ? undefined : true}
+        className={leaving ? undefined : "text-draft-ink"}
       >
         {sign}
       </span>
-      <span>{children}</span>
+      <span
+        className={
+          leaving ? "line-through decoration-foreground/25" : undefined
+        }
+      >
+        {children}
+      </span>
     </li>
   );
 }

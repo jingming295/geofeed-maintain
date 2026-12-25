@@ -2925,8 +2925,10 @@ async function main() {
       const whenOpen: Visit[] = [
         ["(en)/page.tsx", "/", null, "link", "Create account"],
         ["(en)/page.tsx", "/", null, "link", "Sign in", 390],
+        ["(en)/page.tsx", "/", null, "button", "Singapore"],
         ["(zh)/zh/page.tsx", "/zh", null, "link", "注册账号"],
         ["(zh)/zh/page.tsx", "/zh", null, "link", "登录", 390],
+        ["(zh)/zh/page.tsx", "/zh", null, "button", "新加坡", 390],
       ];
       const listed = [...visits, ...whenOpen].map(([file]) => file);
       const unlisted = readdirSync("src/app", { encoding: "utf8", recursive: true })

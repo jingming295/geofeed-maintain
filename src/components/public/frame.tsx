@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Mark } from "@/components/app/mark";
 import { ledgerFocus } from "@/components/app/page-header";
 import { footerLink } from "@/components/public/footer-link";
+import { wide } from "@/components/public/wide";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { frame as english } from "@/content/frame.en";
 import { frame as chinese } from "@/content/frame.zh";
@@ -32,9 +33,6 @@ export function doors(language: PublicLanguage, origin: string) {
     signIn: { label: signIn, href: siteUrl(origin, "/app") },
   };
 }
-
-/** The content's width and margins. What runs edge to edge stays out of it. */
-export const wide = "mx-auto max-w-[1176px] px-5 md:px-12";
 
 // On a phone everything that can be pressed is 44px high.
 const phoneTarget = "max-md:inline-flex max-md:min-h-11 max-md:items-center";

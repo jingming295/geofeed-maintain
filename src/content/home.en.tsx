@@ -24,6 +24,28 @@ export const home: HomeWords = {
       brazil: "Brazil",
       malaysia: "Malaysia",
     },
+    said: {
+      frankfurt: {
+        place: "Frankfurt, Germany",
+        language: "German",
+        currency: "euros",
+      },
+      singapore: {
+        place: "Singapore",
+        language: "English",
+        currency: "Singapore dollars",
+      },
+      saoPaulo: {
+        place: "São Paulo, Brazil",
+        language: "Portuguese",
+        currency: "Brazilian reais",
+      },
+      kualaLumpur: {
+        place: "Kuala Lumpur, Malaysia",
+        language: "Malay",
+        currency: "Malaysian ringgit",
+      },
+    },
     step1: {
       title: "Say where it is",
       ask: (
@@ -35,14 +57,33 @@ export const home: HomeWords = {
     step2: {
       title: "Check it, then publish",
       idle: "The public file says this today.",
+      picked: "This line will change. Nobody sees it until you publish.",
+      busy: "Publishing…",
+      live: "v4 is live at the same link as before.",
     },
     publish:
       "When you publish, this line changes to the new place. The link stays the same.",
     step3: {
       title: "Wait for websites to read it",
       idle: "A shop thinks your customers are in the United States.",
+      live: "The file has changed. The shop hasn’t read it yet.",
+      read: "The shop read it: your customers are in {country}.",
     },
     wait: "Next time the shop reads the file, it switches language and currency.",
+    buttons: {
+      publish: "Publish",
+      busy: "Publishing",
+      published: "Published",
+      skip: "Skip a week",
+      again: "Start over",
+    },
+    spoken: {
+      picked:
+        "The line for {block} will change to {place}, and nobody sees it until you publish.",
+      busy: "Publishing the new version.",
+      live: "Version 4 is live at the same link, and the shop hasn’t read it yet.",
+      read: "The shop read the file, now sees your customers in {country}, and shows {language} and {currency}.",
+    },
     tip: "This network and shop are made up. Nothing here is saved, published, or sent anywhere. Real websites decide for themselves when to read your file and whether to use it.",
   },
   steps: {

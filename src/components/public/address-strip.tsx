@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import type { Moving } from "@/components/public/demo-state";
 import { stripRuns, type City, type Tone } from "@/content/demo";
 import { cn } from "@/lib/utils";
 
@@ -17,10 +18,37 @@ export const toneFill: Record<Tone, string> = {
   3: "bg-geo-3",
 };
 
-// The block that has moved, and the line that leads from it to the first step:
-// past the ruler, down to that step's top edge.
-const moving =
-  "border-draft-ink bg-geo-3 shadow-[0_0_0_2px_var(--draft-ink)] after:absolute after:left-1/2 after:top-full after:-ml-px after:mt-0.5 after:h-[42px] after:w-0.5 after:bg-draft-ink md:after:h-[46px]";
+// What lies over the block that has moved while its place is wrong or about to
+// change: an outline until somebody says where it is, then stripes, and a line
+// to the first step, past the ruler and down to that step's top edge. Only these
+// fade; the block under them takes its new gray at once.
+const outline =
+  "before:absolute before:-inset-px before:rounded-[2px] before:border before:border-draft-ink before:bg-geo-3 before:shadow-[0_0_0_2px_var(--draft-ink)] before:transition-opacity before:duration-200 before:ease-[cubic-bezier(0.2,0,0,1)]";
+const line =
+  "after:absolute after:left-1/2 after:top-full after:-ml-px after:mt-0.5 after:h-[42px] after:w-0.5 after:bg-draft-ink after:transition-opacity after:duration-200 after:ease-[cubic-bezier(0.2,0,0,1)] md:after:h-[46px]";
+const stripes =
+  "absolute -inset-px rounded-[2px] border border-draft-ink bg-[repeating-linear-gradient(135deg,var(--draft)_0_4px,var(--draft-wash)_4px_8px)] transition-opacity duration-200 ease-[cubic-bezier(0.2,0,0,1)]";
+
+function MovingBlock({ look }: { look: Moving }) {
+  const settled = look !== "asked" && look !== "changing";
+  return (
+    <span
+      className={cn(
+        block,
+        // Rounder while a layer covers it, or its corners would show through.
+        settled
+          ? ["border-block-edge", toneFill[look]]
+          : "rounded-[6px] border-draft-ink bg-geo-3",
+        outline,
+        look !== "asked" && "before:opacity-0",
+        line,
+        settled && "after:opacity-0",
+      )}
+    >
+      <span className={cn(stripes, look !== "changing" && "opacity-0")} />
+    </span>
+  );
+}
 
 // A run is as wide as its share of the 28. That alone keeps the moving block
 // over the first step up to a window of about 2100px. From there on the blocks
@@ -39,7 +67,14 @@ const share = (run: (typeof stripRuns)[number]): CSSProperties => ({
 });
 
 /** The demonstration's strip, or the one the page ends on: every block empty. */
-export function PublicStrip({ blank = false }: { blank?: boolean }) {
+export function PublicStrip({
+  moving = "asked",
+  blank = false,
+}: {
+  /** What the block that has moved looks like now. */
+  moving?: Moving;
+  blank?: boolean;
+}) {
   return (
     <div aria-hidden="true" className={cn(row, "h-[46px] md:h-[58px]")}>
       {stripRuns.map((run, index) => (
@@ -50,16 +85,20 @@ export function PublicStrip({ blank = false }: { blank?: boolean }) {
             blank ? { flex: `${run.blocks} 1 0`, minWidth: 0 } : share(run)
           }
         >
-          {Array.from({ length: run.blocks }, (_, at) => (
-            <span
-              key={at}
-              className={cn(
-                block,
-                run.moving && !blank ? moving : "border-block-edge",
-                !run.moving && !blank && toneFill[run.tone],
-              )}
-            />
-          ))}
+          {run.moving && !blank ? (
+            <MovingBlock look={moving} />
+          ) : (
+            Array.from({ length: run.blocks }, (_, at) => (
+              <span
+                key={at}
+                className={cn(
+                  block,
+                  "border-block-edge",
+                  !blank && toneFill[run.tone],
+                )}
+              />
+            ))
+          )}
         </span>
       ))}
     </div>

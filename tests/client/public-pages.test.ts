@@ -43,7 +43,8 @@ import { pageMetadata } from "../../src/server/public-metadata";
  * it. The list of pages is exactly the pages there are, all languages of a page
  * have the same headings, and what a page writes about itself comes from the
  * list and the configured origin alone. The sentences themselves are not
- * repeated here: they are `src/content/`, and may change there alone.
+ * repeated here: they are `src/content/`, and may change there alone. The
+ * demonstration's other states are `public-demo.test.ts`.
  */
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -366,6 +367,32 @@ test("the demonstration adds up: its strip, its legend, its file and the counts 
       String(blocks - announcedBlocks.length),
       language,
     );
+  }
+});
+
+test("without scripts the demonstration only tells: nothing to press, and a sentence where each button will be", () => {
+  for (const language of publicLanguages) {
+    const html = drawn.home[language](origin);
+    const band = /<section aria-labelledby="try"[\s\S]*?<\/section>/.exec(html);
+    assert.ok(band, language);
+    assert.doesNotMatch(
+      band[0],
+      /<(a|button|input|select)\b|\brole=|tabindex|aria-(pressed|disabled|live)=/i,
+      language,
+    );
+    const { cities, step2, step3, publish, wait, buttons } =
+      homeWords[language].demo;
+    const told = band[0].split(/<[^>]*>/);
+    for (const each of [
+      ...Object.values(cities),
+      step2.idle,
+      publish,
+      step3.idle,
+      wait,
+    ])
+      assert.ok(told.includes(each), `${language}: ${each}`);
+    for (const label of Object.values(buttons))
+      assert.ok(!told.includes(label), `${language}: ${label}`);
   }
 });
 

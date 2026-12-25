@@ -6,10 +6,10 @@
 //   SHARED_BROWSER=webkit npx tsx tests/browser/public-pages.ts
 // With WALK_SOFT=1 a failed check prints NOT OK and the walk goes on, then
 // exits non-zero at the end. Every wait is bounded.
-// DESIGN.md · 公开页 and Settings page · Public pages (epic 11, ticket 1), on the
-// production server behind HTTPS. The switch is one row for the whole site, so
-// the walk makes a database of its own and drops it. Every sentence it looks for
-// is read from `src/content/`, so new wording needs no change here.
+// DESIGN.md · 公开页 and Settings page · Public pages (epic 11, tickets 1 and 2),
+// on the production server behind HTTPS. The switch is one row for the whole
+// site, so the walk makes a database of its own and drops it. Every sentence it
+// looks for is read from `src/content/`, so new wording needs no change here.
 // Never touched: the front door leads to sign-in, or into the application, as it
 // always did, and nothing else is there. The switch: On at once, the sentence
 // under it when the server has said so, a click or a key in between ignored with
@@ -22,10 +22,17 @@
 // gets: every link followed, in the same tab; the same page without scripts and
 // nothing that looks as if it could be pressed; the way through it by Tab and in
 // a screen reader; the design's measures from 320 to 3840px, light and dark, in
-// both languages; the right theme from the first frame. Signing in moves into
-// the application without a new document. A restart keeps the switch, and
-// another configured origin is in every URL. No page or console error, nothing
-// asked of another site, nothing stored in the browser.
+// both languages; the right theme from the first frame. The demonstration: it
+// takes over without moving anything when the scripts arrive; each state of each
+// place as `demo-state.ts` has it, nothing asked for and nothing kept; where the
+// focus goes and what is read out; a held key, a double click, a click at the
+// wrong time, a visitor who has gone on reading, a page the browser translates;
+// its two waits, and no week to wait for where motion is reduced; and at every
+// width, with wider letters too, nothing around it that moves and nothing in it
+// that is cut or too small to press. Signing in moves into the application
+// without a new document. A restart keeps the switch, and another configured
+// origin is in every URL. No page or console error, nothing asked of another
+// site, nothing stored in the browser.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -45,13 +52,19 @@ import {
   switchUnknown,
 } from "../../src/components/app/public-pages-settings-view";
 import {
+  nothingChosen,
+  scene,
+  type DemoState,
+} from "../../src/components/public/demo-state";
+import {
   announcedBlocks,
   demoNetwork,
   legend,
   places,
   publicFile,
   registryEntry,
-  shop,
+  shopAddress,
+  shopBefore,
 } from "../../src/content/demo";
 import { frame as englishFrame } from "../../src/content/frame.en";
 import { frame as chineseFrame } from "../../src/content/frame.zh";
@@ -126,6 +139,15 @@ const step = async (label: string, body: () => Promise<void>) => {
     check(`${label}: the step ran to the end`, false, message.split("\n")[0]);
   }
 };
+/** Several things at a time, each with a page of its own. */
+const sideBySide = async (jobs: (() => Promise<void>)[], hands = 6) => {
+  const queue = [...jobs];
+  await Promise.all(
+    Array.from({ length: hands }, async () => {
+      for (let job; (job = queue.shift());) await job();
+    }),
+  );
+};
 const settle = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 // Polls `probe` until it holds or `ms` run out; never throws.
@@ -144,6 +166,8 @@ type Locator = {
   first(): Locator;
   nth(index: number): Locator;
   click(): Promise<void>;
+  dblclick(): Promise<void>;
+  focus(): Promise<void>;
   check(): Promise<void>;
   fill(value: string): Promise<void>;
   count(): Promise<number>;
@@ -175,14 +199,19 @@ type Context = {
   close(): Promise<void>;
 };
 type Page = {
-  goto(url: string): Promise<{ status(): number } | null>;
+  goto(url: string, options?: object): Promise<{ status(): number } | null>;
   reload(): Promise<unknown>;
   url(): string;
   context(): Context;
   getByRole(role: string, options?: object): Locator;
   getByLabel(label: string, options?: object): Locator;
   locator(selector: string): Locator;
-  keyboard: { press(key: string): Promise<void> };
+  keyboard: {
+    press(key: string): Promise<void>;
+    down(key: string): Promise<void>;
+    up(key: string): Promise<void>;
+  };
+  mouse: { click(x: number, y: number): Promise<void> };
   // Page code goes in as a string: a function compiled here reaches the page
   // wrapped in the build's __name, which the page does not have.
   evaluate<T>(fn: string): Promise<T>;
@@ -264,8 +293,9 @@ const landingWords = (language: PublicLanguage): string[] => {
     ),
     ...[demo.step2.title, demo.step2.idle, publicFile.name, publicFile.version],
     ...[...publicFile.lines, demo.publish],
-    ...[demo.step3.title, demo.step3.idle, shop.address, shop.greeting],
-    ...[shop.item, shop.price, shop.delivery, demo.wait, demo.tip],
+    ...[demo.step3.title, demo.step3.idle, shopAddress, shopBefore.greeting],
+    ...[shopBefore.item, shopBefore.price, shopBefore.delivery],
+    ...[demo.wait, demo.tip],
     ...[steps.heading, steps.first.when, steps.first.title, steps.first.text],
     ...[demoNetwork, steps.first.count, ...announcedBlocks, steps.first.rest],
     ...[steps.last.when, steps.last.title, steps.last.text],
@@ -419,8 +449,14 @@ const sectionProbe = `(() => {
   };
 })()`;
 
-// Nothing on the page is moving or fading any more.
-const restProbe = `!document.getAnimations().some((animation) => animation.playState === "running")`;
+// Nothing on the page is moving or fading any more, but for a spinner. WebKit
+// lists one that is over until the frame that takes it off the page, and until
+// then the page still looks as it did a moment before the end.
+const restProbe = `!document.getAnimations().some((animation) => {
+  const { endTime, fill } = animation.effect.getComputedTiming();
+  const over = animation.playState === "finished" && !/forwards|both/.test(fill);
+  return endTime !== Infinity && (over || animation.playState === "running");
+})`;
 
 /*
  * The page's colour on each of the first frames that show any text, before the
@@ -442,7 +478,7 @@ const focusProbe = `(() => {
   const at = document.activeElement;
   if (!at || at === document.body) return "nothing";
   if (at.id) return "#" + at.id;
-  return (at.getAttribute("aria-label") || at.innerText).trim() + " → " + (at.getAttribute("href") ?? at.tagName);
+  return (at.getAttribute("aria-label") || at.innerText).replace(/\\s+/g, " ").trim() + " → " + (at.getAttribute("href") ?? at.tagName);
 })()`;
 
 /*
@@ -490,7 +526,7 @@ const measureProbe = `(() => {
   const start = document.getElementById("start");
   const closing = start.closest("section").firstElementChild;
   const footer = document.querySelector("footer > div");
-  const links = all("a").filter(inUse);
+  const links = all("a, button:not([data-disabled])").filter(inUse);
   // A finger hits the link itself, up to the top and bottom of each line of it;
   // the way past the header is out of sight until it has the focus.
   const reached = (a) => {
@@ -572,7 +608,7 @@ type Measures = {
   closing: Strip & { filled: number };
   end: Lines;
   footer: Box[];
-  /** Links a finger hits on less than 44px, and pairs that share a place. */
+  /** What a finger hits on less than 44px, and pairs that share a place. */
   small: string[];
   crowded: string[];
   dark: boolean;
@@ -581,24 +617,28 @@ type Measures = {
 // Draws the page as the fonts of Windows and of a Mac would, told with one of this
 // machine's. Segoe UI and Roboto are as wide as Liberation Sans and San Francisco
 // at most 4% wider, so 5% covers them all; and they sit differently on a line than
-// the data among them. Fails when the machine has neither font.
+// the data among them. The shop's Georgia is a tenth wider than the serif here.
+// Fails when the machine has neither font.
 const otherFonts = `(() => {
   const style = document.createElement("style");
+  style.id = "other-fonts";
   style.textContent =
     '@font-face { font-family: Other; src: local("Liberation Sans"), local("Arial"); ascent-override: 108%; descent-override: 26% }' +
-    " body { font-family: Other; letter-spacing: 0.024em } .font-mono, .font-mono * { letter-spacing: 0 }";
+    " body { font-family: Other; letter-spacing: 0.024em } .font-mono, .font-mono * { letter-spacing: 0 } .font-serif * { letter-spacing: 0.045em }";
   document.head.append(style);
   return document.fonts.load("16px Other").then((faces) => faces.length);
 })()`;
+const ownFonts = `void document.getElementById("other-fonts").remove()`;
 const near = (a: number, b: number, tolerance = 1) =>
   Math.abs(a - b) <= tolerance;
 
 /*
  * What must stand out from the ground beside it: every word, but for the site's
- * name, which is a logo, and the edge of every address block. The colours under
- * it go from the one on top down to the first that is solid.
+ * name, which is a logo, and what cannot be pressed now, and the edge of every
+ * address block. The colours under it go from the one on top down to the first
+ * that is solid.
  */
-const paintProbe = `(() => {
+const paintProbe = (within: string) => `(() => {
   const under = (el) => {
     const found = [];
     for (let at = el; at; at = at.parentElement) {
@@ -609,13 +649,15 @@ const paintProbe = `(() => {
     }
     return found;
   };
-  const inUse = (el) => el.getClientRects().length > 0 && !el.closest("script, style");
-  const words = [...document.querySelectorAll("body *")]
+  const inUse = (el) => el.getClientRects().length > 0 && !el.closest("script, style, [data-disabled]");
+  const words = [...document.querySelectorAll('${within} *')]
     .filter((el) => [...el.childNodes].some((node) => node.nodeType === 3 && node.data.trim()))
     .filter((el) => inUse(el) && !el.closest("a[aria-label]"))
     .map((el) => ({ what: el.textContent.trim(), ink: getComputedStyle(el).color, on: under(el), beside: under(el), need: 4.5 }));
-  const blocks = [...document.querySelectorAll(".border-block-edge, .border-draft-ink")]
-    .filter(inUse)
+  // What lies over the block that moves has its edge on the block's own.
+  const edged = ".border-block-edge, .border-draft-ink";
+  const blocks = [...document.querySelector('${within}').querySelectorAll(edged)]
+    .filter((el) => inUse(el) && !el.parentElement.closest(edged))
     .map((el) => ({ what: "a block's edge", ink: getComputedStyle(el).borderTopColor, on: under(el), beside: under(el.parentElement), need: 3 }));
   return { words, blocks };
 })()`;
@@ -639,6 +681,299 @@ const tooFaint = (painted: Painted[]) => {
     .map(({ what, ratio }) => `${what}: ${ratio.toFixed(2)}`);
 };
 
+/* ---- The landing page's demonstration ---- */
+
+type DemoWords = HomeWords["demo"];
+const homes = pageVersions("home").map(({ path, language }) => ({
+  path,
+  demo: words[language].home.demo,
+}));
+const bandSection = 'section[aria-labelledby="try"]';
+// Its buttons: the four places, the one that publishes, and the one that skips
+// a week and then starts over.
+const [publishing, skipping] = [places.length, places.length + 1];
+/** What the button for each place says. */
+const placeNames = ({ cities, countries }: DemoWords) =>
+  places.map(({ city, country }) =>
+    cities[city] === countries[country]
+      ? cities[city]
+      : `${cities[city]} ${countries[country]}`,
+  );
+type Phase = DemoState["phase"];
+const stateOf = (phase: Phase, place: number): DemoState =>
+  phase === "idle" ? nothingChosen : { phase, city: places[place].city };
+
+// Publishing takes 0.9 seconds, and so does the week. With this in front of the
+// page's own code neither is over until the walk says so (`waited`).
+const heldWaits = `(() => {
+  const real = window.setTimeout;
+  window.setTimeout = (run, ms, ...rest) => {
+    if (ms !== 900) return real(run, ms, ...rest);
+    window.__waited = run;
+    return 0;
+  };
+})();`;
+/** Ends the wait. Done once one of the steps shows what comes of it. */
+const waited = `new Promise((done) => {
+  const run = window.__waited;
+  window.__waited = undefined;
+  new MutationObserver((_, watch) => { watch.disconnect(); done(); }).observe(
+    document.querySelector('${bandSection} ol'),
+    { subtree: true, childList: true, characterData: true, attributes: true },
+  );
+  setTimeout(done, 5000);
+  run();
+})`;
+
+/*
+ * The demonstration as somebody sees it, in words: the step that is lit, the
+ * sentences, the legend, the block that moves, the file, the shop, everything
+ * that can be pressed, and the small print under it.
+ */
+const bandProbe = `(() => {
+  const band = document.querySelector('${bandSection}');
+  const words = (el) => el.innerText.replace(/\\s+/g, " ").trim();
+  const paint = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const blue = (el) => {
+    paint.clearRect(0, 0, 1, 1);
+    paint.fillStyle = getComputedStyle(el).backgroundColor;
+    paint.fillRect(0, 0, 1, 1);
+    const [r, , b, a] = paint.getImageData(0, 0, 1, 1).data;
+    return a > 0 && b - r > 60;
+  };
+  const steps = [...band.querySelectorAll("ol > li")];
+  const ink = getComputedStyle(document.body).color;
+  // A step has the bar over it and its title in full ink, or neither.
+  const lit = steps.map((step) => [
+    !/^0/.test(getComputedStyle(step, "::before").scale),
+    getComputedStyle(step.querySelector("h3")).color === ink,
+  ].join());
+  const legend = [...band.querySelector("ul").children];
+  const moving = band.querySelector(':scope > [aria-hidden="true"]').children[2].firstElementChild;
+  const ground = getComputedStyle(moving).backgroundColor;
+  const over = {
+    outline: getComputedStyle(moving, "::before").opacity,
+    stripes: getComputedStyle(moving.firstElementChild).opacity,
+    line: getComputedStyle(moving, "::after").opacity,
+  };
+  const layers = Object.keys(over).filter((each) => over[each] !== "0");
+  const [sheet, shop] = [steps[1].children[2], steps[2].children[2]];
+  return {
+    lit: lit.map((each, i) => each === "true,true" ? i + 1 : each === "false,false" ? null : each).filter(Boolean),
+    says: steps.map((step) => words(step.children[1])),
+    legend: legend.map(words),
+    // The three grays are those of the legend's first three.
+    block: layers.length ? layers : "gray " + (legend.findIndex((each) => getComputedStyle(each.firstElementChild).backgroundColor === ground) + 1),
+    file: [...sheet.firstElementChild.children].map(words),
+    lines: [...sheet.querySelectorAll("li")].map((line) => {
+      const [sign, text] = line.children;
+      return [
+        sign.textContent,
+        getComputedStyle(line).backgroundColor !== "rgba(0, 0, 0, 0)" && "(on a ground)",
+        getComputedStyle(text).textDecorationLine === "line-through" && "(struck)",
+        text.textContent,
+      ].filter(Boolean).join(" ");
+    }),
+    shop: [shop.lang, ...[...shop.querySelectorAll("span"), shop.querySelector("div > p:last-child")].map(words)],
+    buttons: [...band.querySelectorAll("button")].map((el) => [
+      words(el),
+      el.disabled ? "off" : el.getAttribute("aria-disabled") === "true" ? "busy" : "ready",
+      el.getAttribute("aria-pressed") === "true" && "chosen",
+      blue(el) && "blue",
+    ].filter(Boolean).join(", ")),
+    below: words(band.nextElementSibling.firstElementChild),
+  };
+})()`;
+/** The same, as `demo-state.ts` has that state. */
+const bandWanted = (
+  state: DemoState,
+  demo: DemoWords,
+): Record<string, unknown> => {
+  const now = scene(state, demo);
+  const { lang, greeting, item, price, delivery } = now.shop;
+  const button = (label: string, press: string, ...more: unknown[]) =>
+    [label, press, ...more].filter(Boolean).join(", ");
+  return {
+    lit: [now.step],
+    says: [plain(demo.step1.ask), now.file.says, now.shop.says],
+    legend: now.legend.map(({ country, blocks }) =>
+      [country === "other" ? demo.other : demo.countries[country], blocks].join(
+        " ",
+      ),
+    ),
+    block:
+      now.moving === "asked"
+        ? ["outline", "line"]
+        : now.moving === "changing"
+          ? ["stripes", "line"]
+          : `gray ${now.moving}`,
+    file: [publicFile.name, now.file.version],
+    lines: now.file.lines.map(({ sign, text }) =>
+      [
+        sign,
+        (sign === "−" || sign === "+") && "(on a ground)",
+        sign === "−" && "(struck)",
+        text,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    ),
+    shop: [lang, shopAddress, greeting, item, price, delivery],
+    buttons: [
+      ...placeNames(demo).map((name, i) =>
+        button(
+          name,
+          now.places.press,
+          places[i].city === now.places.chosen && "chosen",
+        ),
+      ),
+      ...[now.publish, now.skip].map(({ label, press, blue }) =>
+        button(label, press, blue && "blue"),
+      ),
+    ],
+    below: plain(demo.tip),
+  };
+};
+
+/*
+ * From here on, and with its time: every click, where the focus goes, what the
+ * demonstration says out loud, and what its two buttons are called.
+ */
+const diaryProbe = `(() => {
+  const band = document.querySelector('${bandSection}');
+  const words = (el) => el.innerText.replace(/\\s+/g, " ").trim();
+  const diary = (window.__diary = []);
+  const write = (what) => void diary.push([what, performance.now()]);
+  const spoken = band.querySelector('[role="status"]');
+  new MutationObserver(() => write("says: " + spoken.textContent))
+    .observe(spoken, { childList: true, characterData: true, subtree: true });
+  const called = () => [...band.querySelectorAll("button")].slice(${publishing}).map(words).join(", ");
+  let before = called();
+  new MutationObserver(() => {
+    if (called() !== before) write("shows: " + (before = called()));
+  }).observe(band, { childList: true, characterData: true, subtree: true });
+  addEventListener("focusin", (event) => write("focus: " + words(event.target)));
+  addEventListener("click", () => write("click"), true);
+})()`;
+type Diary = [what: string, at: number][];
+
+/** How full each of the week's seven squares is, frame by frame, while it passes. */
+const weekProbe = `(() => {
+  const button = document.querySelectorAll('${bandSection} button')[${skipping}];
+  const days = [...button.nextElementSibling.children].map((day) => day.firstElementChild);
+  window.__week = [];
+  const look = () => {
+    window.__week.push(days.map((day) => Number(getComputedStyle(day).opacity)));
+    if (window.__week.length < 600 && window.__week.at(-1).at(-1) < 1) requestAnimationFrame(look);
+  };
+  button.addEventListener("click", look, { once: true });
+})()`;
+
+/** What has the focus, whether the ring is round it, and whether it is in sight. */
+const stopProbe = `(() => {
+  const at = document.activeElement;
+  if (!at || at === document.body) return "nothing";
+  const probe = document.createElement("i");
+  probe.style.color = "var(--ring)";
+  document.body.append(probe);
+  const accent = getComputedStyle(probe).color;
+  probe.remove();
+  const s = getComputedStyle(at);
+  const ring = s.outlineStyle === "solid"
+    ? s.outlineColor === accent && parseFloat(s.outlineWidth) >= 2
+    : parseFloat(s.boxShadow.split(accent + " 0px 0px 0px ")[1] ?? "0") >= 2;
+  const r = at.getBoundingClientRect();
+  return [
+    at.innerText.replace(/\\s+/g, " ").trim(),
+    ring && s.opacity === "1" && "ring",
+    r.top >= 0 && r.bottom <= innerHeight && "in sight",
+  ].filter(Boolean).join(", ");
+})()`;
+
+/*
+ * What a browser does to a page it translates, the way Chrome does it: the words
+ * of every piece of text go into two <font> elements of its own, and so does
+ * what the page writes later. «These» stand for the other language.
+ */
+const translated = `(() => {
+  const translate = (text) => {
+    if (!text.isConnected || !text.data.trim() || text.parentElement.closest("script, style, font")) return;
+    const [outer, inner] = [document.createElement("font"), document.createElement("font")];
+    inner.append("«" + text.data + "»");
+    outer.append(inner);
+    text.replaceWith(outer);
+  };
+  const all = (root) => {
+    const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const found = root.nodeType === Node.TEXT_NODE ? [root] : [];
+    while (texts.nextNode()) found.push(texts.currentNode);
+    found.forEach(translate);
+  };
+  all(document.body);
+  new MutationObserver((changes) => changes.forEach(({ target }) => all(target)))
+    .observe(document.body, { subtree: true, childList: true, characterData: true });
+})()`;
+
+/*
+ * Where every piece of text on the page is. Left out are the two rows where a
+ * sentence makes way for a button, and what is only spoken.
+ */
+const textsProbe = `(() => {
+  const swapped = [...document.querySelectorAll('${bandSection} ol > li > :last-child:not(ul)')];
+  const all = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const found = [];
+  for (let node; (node = all.nextNode()); ) {
+    const el = node.parentElement;
+    if (!node.data.trim() || el.closest('script, style, [role="status"]') || swapped.some((row) => row.contains(el))) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    found.push([node.data.trim(), ...[...range.getClientRects()].flatMap((r) => [r.x + scrollX, r.y + scrollY, r.width, r.height].map((each) => each.toFixed(2)))].join(" "));
+  }
+  return found;
+})()`;
+
+/*
+ * What has to stay as it is from the demonstration's first state to its last:
+ * how long the page is, and where the band, the small print under it, the steps
+ * and all that is in them are. What must not happen: something that does not fit
+ * the box it is in, a page that scrolls sideways, or, of what can be pressed,
+ * less than 44px or less than all of it within a finger's reach.
+ */
+const fitProbe = `(() => {
+  const band = document.querySelector('${bandSection}');
+  const buttons = [...band.querySelectorAll("button")];
+  const steps = [...band.querySelectorAll("ol > li")];
+  const [sheet, shop, week] = [steps[1].children[2], steps[2].children[2], buttons.at(-1).nextElementSibling];
+  const root = document.documentElement;
+  const words = (el) => el.innerText.replace(/\\s+/g, " ").trim();
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return [r.x + scrollX, r.y + scrollY, r.width, r.height].map((each) => each.toFixed(2)).join(" ");
+  };
+  const still = [
+    root.scrollHeight,
+    ...[band, band.nextElementSibling.firstElementChild, ...steps.flatMap((step) => [step, ...step.children]), ...buttons, week].map(box),
+  ].join("; ");
+  const seen = (el) => el.getClientRects().length > 0 && !el.closest('.sr-only, svg, [aria-hidden="true"]') && getComputedStyle(el).display !== "inline";
+  const cut = [...band.querySelectorAll("*")].filter((el) => seen(el) &&
+    (el.scrollWidth > el.clientWidth + 0.5 || ([sheet, shop, ...buttons].includes(el) && el.scrollHeight > el.clientHeight + 1)));
+  const reached = (el) => {
+    el.scrollIntoView({ block: "center", behavior: "instant" });
+    const r = el.getBoundingClientRect();
+    return [0.1, 0.5, 0.9].every((part) => [r.y + 1, r.bottom - 1].every((y) => el.contains(document.elementFromPoint(r.x + r.width * part, y))));
+  };
+  const small = buttons.filter((el) => !el.matches("[data-disabled]") && (el.getBoundingClientRect().height < 43.9 || !reached(el)));
+  return {
+    still,
+    wrong: [
+      ...cut.map((el) => "cut: " + words(el)),
+      ...small.map((el) => "hard to press: " + words(el)),
+      ...(root.scrollWidth > root.clientWidth ? ["the page scrolls sideways"] : []),
+    ],
+  };
+})()`;
+type Fit = { still: string; wrong: string[] };
+
 async function main() {
   const root = createPostgresPool(readPostgresConfig(process.env, "test"));
   const owned = `geofeed_test_public_${randomUUID().replaceAll("-", "")}`;
@@ -650,6 +985,8 @@ async function main() {
   const printed: string[] = [];
   const errors: string[] = [];
   const elsewhere = new Set<string>();
+  /** What a browser has asked for and has no answer to yet. */
+  const underway = new Set<object>();
   /** The site's own lines in the log, without their times. */
   const logLines = () =>
     printed
@@ -768,6 +1105,8 @@ async function main() {
     front = httpsServer(
       { key: certificate.key, cert: certificate.cert },
       (request, response) => {
+        underway.add(request);
+        response.on("close", () => underway.delete(request));
         const through = httpRequest(
           {
             host: "127.0.0.1",
@@ -884,6 +1223,8 @@ async function main() {
         height = 900,
         dark = false,
         scripts = true,
+        held = false,
+        still = false,
         before = "",
       }: {
         token?: string | null;
@@ -891,6 +1232,10 @@ async function main() {
         height?: number;
         dark?: boolean;
         scripts?: boolean;
+        /** Its scripts stay away until `release`, all but the theme's own. */
+        held?: boolean;
+        /** The visitor has asked for less motion. */
+        still?: boolean;
         /** Page code that runs before the page's own. */
         before?: string;
       } = {},
@@ -899,6 +1244,7 @@ async function main() {
         ignoreHTTPSErrors: true,
         viewport: { width, height },
         colorScheme: dark ? "dark" : "light",
+        reducedMotion: still ? "reduce" : "no-preference",
         javaScriptEnabled: scripts,
       });
       context.setDefaultTimeout(10_000);
@@ -943,13 +1289,39 @@ async function main() {
         if (!asked.startsWith(`${origin}/`) && !asked.startsWith("data:"))
           elsewhere.add(asked);
       });
-      const answer = await page.goto(origin + path);
-      return { page, context, status: answer?.status() ?? 0 };
+      let release = () => {};
+      if (held) {
+        const told = new Promise<void>((resolve) => (release = resolve));
+        await page.route(/\/_next\/static\/.*\.js/, async (route) => {
+          await told;
+          await route.continue();
+        });
+      }
+      const answer = await page.goto(
+        origin + path,
+        held ? { waitUntil: "domcontentloaded" } : {},
+      );
+      return { page, context, release, status: answer?.status() ?? 0 };
     };
     const text = (page: Page) =>
       page.evaluate<string>("document.body.innerText.trim()");
-    const rested = (page: Page) =>
-      until(() => page.evaluate<boolean>(restProbe));
+    // What a press sets off begins with a frame, so let two of them pass first.
+    const rested = async (page: Page) => {
+      await page.evaluate(
+        "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))",
+      );
+      return until(() => page.evaluate<boolean>(restProbe));
+    };
+    /** A landing page whose demonstration can be walked, and its buttons. */
+    const openDemo = async (
+      path: string,
+      options: Parameters<typeof open>[1] = {},
+    ) => {
+      const opened = await open(path, options);
+      const buttons = opened.page.locator(`${bandSection} button`);
+      await buttons.first().waitFor();
+      return { ...opened, buttons };
+    };
 
     /* ---- Closed ---- */
 
@@ -1280,6 +1652,11 @@ async function main() {
 
     await step("a switch that cannot be read", async () => {
       await put(true);
+      // The page left last asks for the front door ahead of a click. That has
+      // to be over, or its line in the log is taken for one of these.
+      await settle(100);
+      await until(async () => underway.size === 0);
+      await settle(100);
       const before = logLines().length;
       await without("public_pages_settings", async () => {
         const asked = await closed("unreadable");
@@ -1609,16 +1986,27 @@ async function main() {
         );
         await context.close();
       }
-      // What does not react must not look as if it did, and nothing jumps when
-      // the scripts arrive.
-      const { page, context } = await open("/");
-      const quiet = await page.evaluate<unknown[]>(
-        `[...document.querySelectorAll('section[aria-labelledby="try"] ol li')].map((el) => {
-          const s = getComputedStyle(el);
-          return [s.cursor, s.backgroundColor, el.closest("ul") ? s.borderTopWidth : "0px"].join();
-        }).filter((each) => each !== "auto,rgba(0, 0, 0, 0),0px")`,
+      // What does not react must not look as if it did; once the scripts are
+      // there it reacts, and then it has to look like it.
+      const { page, context, release } = await open("/", { held: true });
+      const looks = `[...document.querySelectorAll('${bandSection} ol ul')[0].children].map((el) => {
+        const s = getComputedStyle(el.querySelector("button") ?? el);
+        return [s.cursor, s.backgroundColor, s.borderTopWidth, s.boxShadow === "none" ? "no edge" : "an edge"].join();
+      })`;
+      const early = await page.evaluate<string[]>(looks);
+      const buttons = page.locator(`${bandSection} button`);
+      const none = await buttons.count();
+      release();
+      await buttons.first().waitFor();
+      same(
+        "until the scripts are there the places are plain text: no hand, no box, no ground; then they are buttons",
+        [none, early, await page.evaluate<string[]>(looks)],
+        [
+          0,
+          places.map(() => "auto,rgba(0, 0, 0, 0),0px,no edge"),
+          places.map(() => "pointer,rgba(0, 0, 0, 0),0px,an edge"),
+        ],
       );
-      same("the places are plain text: no hand, no box, no ground", quiet, []);
       await context.close();
     });
 
@@ -1627,7 +2015,7 @@ async function main() {
         const { home, frame } = words[language];
         const { demo, steps, rows, end } = home;
         for (const width of [1280, 390]) {
-          const { page, context } = await open(path, { width });
+          const { page, context } = await openDemo(path, { width });
           const tree = await page.locator("body").ariaSnapshot();
           const spoken = [
             ...tree.matchAll(
@@ -1648,6 +2036,7 @@ async function main() {
               `heading ${demo.heading} 2`,
               `list "${demo.legend}"`,
               `heading 1 ${demo.step1.title} 3`,
+              `list "${plain(demo.step1.ask)}"`,
               `heading 2 ${demo.step2.title} 3`,
               `heading 3 ${demo.step3.title} 3`,
               `region ${steps.heading}`,
@@ -1696,7 +2085,23 @@ async function main() {
               true,
               false,
               true,
-              [`${tag} ${name}`, `${shop.lang} shop.example`, `${tag} ${name}`],
+              [
+                `${tag} ${name}`,
+                `${shopBefore.lang} ${shopAddress}`,
+                `${tag} ${name}`,
+              ],
+            ],
+          );
+          same(
+            `${path} at ${width}px: the places are buttons, and the two that come later say they cannot be pressed yet`,
+            [...tree.matchAll(/^\s*- '?button "([^"]+)"(.*?)'?:?$/gm)].map(
+              ([, name, state]) => name + state,
+            ),
+            [
+              ...placeNames(demo),
+              ...[demo.buttons.publish, demo.buttons.skip].map(
+                (label) => `${label} [disabled]`,
+              ),
             ],
           );
           await context.close();
@@ -1707,8 +2112,8 @@ async function main() {
     await step("the keyboard alone", async () => {
       for (const { path, language } of pages)
         for (const width of [1280, 390]) {
-          const { frame } = words[language];
-          const { page, context } = await open(path, { width });
+          const { frame, home } = words[language];
+          const { page, context } = await openDemo(path, { width });
           const stops: string[] = [];
           await page.keyboard.press("Tab");
           stops.push(await page.evaluate<string>(focusProbe));
@@ -1739,7 +2144,7 @@ async function main() {
           const register = `${frame.register} → ${origin}/identity/register`;
           const into = `${frame.signIn} → ${origin}/app`;
           same(
-            `${path} at ${width}px by Tab: the way past the header first, in sight at the top left, then every link in the order it is read`,
+            `${path} at ${width}px by Tab: the way past the header first, in sight at the top left, then every link and place in the order it is read`,
             [
               stops,
               near(skip.x, width < 768 ? 20 : 48),
@@ -1752,6 +2157,7 @@ async function main() {
                 ...[brand, across, into],
                 ...(width < 768 ? [] : [register]),
                 ...[register, into],
+                ...placeNames(home.demo).map((name) => `${name} → BUTTON`),
                 ...[register, into],
                 brand,
                 `${facts.owner.name} → ${facts.owner.url}`,
@@ -1779,149 +2185,728 @@ async function main() {
         }
     });
 
+    /* ---- The demonstration ---- */
+
+    /** From nothing chosen to nothing chosen, with a look at every state. */
+    const allRound = async (
+      page: Page,
+      place: number,
+      at: (phase: Phase) => Promise<void>,
+    ) => {
+      const buttons = page.locator(`${bandSection} button`);
+      await at("idle");
+      await buttons.nth(place).click();
+      await at("picked");
+      await buttons.nth(publishing).click();
+      await at("busy");
+      await page.evaluate(waited);
+      await at("live");
+      await buttons.nth(skipping).click();
+      await at("waiting");
+      await page.evaluate(waited);
+      await at("read");
+      await buttons.nth(skipping).click();
+      await at("idle");
+    };
+
+    await sideBySide(
+      homes.flatMap(({ path, demo }) =>
+        places.map(({ city }, place) => () => {
+          const label = `${path}, ${city}`;
+          return step(label, async () => {
+            const { page, context, buttons } = await openDemo(path, {
+              height: 1300,
+              before: heldWaits,
+            });
+            const asked: string[] = [];
+            page.on("request", (request: { url(): string }) =>
+              asked.push(request.url()),
+            );
+            await page.evaluate(diaryProbe);
+            const wrong: unknown[] = [];
+            const look = async (state: DemoState) => {
+              await rested(page);
+              const { spoken } = scene(state, demo);
+              // What is said comes a moment after the step, and skipping is
+              // silent: give it the time to say something anyway.
+              if (spoken === undefined) await settle(200);
+              else
+                await until(() =>
+                  page.evaluate<boolean>(
+                    `document.querySelector('${bandSection} [role="status"]').textContent === ${JSON.stringify(spoken)}`,
+                  ),
+                );
+              const seen =
+                await page.evaluate<Record<string, unknown>>(bandProbe);
+              for (const [what, wanted] of Object.entries(
+                bandWanted(state, demo),
+              ))
+                if (JSON.stringify(seen[what]) !== JSON.stringify(wanted))
+                  wrong.push([state.phase, what, { seen: seen[what], wanted }]);
+            };
+            const at = (phase: Phase) => look(stateOf(phase, place));
+            await allRound(page, place, at);
+            check(
+              `${label}: every state as the tables have it, from nothing chosen to nothing chosen`,
+              wrong.length === 0,
+              wrong.length ? wrong : "",
+            );
+
+            const says = (phase: Phase) =>
+              `says: ${scene(stateOf(phase, place), demo).spoken}`;
+            const names = placeNames(demo);
+            same(
+              `${label}: the focus goes along, and each step is said once, but not skipping or starting over`,
+              (await page.evaluate<Diary>("window.__diary"))
+                .map(([what]) => what)
+                .filter((what) => /^(focus|says)/.test(what)),
+              [
+                ...[`focus: ${names[place]}`, says("picked")],
+                ...[`focus: ${demo.buttons.publish}`, says("busy")],
+                ...[`focus: ${demo.buttons.skip}`, says("live"), says("read")],
+                ...[`focus: ${names[0]}`, "says: "],
+              ],
+            );
+            const kept = await page.evaluate<number>(
+              `(async () => localStorage.length + sessionStorage.length + (await indexedDB.databases()).length + (await caches.keys()).length)()`,
+            );
+            const url = page.url();
+            await buttons.nth(place).click();
+            await at("picked");
+            same(
+              `${label}: nothing was asked for and nothing kept`,
+              [asked, await context.cookies(), kept, url],
+              [[], [], 0, origin + path],
+            );
+            await page.reload();
+            await buttons.first().waitFor();
+            await at("idle");
+            check(
+              `${label}: after a reload nothing is chosen`,
+              wrong.length === 0,
+              wrong.length ? wrong : "",
+            );
+            await context.close();
+          });
+        }),
+      ),
+    );
+
+    await sideBySide(
+      homes.flatMap(({ path, demo }) =>
+        [1280, 390].map((width) => () => {
+          const label = `${path} at ${width}px by keyboard`;
+          return step(label, async () => {
+            const { page, context } = await openDemo(path, {
+              ...{ width, height: 700 },
+            });
+            const names = placeNames(demo);
+            const [first, , , last] = names;
+            const stop = () => page.evaluate<string>(stopProbe);
+            for (let i = 0; i < 12 && !(await stop()).startsWith(first); i++)
+              await page.keyboard.press("Tab");
+            await page.evaluate(diaryProbe);
+            await page.evaluate(weekProbe);
+            const { publish, busy, published, skip, again } = demo.buttons;
+            /** Presses the keys, until the demonstration has got there. */
+            const stops: string[] = [];
+            const press = async (keys: string[], shows: string) => {
+              for (const key of keys) await page.keyboard.press(key);
+              await until(() =>
+                page.evaluate<boolean>(
+                  `[...document.querySelectorAll('${bandSection} button')].slice(${publishing}).map((el) => el.innerText.trim()).join(", ") === ${JSON.stringify(shows)}`,
+                ),
+              );
+              // The ring takes a moment to come.
+              await until(async () => (await stop()).includes("ring"), 600);
+              stops.push(await stop());
+            };
+            await press(["Enter"], `${publish}, ${skip}`);
+            await settle(200);
+            await press(["Tab", "Tab", "Tab", "Space"], `${publish}, ${skip}`);
+            await settle(200);
+            await press(["Tab"], `${publish}, ${skip}`);
+            await press(["Enter"], `${busy}, ${skip}`);
+            await press([], `${published}, ${skip}`);
+            await settle(200);
+            await press(["Space"], `${published}, ${skip}`);
+            await press([], `${published}, ${again}`);
+            await settle(200);
+            await press(["Enter"], `${publish}, ${skip}`);
+            await settle(200);
+            same(
+              `${label}: the focus is where the next thing to press is, with its ring and in sight, and the question again at the end`,
+              [
+                stops,
+                await page.evaluate<boolean>(
+                  `(() => { const r = document.getElementById("ask").getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`,
+                ),
+              ],
+              [
+                [first, last, publish, busy, skip, skip, again, first].map(
+                  (name) => `${name}, ring, in sight`,
+                ),
+                true,
+              ],
+            );
+            const diary = await page.evaluate<Diary>("window.__diary");
+            const said = (phase: Phase, place: number) =>
+              `says: ${scene(stateOf(phase, place), demo).spoken}`;
+            same(
+              `${label}: what happens, in this order: a step is said after the focus has moved on`,
+              diary.map(([what]) => what),
+              [
+                ...["click", said("picked", 0)],
+                ...names.slice(1).map((name) => `focus: ${name}`),
+                ...["click", said("picked", 3)],
+                ...[`focus: ${publish}`, "click", `shows: ${busy}, ${skip}`],
+                said("busy", 3),
+                ...[`focus: ${skip}`, `shows: ${published}, ${skip}`],
+                said("live", 3),
+                ...["click", `shows: ${published}, ${again}`],
+                said("read", 3),
+                ...["click", `focus: ${first}`, `shows: ${publish}, ${skip}`],
+                "says: ",
+              ],
+            );
+            // Each wait runs from a click to what comes of it.
+            const clicks = diary.filter(([what]) => what === "click");
+            const [out, visited] = [
+              `shows: ${published}, ${skip}`,
+              `shows: ${published}, ${again}`,
+            ].map((what) => diary.find(([each]) => each === what)?.[1] ?? 0);
+            const waits = [out - clicks[2][1], visited - clicks[3][1]];
+            check(
+              `${label}: publishing takes 0.9 seconds, and so does the week`,
+              waits.every((ms) => ms > 890 && ms < 1500),
+              waits.map(Math.round),
+            );
+            // One day after the other: none is ahead of the one before it.
+            const week = await page.evaluate<number[][]>("window.__week");
+            const full = week.map(
+              (days) => days.filter((each) => each === 1).length,
+            );
+            check(
+              `${label}: the seven squares fill one by one`,
+              week.length > 10 &&
+                week.every((days) =>
+                  days.every((each, i) => i === 0 || each <= days[i - 1]),
+                ) &&
+                full.every((count, i) => i === 0 || count >= full[i - 1]) &&
+                full[0] === 0 &&
+                full.at(-1) === 7 &&
+                new Set(full).size > 4,
+              [...new Set(full)].join(),
+            );
+            await context.close();
+          });
+        }),
+      ),
+    );
+
+    const { demo: english } = homes[0];
+    const buttonsOf = english.buttons;
+    const [firstPlace] = placeNames(english);
+    /** What the demonstration has come to: its two buttons, by their names. */
+    const shown = (page: Page) =>
+      page.evaluate<string>(
+        `[...document.querySelectorAll('${bandSection} button')].slice(${publishing}).map((el) => el.innerText.trim()).join(", ")`,
+      );
+    const comesTo = (page: Page, publish: string, skip: string) =>
+      until(async () => (await shown(page)) === `${publish}, ${skip}`);
+    const named = (page: Page) =>
+      page.evaluate<string>(
+        `(document.activeElement === document.body ? "nothing" : document.activeElement.innerText.replace(/\\s+/g, " ").trim())`,
+      );
+    /** What was shown since the diary was opened. */
+    const history = async (page: Page) =>
+      (await page.evaluate<Diary>("window.__diary"))
+        .map(([what]) => what)
+        .filter((what) => what.startsWith("shows"))
+        .map((what) => what.slice(7));
+
+    await sideBySide([
+      ...["Enter", "Space"].map(
+        (key) => () =>
+          step(`${key} held down`, async () => {
+            const { page, context, buttons } = await openDemo("/");
+            await buttons.nth(0).click();
+            await buttons.nth(publishing).focus();
+            await page.evaluate(diaryProbe);
+            // Space presses a button when it is let go.
+            if (key === "Space") await page.keyboard.press(key);
+            for (let i = 0; i < 45; i++) {
+              await page.keyboard.down(key);
+              await settle(33);
+            }
+            await page.keyboard.up(key);
+            await settle(200);
+            // A week that is passing changes no words for 0.9 s: the button of
+            // the next step has to be waiting still.
+            const { buttons: now } = await page.evaluate<{ buttons: string[] }>(
+              bandProbe,
+            );
+            const held = [
+              await history(page),
+              await named(page),
+              now[skipping],
+            ];
+            await page.keyboard.press(key);
+            const went = await comesTo(
+              page,
+              buttonsOf.published,
+              buttonsOf.again,
+            );
+            same(
+              `${key} held down publishes, and does not run on through the rest; let go and pressed again, it does`,
+              [held, went],
+              [
+                [
+                  [
+                    `${buttonsOf.busy}, ${buttonsOf.skip}`,
+                    `${buttonsOf.published}, ${buttonsOf.skip}`,
+                  ],
+                  buttonsOf.skip,
+                  `${buttonsOf.skip}, ready, blue`,
+                ],
+                true,
+              ],
+            );
+            await context.close();
+          }),
+      ),
+      ...[false, true].map(
+        (still) => () =>
+          step("double clicks", async () => {
+            const { page, context, buttons } = await openDemo("/", {
+              ...{ still, height: 1300 },
+            });
+            await page.evaluate(diaryProbe);
+            await buttons.nth(1).dblclick();
+            await buttons.nth(publishing).dblclick();
+            await comesTo(page, buttonsOf.published, buttonsOf.skip);
+            await settle(1000);
+            await buttons.nth(skipping).dblclick();
+            await comesTo(page, buttonsOf.published, buttonsOf.again);
+            await settle(1000);
+            await buttons.nth(skipping).dblclick();
+            await settle(1000);
+            same(
+              `every click a double one${still ? ", with less motion" : ""}: each goes one step`,
+              [await history(page), await named(page)],
+              [
+                [
+                  `${buttonsOf.busy}, ${buttonsOf.skip}`,
+                  `${buttonsOf.published}, ${buttonsOf.skip}`,
+                  `${buttonsOf.published}, ${buttonsOf.again}`,
+                  `${buttonsOf.publish}, ${buttonsOf.skip}`,
+                ],
+                firstPlace,
+              ],
+            );
+            await context.close();
+          }),
+      ),
+      () =>
+        step("clicks at the wrong time", async () => {
+          const { page, context, buttons } = await openDemo("/", {
+            ...{ height: 1300, before: heldWaits },
+          });
+          // Everything there is, one after the other, wherever it leads. The
+          // buttons stand still, so where they are now is where they will be.
+          const spots = await page.evaluate<[number, number][]>(
+            `[...document.querySelectorAll('${bandSection} button')].map((el) => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })`,
+          );
+          const pressAll = async (but: number[]) => {
+            const before = JSON.stringify(await page.evaluate(bandProbe));
+            const at = await named(page);
+            for (const [i, [x, y]] of spots.entries())
+              if (!but.includes(i)) await page.mouse.click(x, y);
+            await settle(200);
+            return (
+              before === JSON.stringify(await page.evaluate(bandProbe)) &&
+              at === (await named(page)) &&
+              at
+            );
+          };
+          const seen: unknown[] = [];
+          await buttons.nth(0).focus();
+          seen.push(await pressAll([0, 1, 2, 3]));
+          await buttons.nth(0).click();
+          await rested(page);
+          seen.push(await pressAll([1, 2, 3, publishing]));
+          await buttons.nth(publishing).click();
+          await rested(page);
+          seen.push(await pressAll([]));
+          await page.keyboard.press("Shift+Tab");
+          await rested(page);
+          same(
+            "while publishing, Tab still goes back to the places, and the ring there is as strong as anywhere",
+            await page.evaluate<string>(stopProbe),
+            `${placeNames(english).at(-1)}, ring, in sight`,
+          );
+          await page.evaluate(waited);
+          await rested(page);
+          seen.push(await pressAll([skipping]));
+          await buttons.nth(skipping).click();
+          await rested(page);
+          seen.push(await pressAll([]));
+          await page.evaluate(waited);
+          await rested(page);
+          seen.push(await pressAll([skipping]));
+          same(
+            "a click on what cannot be pressed now, or on the place that is chosen already, changes nothing and leaves the focus where it is",
+            seen,
+            [
+              ...[firstPlace, firstPlace, buttonsOf.busy],
+              ...[buttonsOf.skip, buttonsOf.skip, buttonsOf.again],
+            ],
+          );
+          await context.close();
+        }),
+      () =>
+        step("a visitor who went elsewhere", async () => {
+          const { page, context, buttons } = await openDemo("/", {
+            ...{ width: 390, before: heldWaits },
+          });
+          const scrolled = () => page.evaluate<number>("scrollY");
+          const seen: unknown[] = [];
+          for (const leave of [
+            // On a link, or on the page's text, which Safari gives the focus to
+            // when a button is clicked, or on nothing.
+            `document.querySelector("footer a").focus()`,
+            `document.getElementById("main").focus({ preventScroll: true })`,
+            "document.activeElement.blur()",
+          ]) {
+            await buttons.nth(0).click();
+            await buttons.nth(publishing).click();
+            await page.evaluate(leave);
+            await settle(100);
+            const before = await scrolled();
+            await page.evaluate(waited);
+            await comesTo(page, buttonsOf.published, buttonsOf.skip);
+            await settle(200);
+            seen.push([await named(page), (await scrolled()) === before]);
+            await buttons.nth(skipping).click();
+            await page.evaluate(waited);
+            await buttons.nth(skipping).click();
+            await comesTo(page, buttonsOf.publish, buttonsOf.skip);
+          }
+          same(
+            "when publishing ends, a visitor who has gone on to a link keeps the focus; from the page itself it goes to the next button, and the page stays where it is",
+            seen,
+            [
+              ["geofeed/maintain", true],
+              [buttonsOf.skip, true],
+              [buttonsOf.skip, true],
+            ],
+          );
+          await context.close();
+        }),
+      ...homes.map(
+        ({ path, demo }) =>
+          () =>
+            step(`${path} translated`, async () => {
+              const { page, context } = await openDemo(path, {
+                ...{ height: 1300, before: heldWaits },
+              });
+              const troubles: string[] = [];
+              page.on("pageerror", (error: Error) =>
+                troubles.push(error.message),
+              );
+              await page.evaluate(translated);
+              let heard = "";
+              await allRound(page, 0, async (phase) => {
+                const now = scene(stateOf(phase, 0), demo);
+                heard = now.spoken ?? heard;
+                const wanted = [
+                  ...[now.file.says, now.shop.says, heard],
+                  ...[now.publish.label, now.skip.label],
+                ].map((each) => each && `«${each}»`);
+                let seen: string[] = [];
+                const right = await until(async () => {
+                  seen = await page.evaluate<string[]>(`(() => {
+                    const band = document.querySelector('${bandSection}');
+                    return [
+                      ...[...band.querySelectorAll("ol > li")].slice(1).map((step) => step.children[1]),
+                      band.querySelector('[role="status"]'),
+                      ...[...band.querySelectorAll("button")].slice(${publishing}),
+                    ].map((el) => el.textContent);
+                  })()`);
+                  return seen.join() === wanted.join();
+                });
+                if (!right)
+                  throw new Error(
+                    `${phase}: ${JSON.stringify({ seen, wanted })}`,
+                  );
+              });
+              same(
+                `${path}, translated by the browser: every sentence and both buttons change as they should, all the way round, and nothing breaks`,
+                troubles,
+                [],
+              );
+              await context.close();
+            }),
+      ),
+      () =>
+        step("less motion", async () => {
+          const { page, context, buttons } = await openDemo("/", {
+            ...{ still: true },
+          });
+          /** What is there on the next frame, and whether any movement lasts. */
+          const next = (button: number) =>
+            page.evaluate<[string, boolean]>(`(async () => {
+              const buttons = [...document.querySelectorAll('${bandSection} button')];
+              buttons[${button}].click();
+              await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+              return [
+                buttons.slice(${publishing}).map((el) => el.innerText.trim()).join(", "),
+                document.getAnimations().some((animation) => animation.effect.getComputedTiming().endTime > 1),
+              ];
+            })()`);
+          const seen = [await next(3), await next(publishing)];
+          await comesTo(page, buttonsOf.published, buttonsOf.skip);
+          await buttons.nth(skipping).focus();
+          seen.push(await next(skipping), await next(skipping));
+          same(
+            "with less motion nothing slides or fades, and the week is not waited for",
+            seen,
+            [
+              [`${buttonsOf.publish}, ${buttonsOf.skip}`, false],
+              [`${buttonsOf.busy}, ${buttonsOf.skip}`, false],
+              [`${buttonsOf.published}, ${buttonsOf.again}`, false],
+              [`${buttonsOf.publish}, ${buttonsOf.skip}`, false],
+            ],
+          );
+          await context.close();
+        }),
+    ]);
+
     /* ---- Widths, themes and languages ---- */
 
     const paper: Record<string, string> = {};
-    for (const { path, language } of pages)
-      for (const width of [1280, 1024, 900, 768, 390, 320])
-        for (const dark of [false, true])
-          await step(
-            `${path} at ${width}px ${dark ? "dark" : "light"}`,
-            async () => {
-              const { page, context } = await open(path, { width, dark });
-              const m = await page.evaluate<Measures>(measureProbe);
-              const { words: written, blocks } =
-                await page.evaluate<Record<"words" | "blocks", Painted[]>>(
-                  paintProbe,
+    const looks = pages.flatMap(({ path, language }) =>
+      [1280, 1024, 900, 768, 390, 320].flatMap((width) =>
+        [false, true].map((dark) => ({ path, language, width, dark })),
+      ),
+    );
+    await sideBySide(
+      looks.map(
+        ({ path, language, width, dark }) =>
+          () =>
+            step(
+              `${path} at ${width}px ${dark ? "dark" : "light"}`,
+              async () => {
+                const { page, context, release } = await open(path, {
+                  ...{ width, dark, held: true, before: heldWaits },
+                });
+                const paint = async (within: string) => {
+                  const { words: written, blocks } = await page.evaluate<
+                    Record<"words" | "blocks", Painted[]>
+                  >(paintProbe(within));
+                  const faint = tooFaint([...written, ...blocks]);
+                  return { written, blocks, faint };
+                };
+                const m = await page.evaluate<Measures>(measureProbe);
+                const { written, blocks, faint } = await paint("body");
+                assert.equal(await page.evaluate<number>(otherFonts), 1);
+                const other = await page.evaluate<Measures>(measureProbe);
+                await page.evaluate(ownFonts);
+                const pc = width >= 1024;
+                const phone = width < 768;
+                const margin = phone ? 20 : 48;
+                const content = Math.min(width - 2 * margin, 1080);
+                const left = (width - content) / 2;
+                const english = language === "en";
+                const wrong = Object.entries({
+                  "no sideways scroll, nothing past the edge":
+                    m.sideways === 0 && m.beyond === 0,
+                  "the page's margins":
+                    near(m.h1.x, left, 3) &&
+                    near(m.tip.x, left) &&
+                    near(m.more.x, left) &&
+                    near(m.footer[0].x, left),
+                  "the heading's size, in two lines":
+                    near(
+                      m.h1.size,
+                      english
+                        ? phone
+                          ? 40
+                          : pc
+                            ? Math.min(53, ((content - 64) * 5.22) / 100)
+                            : 53
+                        : phone
+                          ? Math.min(44, (width * 11.55) / 100)
+                          : 60,
+                      0.1,
+                    ) &&
+                    (pc || (phone && !english)
+                      ? m.h1.lines === 2
+                      : m.h1.lines <= (phone ? 5 : 2)),
+                  "a Chinese heading breaks after its comma and nowhere else":
+                    m.phrases.length === (english ? 0 : 4) &&
+                    m.phrases.every((each) => each === 1),
+                  "the opening: two columns, or one below the other": pc
+                    ? near(m.h1.width / m.lead.width, 1.28, 0.02) &&
+                      m.lead.x > m.h1.right &&
+                      near(m.doors.x, left) &&
+                      near(m.note.x, m.lead.x)
+                    : m.lead.y >= m.h1.bottom &&
+                      m.doors.y >= m.lead.bottom &&
+                      m.note.y >= m.doors.bottom,
+                  "the main button's height": m.button === (phone ? 48 : 44),
+                  "28 blocks past both edges, 58 or 46px high":
+                    m.strip.blocks === 28 &&
+                    m.strip.height === (phone ? 46 : 58) &&
+                    m.strip.first < 0 &&
+                    m.strip.last > width &&
+                    m.band.x === 0 &&
+                    m.band.width === width,
+                  "the names under the strip are whole or not there":
+                    m.cities.length === 3 && !m.cities.includes("cut"),
+                  "the line from the block that moves ends on the first step":
+                    near(m.line.bottom, m.stepsTop, 2) &&
+                    m.line.x > m.steps[0].x &&
+                    m.line.x < m.steps[0].right,
+                  "the steps: side by side, or stacked": pc
+                    ? m.steps.every((each) => near(each.y, m.steps[0].y)) &&
+                      near(m.steps[1].width / m.steps[0].width, 1.26, 0.02)
+                    : m.steps.every(
+                        (each, i) =>
+                          i === 0 || near(each.y, m.steps[i - 1].bottom),
+                      ),
+                  "what is under each step's sentence begins level":
+                    !pc || m.level.every((each) => near(each, m.level[0], 0.1)),
+                  "the sentences fit where the buttons will be": m.roomy,
+                  "in rows exactly as high as the main button": m.rows.every(
+                    (each) => each === m.button,
+                  ),
+                  "with other fonts too, and nothing past the edge or cut":
+                    other.sideways === 0 &&
+                    other.beyond === 0 &&
+                    !other.cities.includes("cut") &&
+                    other.roomy &&
+                    (!pc ||
+                      (other.h1.lines === 2 &&
+                        other.level.every((each) =>
+                          near(each, other.level[0], 0.1),
+                        ))),
+                  "the four places: a column, a row, or two by two":
+                    new Set(m.places.map((each) => Math.round(each.x))).size ===
+                      (pc ? 1 : phone ? 2 : 4) &&
+                    m.places.every((each) => each.height === (pc ? 48 : 60)),
+                  "the two sheets: side by side and level at the foot, or stacked":
+                    m.cards.length === 2 &&
+                    (phone
+                      ? m.cards[1].y > m.cards[0].bottom
+                      : near(m.cards[0].bottom, m.cards[1].bottom) &&
+                        m.cards[1].x > m.cards[0].right),
+                  "the distance to the next section": near(
+                    m.more.y - m.tip.bottom,
+                    phone ? 58 : 92,
+                  ),
+                  "the strip the page ends on, every block empty":
+                    m.closing.blocks === 28 &&
+                    m.closing.filled === 0 &&
+                    m.closing.first < 0 &&
+                    m.closing.last > width &&
+                    m.end.size === (phone ? 38 : 54),
+                  "the footer: three columns, two, or one": pc
+                    ? m.footer[1].x > m.footer[0].right &&
+                      m.footer[2].x > m.footer[1].right
+                    : phone
+                      ? m.footer[2].y >= m.footer[1].bottom
+                      : m.footer[1].y >= m.footer[0].bottom &&
+                        m.footer[2].x > m.footer[1].right,
+                  "44px to press on a phone, and no two links share a place":
+                    !phone || (m.small.length === 0 && m.crowded.length === 0),
+                  "the device's theme": m.dark === dark,
+                  "every word 4.5:1 on its ground, every block's edge 3:1":
+                    written.length > 80 &&
+                    blocks.length > 50 &&
+                    faint.length === 0,
+                })
+                  .filter(([, ok]) => !ok)
+                  .map(([name]) => name);
+                paper[String(dark)] ??= m.paper;
+                check(
+                  `${path} at ${width}px ${dark ? "dark" : "light"}: as the design has it`,
+                  wrong.length === 0 && m.paper === paper[String(dark)],
+                  wrong.length ? { wrong, faint, m, other } : "",
                 );
-              assert.equal(await page.evaluate<number>(otherFonts), 1);
-              const other = await page.evaluate<Measures>(measureProbe);
-              const faint = tooFaint([...written, ...blocks]);
-              const pc = width >= 1024;
-              const phone = width < 768;
-              const margin = phone ? 20 : 48;
-              const content = Math.min(width - 2 * margin, 1080);
-              const left = (width - content) / 2;
-              const english = language === "en";
-              const wrong = Object.entries({
-                "no sideways scroll, nothing past the edge":
-                  m.sideways === 0 && m.beyond === 0,
-                "the page's margins":
-                  near(m.h1.x, left, 3) &&
-                  near(m.tip.x, left) &&
-                  near(m.more.x, left) &&
-                  near(m.footer[0].x, left),
-                "the heading's size, in two lines":
-                  near(
-                    m.h1.size,
-                    english
-                      ? phone
-                        ? 40
-                        : pc
-                          ? Math.min(53, ((content - 64) * 5.22) / 100)
-                          : 53
-                      : phone
-                        ? Math.min(44, (width * 11.55) / 100)
-                        : 60,
-                    0.1,
-                  ) &&
-                  (pc || (phone && !english)
-                    ? m.h1.lines === 2
-                    : m.h1.lines <= (phone ? 5 : 2)),
-                "a Chinese heading breaks after its comma and nowhere else":
-                  m.phrases.length === (english ? 0 : 4) &&
-                  m.phrases.every((each) => each === 1),
-                "the opening: two columns, or one below the other": pc
-                  ? near(m.h1.width / m.lead.width, 1.28, 0.02) &&
-                    m.lead.x > m.h1.right &&
-                    near(m.doors.x, left) &&
-                    near(m.note.x, m.lead.x)
-                  : m.lead.y >= m.h1.bottom &&
-                    m.doors.y >= m.lead.bottom &&
-                    m.note.y >= m.doors.bottom,
-                "the main button's height": m.button === (phone ? 48 : 44),
-                "28 blocks past both edges, 58 or 46px high":
-                  m.strip.blocks === 28 &&
-                  m.strip.height === (phone ? 46 : 58) &&
-                  m.strip.first < 0 &&
-                  m.strip.last > width &&
-                  m.band.x === 0 &&
-                  m.band.width === width,
-                "the names under the strip are whole or not there":
-                  m.cities.length === 3 && !m.cities.includes("cut"),
-                "the line from the block that moves ends on the first step":
-                  near(m.line.bottom, m.stepsTop, 2) &&
-                  m.line.x > m.steps[0].x &&
-                  m.line.x < m.steps[0].right,
-                "the steps: side by side, or stacked": pc
-                  ? m.steps.every((each) => near(each.y, m.steps[0].y)) &&
-                    near(m.steps[1].width / m.steps[0].width, 1.26, 0.02)
-                  : m.steps.every(
-                      (each, i) =>
-                        i === 0 || near(each.y, m.steps[i - 1].bottom),
-                    ),
-                "what is under each step's sentence begins level":
-                  !pc || m.level.every((each) => near(each, m.level[0], 0.1)),
-                "the sentences fit where the buttons will be": m.roomy,
-                "in rows exactly as high as the main button": m.rows.every(
-                  (each) => each === m.button,
-                ),
-                "with other fonts too, and nothing past the edge or cut":
-                  other.sideways === 0 &&
-                  other.beyond === 0 &&
-                  !other.cities.includes("cut") &&
-                  other.roomy &&
-                  (!pc ||
-                    (other.h1.lines === 2 &&
-                      other.level.every((each) =>
-                        near(each, other.level[0], 0.1),
-                      ))),
-                "the four places: a column, a row, or two by two":
-                  new Set(m.places.map((each) => Math.round(each.x))).size ===
-                    (pc ? 1 : phone ? 2 : 4) &&
-                  m.places.every((each) => each.height === (pc ? 48 : 60)),
-                "the two sheets: side by side and level at the foot, or stacked":
-                  m.cards.length === 2 &&
-                  (phone
-                    ? m.cards[1].y > m.cards[0].bottom
-                    : near(m.cards[0].bottom, m.cards[1].bottom) &&
-                      m.cards[1].x > m.cards[0].right),
-                "the distance to the next section": near(
-                  m.more.y - m.tip.bottom,
-                  phone ? 58 : 92,
-                ),
-                "the strip the page ends on, every block empty":
-                  m.closing.blocks === 28 &&
-                  m.closing.filled === 0 &&
-                  m.closing.first < 0 &&
-                  m.closing.last > width &&
-                  m.end.size === (phone ? 38 : 54),
-                "the footer: three columns, two, or one": pc
-                  ? m.footer[1].x > m.footer[0].right &&
-                    m.footer[2].x > m.footer[1].right
-                  : phone
-                    ? m.footer[2].y >= m.footer[1].bottom
-                    : m.footer[1].y >= m.footer[0].bottom &&
-                      m.footer[2].x > m.footer[1].right,
-                "44px to press on a phone, and no two links share a place":
-                  !phone || (m.small.length === 0 && m.crowded.length === 0),
-                "the device's theme": m.dark === dark,
-                "every word 4.5:1 on its ground, every block's edge 3:1":
-                  written.length > 80 &&
-                  blocks.length > 50 &&
-                  faint.length === 0,
-              })
-                .filter(([, ok]) => !ok)
-                .map(([name]) => name);
-              paper[String(dark)] ??= m.paper;
-              check(
-                `${path} at ${width}px ${dark ? "dark" : "light"}: as the design has it`,
-                wrong.length === 0 && m.paper === paper[String(dark)],
-                wrong.length ? { wrong, faint, m, other } : "",
-              );
-              await context.close();
-            },
-          );
+
+                // The scripts arrive: text becomes buttons, and nothing moves.
+                const early = await page.evaluate<string[]>(textsProbe);
+                release();
+                const buttons = page.locator(`${bandSection} button`);
+                await buttons.first().waitFor();
+                await rested(page);
+                const late = await page.evaluate<string[]>(textsProbe);
+                const alive = await page.evaluate<Measures>(measureProbe);
+                const rest = ({ small, crowded, ...more }: Measures) =>
+                  JSON.stringify([more, phone && [small, crowded]]);
+                check(
+                  `${path} at ${width}px ${dark ? "dark" : "light"}: when the scripts arrive nothing moves`,
+                  early.length > 100 &&
+                    early.join() === late.join() &&
+                    rest(alive) === rest(m),
+                  early.join() === late.join()
+                    ? rest(alive) === rest(m)
+                      ? early.length
+                      : { m, alive }
+                    : {
+                        early: early.filter((each) => !late.includes(each)),
+                        late: late.filter((each) => !early.includes(each)),
+                      },
+                );
+
+                // The demonstration, place after place, in this machine's letters
+                // and in wider ones.
+                const fits = async (): Promise<Fit[]> => {
+                  const own = await page.evaluate<Fit>(fitProbe);
+                  await page.evaluate<number>(otherFonts);
+                  const wider = await page.evaluate<Fit>(fitProbe);
+                  await page.evaluate(ownFonts);
+                  return [own, wider];
+                };
+                const atFirst = await fits();
+                const amiss: unknown[] = [];
+                const look = async (at: string) => {
+                  await rested(page);
+                  (await fits()).forEach(({ still, wrong }, i) => {
+                    const where = `${at}${i ? ", wider letters" : ""}`;
+                    if (still !== atFirst[i].still)
+                      amiss.push({ where, was: atFirst[i].still, is: still });
+                    if (wrong.length > 0) amiss.push({ where, wrong });
+                  });
+                  const { faint } = await paint(bandSection);
+                  if (faint.length > 0) amiss.push({ at, faint });
+                };
+                await look("nothing chosen");
+                for (const [i, { city }] of places.entries()) {
+                  await buttons.nth(i).click();
+                  await look(`${city} chosen`);
+                  await buttons.nth(publishing).click();
+                  await look(`${city} on its way`);
+                  await page.evaluate(waited);
+                  await look(`${city} published`);
+                  await buttons.nth(skipping).click();
+                  await look(`${city}, a week goes by`);
+                  await page.evaluate(waited);
+                  await look(`${city} read`);
+                  await buttons.nth(skipping).click();
+                }
+                await look("nothing chosen again");
+                check(
+                  `${path} at ${width}px ${dark ? "dark" : "light"}: from state to state nothing moves, everything fits, and what can be pressed is big enough`,
+                  amiss.length === 0,
+                  amiss.length ? amiss : "",
+                );
+                await context.close();
+              },
+            ),
+      ),
+    );
     await step("very wide windows", async () => {
       const seen = [];
       for (const { path } of pages)

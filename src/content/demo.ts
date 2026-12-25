@@ -14,12 +14,74 @@ export type Country = "germany" | "singapore" | "brazil" | "malaysia";
 /** The three grays of the address strip, the darkest first. */
 export type Tone = 1 | 2 | 3;
 
-/** The four places it may have moved to. */
-export const places: readonly { city: City; country: Country }[] = [
-  { city: "frankfurt", country: "germany" },
-  { city: "singapore", country: "singapore" },
-  { city: "saoPaulo", country: "brazil" },
-  { city: "kualaLumpur", country: "malaysia" },
+/** How a shop greets people: in one language, with one currency. */
+export type Shop = {
+  /** The language it speaks, whatever language the page is in. */
+  lang: string;
+  greeting: string;
+  item: string;
+  price: string;
+  delivery: string;
+};
+
+/**
+ * The four places it may have moved to: how the public file writes each, and
+ * how the shop greets people there once it has read the file.
+ */
+export const places: readonly {
+  city: City;
+  country: Country;
+  entry: string;
+  shop: Shop;
+}[] = [
+  {
+    city: "frankfurt",
+    country: "germany",
+    entry: "DE,DE-HE,Frankfurt",
+    shop: {
+      lang: "de",
+      greeting: "Deutsch · €",
+      item: "Regenschirm",
+      price: "22,90 €",
+      delivery: "Lieferung nach Deutschland",
+    },
+  },
+  {
+    city: "singapore",
+    country: "singapore",
+    entry: "SG,SG-01,Singapore",
+    shop: {
+      lang: "en",
+      greeting: "English · S$",
+      item: "Umbrella",
+      price: "S$32.00",
+      delivery: "Ships to Singapore",
+    },
+  },
+  {
+    city: "saoPaulo",
+    country: "brazil",
+    entry: "BR,BR-SP,São Paulo",
+    shop: {
+      lang: "pt-BR",
+      greeting: "Português · R$",
+      item: "Guarda-chuva",
+      price: "R$ 119,00",
+      delivery: "Entrega no Brasil",
+    },
+  },
+  {
+    city: "kualaLumpur",
+    country: "malaysia",
+    entry: "MY,MY-14,Kuala Lumpur",
+    shop: {
+      lang: "ms",
+      greeting: "Bahasa Melayu · RM",
+      item: "Payung",
+      price: "RM99.00",
+      delivery: "Penghantaran ke Malaysia",
+    },
+  },
 ];
 
 /**
@@ -55,8 +117,11 @@ export const legend: readonly {
 
 /** The public file before anything is published: some of its lines. */
 export const publicFile = {
+  /** Its link: the one thing about it that never changes. */
   name: "geofeed.example/…/geofeed.csv",
   version: "v3",
+  /** What publishing makes of it. */
+  nextVersion: "v4",
   lines: [
     "198.51.100.0/24,SG,SG-01,Singapore,",
     `${movingBlock},US,US-OH,Columbus,`,
@@ -66,10 +131,11 @@ export const publicFile = {
   ],
 };
 
+/** Where the shop is, whoever it greets. */
+export const shopAddress = "shop.example";
+
 /** The shop as it greets the network's customers before it reads the change. */
-export const shop = {
-  address: "shop.example",
-  /** The language it speaks, whatever language the page is in. */
+export const shopBefore: Shop = {
   lang: "en",
   greeting: "English · US$",
   item: "Umbrella",

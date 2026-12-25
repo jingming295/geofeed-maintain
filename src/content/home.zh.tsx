@@ -27,6 +27,20 @@ export const home: HomeWords = {
       brazil: "巴西",
       malaysia: "马来西亚",
     },
+    said: {
+      frankfurt: { place: "德国法兰克福", language: "德语", currency: "欧元" },
+      singapore: { place: "新加坡", language: "英语", currency: "新加坡元" },
+      saoPaulo: {
+        place: "巴西圣保罗",
+        language: "葡萄牙语",
+        currency: "巴西雷亚尔",
+      },
+      kualaLumpur: {
+        place: "马来西亚吉隆坡",
+        language: "马来语",
+        currency: "马来西亚令吉",
+      },
+    },
     step1: {
       title: "标上位置",
       ask: (
@@ -38,13 +52,31 @@ export const home: HomeWords = {
     step2: {
       title: "看清楚，再发布",
       idle: "公开的文件，现在是这样写的。",
+      picked: "这一行会变。点发布，别人才看得到。",
+      busy: "正在发布…",
+      live: "v4 已上线，链接和原来一样。",
     },
     publish: "点发布，这一行就换成新位置，链接不变。",
     step3: {
       title: "等网站来读",
       idle: "有家网店，以为你的客户在美国。",
+      live: "文件变了，网店还没来读。",
+      read: "网店读到了：你的客户在{country}。",
     },
     wait: "网店下次来读，就换成客户的语言和货币。",
+    buttons: {
+      publish: "发布",
+      busy: "正在发布",
+      published: "已发布",
+      skip: "跳过一周",
+      again: "再来一次",
+    },
+    spoken: {
+      picked: "{block} 这一行会改成{place}，发布前别人看不到。",
+      busy: "正在发布新版本。",
+      live: "第 4 版已上线，链接和原来一样，网店还没来读。",
+      read: "网店读到了文件，知道你的客户在{country}，现在显示{language}和{currency}。",
+    },
     tip: "网络和网店都是虚构的，你在这里的操作不会保存、发布，也不会传出去。真实的网站什么时候来读、用不用，由它们自己定。",
   },
   steps: {

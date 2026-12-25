@@ -38,13 +38,35 @@ export type HomeWords = {
     other: string;
     cities: Record<City, string>;
     countries: Record<Country, string>;
+    /** How the sentences below name each place, and what people there use. */
+    said: Record<City, { place: string; language: string; currency: string }>;
     step1: { title: string; ask: ReactNode };
-    step2: { title: string; idle: string };
-    /** Where the button to publish will be. */
+    /** What the sentence over the file says, from one state to the next. */
+    step2: {
+      title: string;
+      idle: string;
+      picked: string;
+      busy: string;
+      live: string;
+    };
+    /** Without scripts, in place of the button to publish. */
     publish: string;
-    step3: { title: string; idle: string };
-    /** Where the button to skip a week will be. */
+    /** The same for the sentence over the shop; `{country}` is filled in. */
+    step3: { title: string; idle: string; live: string; read: string };
+    /** Without scripts, in place of the button to skip a week. */
     wait: string;
+    buttons: {
+      publish: string;
+      busy: string;
+      published: string;
+      skip: string;
+      again: string;
+    };
+    /**
+     * What a screen reader hears after a step. `{block}`, `{place}`,
+     * `{country}`, `{language}` and `{currency}` are filled in.
+     */
+    spoken: { picked: string; busy: string; live: string; read: string };
     tip: string;
   };
   steps: {
