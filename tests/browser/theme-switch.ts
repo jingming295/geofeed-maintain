@@ -543,8 +543,9 @@ async function main() {
     };
     // A page's errors are the walk's (and its own, for AC 11), except the
     // failed loads of a page whose JavaScript the walk cut off, the 404 a page
-    // that does not exist (`missing`) is answered with, and React's report that
-    // it drew a page again (`redrawn`), which stays the page's own.
+    // that does not exist (`missing`) is answered with, React's report that it
+    // drew a page again (`redrawn`), which stays the page's own, and the icon
+    // file the browser asks for by itself in the moment such a page has no head.
     const open = async (
       made: Context,
       {
@@ -578,12 +579,15 @@ async function main() {
           location(): { url: string };
         }) => {
           if (message.type() !== "error") return;
+          const about = message.location().url;
           if (
-            (noScript || (missing && message.location().url === url)) &&
+            (noScript ||
+              (missing && about === url) ||
+              (redrawn && about === `${origin}/favicon.ico`)) &&
             /Failed to load resource/.test(message.text())
           )
             return;
-          const text = `${message.text()} (${message.location().url || page.url()})`;
+          const text = `${message.text()} (${about || page.url()})`;
           errors.push(text);
           own?.push(text);
         },
