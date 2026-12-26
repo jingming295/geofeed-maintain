@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { Blocks } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 /*
@@ -15,7 +16,7 @@ export function Sheet({
   /** What the sheet shows, left, and a word about it, right. */
   head: [ReactNode, ReactNode];
   className?: string;
-  children: ReactNode;
+  children: Blocks;
 }) {
   return (
     <div

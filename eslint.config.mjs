@@ -44,13 +44,35 @@ const bareLink = {
     'Give the link the focus ring: ledgerFocus from "@/components/app/page-header" in its className, or a look that holds it, such as inlineLink there.',
 };
 
+// On a page Chrome translates, a change of words in an element with "translate"
+// in its class is dropped, and every other change with it (DESIGN.md
+// "Components · Changing words").
+const translateClass = {
+  selector: ["Literal[value=", "TemplateElement[value.raw="]
+    .map((text) => `${text}/translate-|\\[\\S*translate/]`)
+    .join(", "),
+  message:
+    'Use shift-* from "src/app/globals.css", or add one there: Chrome leaves new words untranslated in an element with "translate" in its class.',
+};
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
+    files: ["src/**/*.{ts,tsx}"],
+    rules: { "no-restricted-syntax": ["error", translateClass] },
+  },
+  {
     files: ["src/**/*.tsx"],
     ignores: ["src/components/ui/**"],
-    rules: { "no-restricted-syntax": ["error", ...handWritten, bareLink] },
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...handWritten,
+        bareLink,
+        translateClass,
+      ],
+    },
   },
   // Override default ignores of eslint-config-next.
   globalIgnores([

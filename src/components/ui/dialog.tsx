@@ -6,6 +6,7 @@ import { XIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
+import { Words, type Blocks } from "@/components/ui/words";
 
 const DialogDismissibleContext = React.createContext(true);
 
@@ -92,7 +93,7 @@ function DialogContent({
   React.ComponentProps<typeof DialogPrimitive.DialogContent>,
   "children" | "className"
 > & {
-  children?: React.ReactNode;
+  children?: Blocks;
   className?: string;
   showCloseButton?: boolean;
 }) {
@@ -103,7 +104,7 @@ function DialogContent({
       <DialogPrimitive.DialogContent
         inline={inline}
         className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-ending-style:animate-out data-ending-style:fade-out-0 data-ending-style:fill-mode-forwards data-ending-style:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 sm:max-w-lg",
+          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] shift-center gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-ending-style:animate-out data-ending-style:fade-out-0 data-ending-style:fill-mode-forwards data-ending-style:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 sm:max-w-lg",
           className,
         )}
         {...props}
@@ -138,7 +139,8 @@ function DialogFooter({
   showCloseButton = false,
   children,
   ...props
-}: React.ComponentProps<"div"> & {
+}: Omit<React.ComponentProps<"div">, "children"> & {
+  children?: Blocks;
   showCloseButton?: boolean;
 }) {
   const dismissible = React.useContext(DialogDismissibleContext);
@@ -164,33 +166,43 @@ function DialogFooter({
   );
 }
 
+/*
+ * What a dialog is about is often gone a moment before the dialog itself: its
+ * title and description then change while it fades out.
+ */
 function DialogTitle({
   className,
+  children,
   ...props
 }: Omit<
   React.ComponentProps<typeof DialogPrimitive.DialogTitle>,
-  "className"
-> & { className?: string }) {
+  "children" | "className"
+> & { children: React.ReactNode; className?: string }) {
   return (
     <DialogPrimitive.DialogTitle
       className={cn("text-lg leading-none font-semibold", className)}
       {...props}
-    />
+    >
+      <Words className="block">{children}</Words>
+    </DialogPrimitive.DialogTitle>
   );
 }
 
 function DialogDescription({
   className,
+  children,
   ...props
 }: Omit<
   React.ComponentProps<typeof DialogPrimitive.DialogDescription>,
-  "className"
-> & { className?: string }) {
+  "children" | "className"
+> & { children: React.ReactNode; className?: string }) {
   return (
     <DialogPrimitive.DialogDescription
       className={cn("text-sm text-muted-foreground", className)}
       {...props}
-    />
+    >
+      <Words className="block">{children}</Words>
+    </DialogPrimitive.DialogDescription>
   );
 }
 

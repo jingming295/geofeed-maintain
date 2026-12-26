@@ -29,8 +29,9 @@ import { IntentLink } from "@/components/app/intent-link";
 import { sheetKey } from "@/components/app/page-turn";
 import { Mark } from "@/components/app/mark";
 import { ThemeButton, ThemeSwitch } from "@/components/app/theme-switch";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 export type ShellNavItem = { href: string; label: string };
@@ -195,6 +196,71 @@ function feedSummary(row: ShellFeed): {
         ? "not published, has draft"
         : "not published";
   return { file, version, note };
+}
+
+/**
+ * One record under Public feeds. The row is drawn anew with its `title`: inside
+ * an element whose title the browser has translated, a new word would stay
+ * English (DESIGN.md "Components · Changing words"). Its bar then starts from
+ * the colour it had, so a draft still fades in and out. For the same reason the
+ * collapsed row's label is there from the start, and only heard once collapsed.
+ */
+function FeedRow({
+  row,
+  collapsed,
+  fade,
+}: {
+  row: ShellFeed;
+  collapsed: boolean;
+  fade: string;
+}) {
+  const { file, version, note } = feedSummary(row);
+  const { pending } = row;
+  const [drawn, setDrawn] = useState({ note, pending, before: pending });
+  if (drawn.note !== note) setDrawn({ note, pending, before: drawn.pending });
+  return (
+    <li
+      key={note}
+      title={`${file} · ${note}`}
+      className="flex h-6 items-center gap-2.5 px-2.5"
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "h-1.5 w-4 shrink-0 rounded-full transition-colors duration-300",
+          pending ? "bg-draft" : "bg-ink-tertiary/50",
+          drawn.before !== pending &&
+            (pending ? "starting:bg-ink-tertiary/50" : "starting:bg-draft"),
+        )}
+      />
+      <span
+        aria-hidden={collapsed}
+        className={`min-w-0 flex-1 truncate whitespace-nowrap ${fade}`}
+      >
+        {file}
+      </span>
+      <span
+        aria-hidden={collapsed}
+        className={cn(
+          "shrink-0",
+          pending ? "text-draft-ink" : "text-muted-foreground",
+          fade,
+        )}
+      >
+        {/* The file name is the row's fact, so the trailing word stays one
+            word; the title and the collapsed label still carry version and
+            draft together. */}
+        {pending ? "draft" : version}
+      </span>
+      <span
+        aria-hidden={!collapsed}
+        inert={!collapsed}
+        className="heard-only select-none"
+      >
+        {`AS${row.asNumber}, ${note}`}
+      </span>
+    </li>
+  );
 }
 
 // One place for the application's destinations. The layout still filters
@@ -436,9 +502,9 @@ export function AppShell({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {currentLabel ? (
-            <span className="truncate text-[12px] text-muted-foreground">
+            <Words className="truncate text-[12px] text-muted-foreground">
               {currentLabel}
-            </span>
+            </Words>
           ) : null}
           {/* The sidebar's Theme row, on a phone: one button, a tap moves to
               the next theme. */}
@@ -498,13 +564,12 @@ export function AppShell({
       >
         <div className="flex h-6 items-center gap-1.5">
           {collapsed ? (
-            <Button
-              variant="bare"
+            <IconButton
               ref={expandRef}
               onClick={() => setSidebar(false)}
-              aria-label="Expand sidebar"
+              name="Expand sidebar"
+              hint="Expand sidebar  ["
               aria-expanded="false"
-              title="Expand sidebar  ["
               className={cn(
                 "group flex h-6 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-hover-wash hover:text-foreground",
                 focusRing,
@@ -519,7 +584,7 @@ export function AppShell({
                   className="absolute size-4 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 group-focus-visible:opacity-100"
                 />
               </span>
-            </Button>
+            </IconButton>
           ) : (
             <span className="flex h-6 w-9 shrink-0 items-center justify-center">
               <Mark />
@@ -568,8 +633,6 @@ export function AppShell({
                 key={item.href}
                 href={item.href}
                 aria-current={item.href === activeHref ? "page" : undefined}
-                aria-label={collapsed ? item.label : undefined}
-                title={collapsed ? item.label : undefined}
                 className={cn(
                   "relative",
                   sidebarRow,
@@ -585,11 +648,22 @@ export function AppShell({
                   )}
                 />
                 <span
-                  aria-hidden={collapsed}
                   className={`min-w-0 flex-1 truncate whitespace-nowrap ${fade}`}
                 >
                   {item.label}
                 </span>
+                {/* Faded out, the label is still the link's name. The hint too
+                    is there from the start, because the browser translates no
+                    attribute that comes later; the pointer finds it only once
+                    the label is gone. */}
+                <span
+                  aria-hidden="true"
+                  title={item.label}
+                  className={cn(
+                    "absolute inset-0 rounded-[inherit]",
+                    !collapsed && "pointer-events-none",
+                  )}
+                />
               </IntentLink>
             );
           })}
@@ -621,48 +695,14 @@ export function AppShell({
                   Could not check
                 </li>
               ) : (
-                feeds.map((row) => {
-                  const summary = feedSummary(row);
-                  return (
-                    <li
-                      key={row.publicId}
-                      title={`${summary.file} · ${summary.note}`}
-                      className="flex h-6 items-center gap-2.5 px-2.5"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "h-1.5 w-4 shrink-0 rounded-full transition-colors duration-300",
-                          row.pending ? "bg-draft" : "bg-ink-tertiary/50",
-                        )}
-                      />
-                      <span
-                        aria-hidden={collapsed}
-                        className={`min-w-0 flex-1 truncate whitespace-nowrap ${fade}`}
-                      >
-                        {summary.file}
-                      </span>
-                      <span
-                        aria-hidden={collapsed}
-                        className={cn(
-                          "shrink-0",
-                          row.pending
-                            ? "text-draft-ink"
-                            : "text-muted-foreground",
-                          fade,
-                        )}
-                      >
-                        {/* The file name is the row's fact, so the trailing
-                            word stays one word; the title and the collapsed
-                            label still carry version and draft together. */}
-                        {row.pending ? "draft" : summary.version}
-                      </span>
-                      {collapsed ? (
-                        <span className="sr-only">{`AS${row.asNumber}, ${summary.note}`}</span>
-                      ) : null}
-                    </li>
-                  );
-                })
+                feeds.map((row) => (
+                  <FeedRow
+                    key={row.publicId}
+                    row={row}
+                    collapsed={collapsed}
+                    fade={fade}
+                  />
+                ))
               )}
             </ul>
           </div>
@@ -679,10 +719,12 @@ export function AppShell({
           collapsed={collapsed}
           fade={fade}
           className="mb-2 mt-4 shrink-0"
+          // Its icon brings the row's 10px along: an icon button has no
+          // padding (`IconButton`).
           buttonClassName={cn(
             sidebarRow,
             focusRing,
-            "w-full text-muted-foreground hover:bg-hover-wash",
+            "w-full px-0 text-muted-foreground hover:bg-hover-wash",
           )}
         />
 

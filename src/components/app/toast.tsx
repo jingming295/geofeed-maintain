@@ -8,10 +8,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { AlertCircle, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Words, type Blocks } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 /*
@@ -84,7 +84,7 @@ const toastCss = `
 const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-[6px] focus-visible:ring-accent-soft";
 
-export function ToastProvider({ children }: { children: ReactNode }) {
+export function ToastProvider({ children }: { children: Blocks }) {
   const [spec, setSpec] = useState<ToastSpec | null>(null);
   const [closing, setClosing] = useState(false);
   // Pointer or focus freezes the clock; focus additionally forbids the close.
@@ -207,14 +207,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <AlertCircle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             )}
             <div className="min-w-0 flex-1">
-              <p className="text-[12.5px] font-medium leading-[1.45]">
+              <Words
+                as="p"
+                className="text-[12.5px] font-medium leading-[1.45]"
+              >
                 {spec.title}
-              </p>
-              {spec.note ? (
-                <p className="mt-0.5 text-[11.5px] leading-[1.45] text-muted-foreground">
-                  {spec.note}
-                </p>
-              ) : null}
+              </Words>
+              <Words
+                as="p"
+                className="mt-0.5 text-[11.5px] leading-[1.45] text-muted-foreground"
+              >
+                {spec.note}
+              </Words>
             </div>
             {spec.action ? (
               <Button

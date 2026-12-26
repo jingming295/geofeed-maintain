@@ -1,9 +1,16 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactElement,
+} from "react";
 import { noteText } from "@/components/app/page-header";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select-field";
+import { cellWords, Words } from "@/components/ui/words";
 import { call, type ApiCall, type ApiResult } from "@/lib/client/api";
 import {
   countryOptions,
@@ -299,37 +306,46 @@ export function RetiredMark() {
   );
 }
 
-/** A code or name as a list shows it, with its mark when it is retired. */
+/**
+ * A code or name as a list shows it, with its mark when it is retired. One box,
+ * so in a flex row the mark follows the name by a space, not by the row's gap.
+ */
 export function MarkedCode({
   text,
   retired,
+  className,
 }: {
   text: string;
   retired: boolean;
+  className?: string;
 }) {
   return (
-    <>
+    <Words className={className}>
       {text}
       {retired ? <RetiredMark /> : null}
-    </>
+    </Words>
   );
 }
 
 function LocationLine({ parts }: { parts: LocationPart[] }) {
-  return parts.map((part, index) => (
-    <Fragment key={index}>
-      {index > 0 ? " · " : null}
-      <MarkedCode text={part.text} retired={part.retired} />
-    </Fragment>
-  ));
+  return (
+    <Words className={cellWords}>
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 ? " · " : null}
+          <MarkedCode text={part.text} retired={part.retired} />
+        </Fragment>
+      ))}
+    </Words>
+  );
 }
 
 /**
  * One-line form of a prefix's stored location for the list, e.g.
  * `United States · CA · Springfield · 90210`, with "retired" after a country or
  * region or a subdivision ISO 3166 no longer lists: `Hong Kong · NKT retired ·
- * Kowloon`. Returns `null` when the prefix has no country, which is the only
- * state without a location.
+ * Kowloon`. One box, for a cell or a flex row. Returns `null` when the prefix has
+ * no country, which is the only state without a location.
  */
 export function describeLocation(
   location: {
@@ -344,7 +360,7 @@ export function describeLocation(
     cities: CityView[] | null;
     zipcodes: ZipcodeView[] | null;
   },
-): ReactNode {
+): ReactElement | null {
   const parts = locationParts(location, dictionaries);
   return parts ? <LocationLine parts={parts} /> : null;
 }

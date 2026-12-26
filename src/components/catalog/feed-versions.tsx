@@ -6,6 +6,7 @@ import { liveLine, loadingLine, noteText } from "@/components/app/page-header";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { cellWords, Words } from "@/components/ui/words";
 import {
   Table,
   TableBody,
@@ -67,7 +68,7 @@ function ServingNow({ className }: { className?: string }) {
 function Stamp({ text }: { text: string }) {
   const [day, ...time] = text.split(" ");
   return (
-    <>
+    <Words className={cellWords}>
       <span className="whitespace-nowrap">{day}</span>
       {time.length > 0 ? (
         <>
@@ -75,7 +76,7 @@ function Stamp({ text }: { text: string }) {
           <span className="whitespace-nowrap">{time.join(" ")}</span>
         </>
       ) : null}
-    </>
+    </Words>
   );
 }
 
@@ -206,7 +207,7 @@ export function FeedVersions({ asnId }: { asnId: string }) {
   return (
     <div className="mt-6">
       <p role="status" aria-live="polite" className={liveLine}>
-        {message}
+        <Words>{message}</Words>
       </p>
 
       {versions === null ? (
@@ -245,15 +246,15 @@ export function FeedVersions({ asnId }: { asnId: string }) {
             {versions.map((version) => (
               <TableRow key={version.id} className="h-11">
                 <TableCell className="font-mono text-[13px] font-semibold">
-                  v{version.version}
+                  <Words className={cellWords}>v{version.version}</Words>
                   {/* In a narrow table the line count stands under the
                       version, the Lines column hidden. */}
-                  <span className="block font-sans text-xs font-normal text-muted-foreground @min-[34rem]:hidden">
+                  <Words className="block font-sans text-xs font-normal text-muted-foreground @min-[34rem]:hidden">
                     <span className="font-mono">
                       {version.lineCount.toLocaleString("en-US")}
                     </span>{" "}
                     {version.lineCount === 1 ? "line" : "lines"}
-                  </span>
+                  </Words>
                 </TableCell>
                 <TableCell className="whitespace-normal font-mono text-xs text-muted-foreground">
                   <Stamp text={utc(version.createdAt)} />
@@ -299,7 +300,7 @@ export function FeedVersions({ asnId }: { asnId: string }) {
 
       {restoreMessage ? (
         <p role="status" aria-live="polite" className={cn(noteText, "mt-4")}>
-          {restoreMessage}
+          <Words>{restoreMessage}</Words>
         </p>
       ) : null}
     </div>

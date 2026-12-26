@@ -322,7 +322,8 @@ const wrongProbe = (at: string) => `(() => {
   const names = ${inkNames};
   const input = document.querySelector('main form [data-at="${at}"]');
   const said = document.getElementById(input.getAttribute("aria-describedby"));
-  return [getComputedStyle(input).borderTopColor, getComputedStyle(said.querySelector("span") ?? said).color]
+  const words = document.createTreeWalker(said, NodeFilter.SHOW_TEXT).nextNode();
+  return [getComputedStyle(input).borderTopColor, getComputedStyle(words.parentElement).color]
     .map((color) => names[color] ?? color);
 })()`;
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ledgerCard, noteText } from "@/components/app/page-header";
 import {
@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+import { Name, Words, type Blocks } from "@/components/ui/words";
 import { call, type ApiCall } from "@/lib/client/api";
 import {
   dictionaryConfirmLabel,
@@ -61,15 +62,24 @@ function Group({
 }: {
   label: string;
   size: number;
-  children: ReactNode;
+  children: Blocks;
 }) {
+  const labelId = useId();
   if (size === 0) return null;
   return (
     <li>
-      <p className="px-4 pb-0.5 pt-2 font-sans text-[11.5px] text-muted-foreground">
+      {/* `relative`: the name scrolls with the list, and does not make the page
+          as long as the list is. */}
+      <span className="relative">
+        <Name id={labelId}>{label}</Name>
+      </span>
+      <Words
+        as="p"
+        className="px-4 pb-0.5 pt-2 font-sans text-[11.5px] text-muted-foreground"
+      >
         {label} · <span className="font-mono tabular-nums">{size}</span>
-      </p>
-      <ul aria-label={label}>{children}</ul>
+      </Words>
+      <ul aria-labelledby={labelId}>{children}</ul>
     </li>
   );
 }
@@ -99,7 +109,7 @@ function Renamed({
     <li className={row}>
       <span aria-hidden="true" />
       <span>{code}</span>
-      <span className="[overflow-wrap:anywhere]">
+      <Words className="[overflow-wrap:anywhere]">
         <span className="sr-only">renamed from </span>
         <span className="bg-minus-wash text-muted-foreground line-through decoration-foreground/25">
           {from}
@@ -109,7 +119,7 @@ function Renamed({
         </span>
         <span className="sr-only"> to </span>
         {to}
-      </span>
+      </Words>
     </li>
   );
 }
@@ -127,7 +137,7 @@ function Restored({ code, name, isoName }: RestoredEntry) {
         +
       </span>
       <span>{code}</span>
-      <span className="[overflow-wrap:anywhere]">
+      <Words className="[overflow-wrap:anywhere]">
         {name}
         {isoName ? (
           <>
@@ -137,7 +147,7 @@ function Restored({ code, name, isoName }: RestoredEntry) {
             </span>
           </>
         ) : null}
-      </span>
+      </Words>
     </li>
   );
 }
@@ -155,7 +165,7 @@ function Retired({ code, name, ...usage }: RetiredEntry) {
         −
       </span>
       <span>{code}</span>
-      <span className="[overflow-wrap:anywhere]">
+      <Words className="[overflow-wrap:anywhere]">
         <span className="bg-minus-wash text-muted-foreground line-through decoration-foreground/25">
           {name}
         </span>
@@ -163,7 +173,7 @@ function Retired({ code, name, ...usage }: RetiredEntry) {
         <span className="ml-[1.5ch] text-muted-foreground">
           {usageLine(usage)}
         </span>
-      </span>
+      </Words>
     </li>
   );
 }
@@ -176,6 +186,7 @@ export function AdminDictionary() {
   // new check, a Cancel or a spent preview clears it.
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState("");
+  const listNameId = useId();
   const confirmId = useId();
   const confirmNoteId = useId();
   // Single flight: a double click cannot start a second request, and nothing
@@ -285,14 +296,8 @@ export function AdminDictionary() {
             disabled={busy !== null}
             onClick={() => void check()}
           >
-            {busy === "checking" ? (
-              <>
-                <Spinner />
-                Checking…
-              </>
-            ) : (
-              "Check for updates"
-            )}
+            {busy === "checking" ? <Spinner /> : null}
+            {busy === "checking" ? "Checking…" : "Check for updates"}
           </Button>
         </div>
         {preview ? (
@@ -303,15 +308,18 @@ export function AdminDictionary() {
                 tabIndex={-1}
                 className="font-mono text-[12.5px] font-medium tabular-nums outline-none"
               >
-                iso-codes {preview.version}
+                <Words className="block">iso-codes {preview.version}</Words>
               </h2>
               <p className={noteText}>{previewSummary(preview)}</p>
             </div>
             {/* The list scrolls on its own, so a long release never pushes the
                 actions off the page; it takes focus so a keyboard can scroll. */}
+            <Name id={listNameId}>
+              {`Changes in iso-codes ${preview.version}`}
+            </Name>
             <div
               role="region"
-              aria-label={`Changes in iso-codes ${preview.version}`}
+              aria-labelledby={listNameId}
               tabIndex={0}
               className={cn(
                 "max-h-[24rem] overflow-y-auto border-t border-border/60 pb-1.5 font-mono text-[12px] leading-[1.75] tabular-nums",
@@ -410,14 +418,10 @@ export function AdminDictionary() {
                   }
                   onClick={() => void apply()}
                 >
-                  {busy === "applying" ? (
-                    <>
-                      <Spinner />
-                      Applying…
-                    </>
-                  ) : (
-                    `Apply iso-codes ${preview.version}`
-                  )}
+                  {busy === "applying" ? <Spinner /> : null}
+                  {busy === "applying"
+                    ? "Applying…"
+                    : `Apply iso-codes ${preview.version}`}
                 </Button>
                 <Button
                   type="button"
@@ -439,7 +443,7 @@ export function AdminDictionary() {
         aria-live="polite"
         className={cn(noteText, "mt-2 empty:sr-only")}
       >
-        {message}
+        <Words>{message}</Words>
       </p>
     </div>
   );

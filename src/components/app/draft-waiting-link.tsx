@@ -1,6 +1,8 @@
 "use client";
 
 import type { MouseEvent } from "react";
+import Link from "next/link";
+import { useKeptFocus } from "@/components/app/kept-focus";
 import { draftLink } from "@/components/app/page-header";
 
 /*
@@ -45,7 +47,21 @@ const flashCss = `
 }
 `;
 
+/**
+ * The sentence's tail on a page outside the Overview: the jump back to the one
+ * place a draft can be published.
+ */
+export function DraftTail({ href, text }: { href: string; text: string }) {
+  const link = useKeptFocus<HTMLAnchorElement>();
+  return (
+    <Link ref={link} href={href} className={draftLink}>
+      {text}
+    </Link>
+  );
+}
+
 export function DraftWaitingLink({ count }: { count: number }) {
+  const link = useKeptFocus<HTMLAnchorElement>();
   const jump = (event: MouseEvent<HTMLAnchorElement>) => {
     // Modified or non-primary clicks are the browser's (new tab, window,
     // shortcut download…): leave them their native meaning.
@@ -84,7 +100,7 @@ export function DraftWaitingLink({ count }: { count: number }) {
       <style href="ledger-draft-flash" precedence="medium">
         {flashCss}
       </style>
-      <a href="#pending" onClick={jump} className={draftLink}>
+      <a ref={link} href="#pending" onClick={jump} className={draftLink}>
         {count === 1 ? "One draft is waiting." : `${count} drafts are waiting.`}
       </a>
     </>

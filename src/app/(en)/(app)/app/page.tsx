@@ -21,6 +21,7 @@ import {
   StripOrderRenewal,
   StripOrderToggle,
 } from "@/components/app/strip-order";
+import { Words } from "@/components/ui/words";
 import {
   parseStripOrder,
   stripOrderCookie,
@@ -235,7 +236,8 @@ async function OverviewBody({
 
   return (
     <div className="@container space-y-12">
-      <h1
+      <Words
+        as="h1"
         className={cn(
           sentenceSize,
           "max-w-[760px] font-medium leading-[1.3] tracking-[-0.022em] text-foreground md:mb-8",
@@ -260,7 +262,7 @@ async function OverviewBody({
               : "Nothing to publish yet."}
           </span>
         )}
-      </h1>
+      </Words>
 
       <div>
         {/* Heading, toggle and legend share one wrapping line. The toggle sits
@@ -287,7 +289,10 @@ async function OverviewBody({
               className="grid grid-cols-1 gap-x-8 gap-y-3 border-t border-border py-6 md:grid-cols-[minmax(0,1fr)_96px] lg:grid-cols-[180px_minmax(0,1fr)_96px]"
             >
               <div className="min-w-0">
-                <p className="truncate text-[14px] font-semibold tracking-[-0.01em]">
+                <Words
+                  as="p"
+                  className="truncate text-[14px] font-semibold tracking-[-0.01em]"
+                >
                   AS{asn.asNumber}
                   {/* A takedown is a state of the record itself: the badge
                       travels with the name, and the row's link goes inert
@@ -299,10 +304,13 @@ async function OverviewBody({
                       </span>
                     </span>
                   ) : null}
-                </p>
-                <p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">
+                </Words>
+                <Words
+                  as="p"
+                  className="mt-0.5 font-mono text-[11.5px] text-muted-foreground"
+                >
                   as{asn.asNumber}.csv
-                </p>
+                </Words>
                 {/* The row's own sync entry (story 8.7): under the name,
                     independent of every other row. */}
                 <RowSync
@@ -355,7 +363,10 @@ async function OverviewBody({
                 {/* One fact per line in the narrow column, one dotted line
                     where the row runs full width. A blocked record cannot be
                     published, so it never reads as a waiting draft. */}
-                <p className="mt-1 min-w-0 text-right font-mono text-[11.5px] leading-[1.45] text-muted-foreground">
+                <Words
+                  as="p"
+                  className="mt-1 min-w-0 text-right font-mono text-[11.5px] leading-[1.45] text-muted-foreground"
+                >
                   {[
                     ...(asn.version !== null && asn.publishedAt !== null
                       ? [
@@ -384,7 +395,7 @@ async function OverviewBody({
                       {part}
                     </span>
                   ))}
-                </p>
+                </Words>
               </div>
             </div>
           ))}

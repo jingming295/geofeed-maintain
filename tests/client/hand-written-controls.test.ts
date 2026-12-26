@@ -6,7 +6,8 @@ import { ESLint } from "eslint";
  * The project's own lint rules (`eslint.config.mjs`): a page that writes its own
  * button, input, text box, checkbox or switch is told which shared component to
  * use, and the shared components themselves may write them. A link that would
- * show the browser's own focus box is told to wear the app's ring.
+ * show the browser's own focus box is told to wear the app's ring. No class may
+ * have "translate" in its name, not even in the shared components.
  */
 const eslint = new ESLint();
 const says = async (
@@ -21,7 +22,7 @@ const says = async (
     .filter(({ ruleId }) => ruleId === "no-restricted-syntax")
     .map(({ message, severity }) => {
       assert.equal(severity, 2, "an error, so `npm run lint` fails");
-      return /^(?:Use <(\w+)> from "@\/components\/ui\/([a-z-]+)"|Give the link the (focus ring): )/
+      return /^(?:Use <(\w+)> from "@\/components\/ui\/([a-z-]+)"|Give the link the (focus ring): |Use (shift-\*) from "src\/app\/globals\.css")/
         .exec(message)
         ?.slice(1)
         .filter(Boolean)
@@ -110,6 +111,33 @@ test("a link has to name the focus ring, or a look that holds it", async () => {
     "<Link {...props} prefetch={false} />",
   ])
     assert.deepEqual(await says(jsx), [], jsx);
+});
+
+test("a class with translate in its name is refused, in the shared components too", async () => {
+  for (const file of [
+    "src/components/app/example.tsx",
+    "src/components/ui/example.tsx",
+  ]) {
+    for (const jsx of [
+      '<span className="absolute top-1/2 -translate-y-1/2" />',
+      '<span className={cn("size-4", 1 > 2 && "sm:translate-x-px")} />',
+      '<span className="[translate:0_-50%]" />',
+      '<span className="transition-[opacity,translate]" />',
+      "<span className={`top-1/2 translate-y-${1}`} />",
+    ])
+      assert.deepEqual(await says(jsx, file), ["shift-*"], jsx);
+    for (const jsx of [
+      '<span className="absolute top-1/2 shift-middle" />',
+      '<span style={{ transform: "translateX(4px)", translate: "0 1px" }} />',
+      "<style>{`@keyframes rise { from { transform: translateY(6px) } }`}</style>",
+      '<p title="Your browser can translate this page.">Translate, or not</p>',
+    ])
+      assert.deepEqual(await says(jsx, file), [], jsx);
+  }
+  assert.deepEqual(
+    await says('"-translate-x-1/2"', "src/components/app/example.ts"),
+    ["shift-*"],
+  );
 });
 
 test("links, the shared components and a form's hidden value pass, on every page", async () => {

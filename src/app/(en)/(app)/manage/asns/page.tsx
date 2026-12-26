@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { AsnManager, type FeedState } from "@/components/catalog/asn-manager";
-import { DraftTail } from "@/components/app/page-header";
+import { DraftTail } from "@/components/app/draft-waiting-link";
+import { Words } from "@/components/ui/words";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import { readIdentityRuntimeConfig } from "@/server/identity/config";
 import { requirePageIdentity } from "@/server/identity/page";
@@ -23,7 +24,7 @@ async function title(): Promise<React.ReactNode> {
   const published = asns.filter((asn) => asn.version !== null).length;
   const drafts = asns.filter((asn) => asn.pending && !asn.blocked).length;
   return (
-    <>
+    <Words className="block">
       {asns.length === 1 ? "1 network" : `${asns.length} networks`}, {published}{" "}
       published.{" "}
       {drafts > 0 ? (
@@ -36,7 +37,7 @@ async function title(): Promise<React.ReactNode> {
           }
         />
       ) : null}
-    </>
+    </Words>
   );
 }
 

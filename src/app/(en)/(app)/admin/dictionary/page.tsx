@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/app/page-header";
 import { AdminDictionary } from "@/components/catalog/admin-dictionary";
 import { dictionaryHeadline } from "@/components/catalog/dictionary-view";
+import { Words } from "@/components/ui/words";
 import type { DictionaryState } from "@/modules/catalog/ports/dictionary";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import { loadDictionaryState } from "@/server/catalog/page-data";
@@ -20,10 +21,10 @@ function sentence(title: string, version: string | null): ReactNode {
   const at = version === null ? -1 : title.indexOf(`iso-codes ${version}`);
   if (at < 0) return title;
   return (
-    <>
+    <Words className="block">
       {title.slice(0, at)}
       <span className="whitespace-nowrap">{title.slice(at)}</span>
-    </>
+    </Words>
   );
 }
 

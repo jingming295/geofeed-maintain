@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/button";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -54,10 +54,9 @@ export function ThemeButton({
   const theme = useTheme();
   const name = `Theme: ${choices.find(({ value }) => value === theme)!.label}`;
   return (
-    <Button
-      variant="bare"
-      aria-label={name}
-      title={name}
+    <IconButton
+      name={name}
+      hint={name}
       // A held Enter would click over and over, and the page would flash.
       onKeyDown={(event) => {
         if (event.repeat) event.preventDefault();
@@ -82,7 +81,7 @@ export function ThemeButton({
           />
         ))}
       </span>
-    </Button>
+    </IconButton>
   );
 }
 
@@ -184,7 +183,10 @@ export function ThemeSwitch({
           collapsed ? "opacity-100 delay-75" : "opacity-0",
         )}
       >
-        <ThemeButton className={buttonClassName} iconClassName="size-4" />
+        <ThemeButton
+          className={buttonClassName}
+          iconClassName="ml-2.5 size-4"
+        />
       </div>
     </div>
   );

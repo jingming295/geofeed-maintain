@@ -18,6 +18,7 @@ import { RegenerateCodes } from "@/components/app/regenerate-codes";
 import { ReplacePasskey } from "@/components/app/replace-passkey";
 import { ResetTwoStep } from "@/components/app/reset-two-step";
 import { SessionActions } from "@/components/app/session-actions";
+import { Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import { loadAccount } from "@/server/account";
@@ -99,10 +100,10 @@ export default async function Page() {
                 <p className="text-[14px] font-medium leading-5 [overflow-wrap:anywhere]">
                   {account.email}
                 </p>
-                <p className={noteText}>
+                <Words as="p" className={noteText}>
                   {account.role} · {account.verified} · since{" "}
                   <time dateTime={account.sinceIso}>{account.since}</time>
-                </p>
+                </Words>
               </div>
             </div>
           </section>
@@ -131,7 +132,7 @@ export default async function Page() {
                         aria-hidden="true"
                         className="size-1.5 shrink-0 rounded-full bg-success"
                       />
-                      On
+                      <span>On</span>
                     </>
                   ) : (
                     <span className="text-muted-foreground">Off</span>
@@ -143,14 +144,14 @@ export default async function Page() {
               </div>
               <div className={row}>
                 <dt className={rowLabel}>Recovery codes</dt>
-                <dd className="text-[13px]">
+                <Words as="dd" className="text-[13px]">
                   <span className="font-mono tabular-nums">
                     {account.recovery.left}
                   </span>{" "}
                   <span className="text-[12.5px] text-muted-foreground">
                     of {account.recovery.total} left
                   </span>
-                </dd>
+                </Words>
                 {/* Regenerate and Reset prove the factor the account signs
                     in with; with no factor on, there is nothing to prove. */}
                 {account.factor.state === "On" ? (
@@ -176,12 +177,12 @@ export default async function Page() {
               <h2 id="account-sessions" className={sectionLabel}>
                 Sessions
               </h2>
-              <p className={noteText}>
+              <Words as="p" className={noteText}>
                 <span className="font-mono tabular-nums">
                   {account.sessions.length}
                 </span>{" "}
                 active
-              </p>
+              </Words>
             </div>
             <SessionActions
               sessions={account.sessions}

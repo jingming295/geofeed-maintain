@@ -9,7 +9,8 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
+import { Words } from "@/components/ui/words";
 import { call, type ApiResult } from "@/lib/client/api";
 import { recordAction } from "@/lib/client/record-actions";
 import {
@@ -356,13 +357,12 @@ export function RowSync({
   return (
     <div className="mt-1.5">
       <div className="flex items-start gap-1.5">
-        <Button
-          variant="bare"
+        <IconButton
           onClick={() => void sync()}
           disabled={disabled}
           aria-busy={syncing}
-          aria-label={`Sync AS${asNumber} from the registry`}
-          title={
+          name={`Sync AS${asNumber} from the registry`}
+          hint={
             blocked
               ? "Unavailable while blocked"
               : actionBusy
@@ -377,13 +377,13 @@ export function RowSync({
           )}
         >
           <RefreshCw className={cn("size-3.5", syncing && "animate-spin")} />
-        </Button>
+        </IconButton>
         <p
           role="status"
           aria-live="polite"
           className="min-w-0 flex-1 pt-1 text-[11px] leading-[1.5] text-muted-foreground"
         >
-          {message}
+          <Words>{message}</Words>
         </p>
       </div>
       {candidate ? (
@@ -411,9 +411,9 @@ export function RowSync({
               Cancel
             </Button>
             {candidateExpired ? null : (
-              <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+              <Words className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
                 expires {utcTime.format(Date.parse(candidate.expiresAt))} UTC
-              </span>
+              </Words>
             )}
           </div>
         </div>

@@ -1422,7 +1422,11 @@ let next, server, browser;
       name: /^AS4200000000 address space/,
     });
     assert.match(
-      await strip.getAttribute("aria-label"),
+      await strip.evaluate(
+        (group) =>
+          document.getElementById(group.getAttribute("aria-labelledby"))
+            .textContent,
+      ),
       /, 10 prefixes · Hong Kong retired 9 · Kwai Chung 1\. /,
     );
     const ruler = strip.locator('[title="Hong Kong retired · 9"]');

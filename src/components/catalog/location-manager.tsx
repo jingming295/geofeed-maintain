@@ -29,6 +29,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+import { cellWords, Words } from "@/components/ui/words";
 import {
   Table,
   TableBody,
@@ -421,24 +422,26 @@ export function LocationManager({
     countries?.find((country) => country.code === code);
   // A retired code keeps its row and is marked where it shows (epic 10, story
   // 3): the country's state comes from the public list, the subdivision's
-  // with the row.
-  const countryCell = (code: string) => {
+  // with the row. Alone in its cell each is a box of its own (`cellWords`).
+  const countryCell = (code: string, className?: string) => {
     const country = countryOf(code);
     return (
       <MarkedCode
         text={country?.name ?? code}
         retired={Boolean(country?.retired)}
+        className={className}
       />
     );
   };
-  const subdivisionCell = (row: {
-    subdivisionCode: string | null;
-    subdivisionRetired: boolean;
-  }) =>
+  const subdivisionCell = (
+    row: { subdivisionCode: string | null; subdivisionRetired: boolean },
+    className?: string,
+  ) =>
     row.subdivisionCode ? (
       <MarkedCode
         text={row.subdivisionCode}
         retired={Boolean(row.subdivisionRetired)}
+        className={className}
       />
     ) : (
       "—"
@@ -458,7 +461,7 @@ export function LocationManager({
         note="Countries or regions and their subdivisions are shared. The cities and zipcodes you add stay private to your account."
       />
       <p role="status" aria-live="polite" className={cn(floatLine, "mt-1.5")}>
-        {countryMessage}
+        <Words>{countryMessage}</Words>
       </p>
 
       <div className="mt-8 grid items-start gap-x-10 gap-y-12 lg:grid-cols-2">
@@ -511,7 +514,7 @@ export function LocationManager({
             aria-live="polite"
             className={cn(floatLine, "inset-x-0 mt-1.5")}
           >
-            {cityMessage}
+            <Words>{cityMessage}</Words>
           </p>
           {cityList === null ? (
             <p className={cn(loadingLine, "mt-10")}>
@@ -544,10 +547,10 @@ export function LocationManager({
                         {city.name}
                       </TableCell>
                       <TableCell className="whitespace-normal break-words text-muted-foreground">
-                        {countryCell(city.countryCode)}
+                        {countryCell(city.countryCode, cellWords)}
                       </TableCell>
                       <TableCell className="whitespace-normal font-mono text-xs text-muted-foreground">
-                        {subdivisionCell(city)}
+                        {subdivisionCell(city, cellWords)}
                       </TableCell>
                       <TableCell className="text-right">
                         <Button
@@ -624,7 +627,7 @@ export function LocationManager({
             aria-live="polite"
             className={cn(floatLine, "inset-x-0 mt-1.5")}
           >
-            {zipcodeMessage}
+            <Words>{zipcodeMessage}</Words>
           </p>
           {zipcodeList === null ? (
             <p className={cn(loadingLine, "mt-10")}>
@@ -662,18 +665,20 @@ export function LocationManager({
                         {zipcode.code}
                       </TableCell>
                       <TableCell className="whitespace-normal break-words text-muted-foreground">
-                        {countryCell(zipcode.countryCode)}
-                        {zipcode.subdivisionCode ? (
-                          <span className="@min-[27rem]:hidden">
-                            {" · "}
-                            <span className="font-mono text-xs">
-                              {subdivisionCell(zipcode)}
+                        <Words className={cellWords}>
+                          {countryCell(zipcode.countryCode)}
+                          {zipcode.subdivisionCode ? (
+                            <span className="@min-[27rem]:hidden">
+                              {" · "}
+                              <span className="font-mono text-xs">
+                                {subdivisionCell(zipcode)}
+                              </span>
                             </span>
-                          </span>
-                        ) : null}
+                          ) : null}
+                        </Words>
                       </TableCell>
                       <TableCell className="hidden whitespace-normal font-mono text-xs text-muted-foreground @min-[27rem]:table-cell">
-                        {subdivisionCell(zipcode)}
+                        {subdivisionCell(zipcode, cellWords)}
                       </TableCell>
                       <TableCell className="whitespace-normal break-words text-muted-foreground">
                         {cityList?.find((city) => city.id === zipcode.cityId)
@@ -770,7 +775,7 @@ export function LocationManager({
             </DialogFooter>
           </form>
           <p role="status" aria-live="polite" className={liveLine}>
-            {deleteMessage}
+            <Words>{deleteMessage}</Words>
           </p>
         </DialogContent>
       </Dialog>

@@ -39,6 +39,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { cellWords, Words } from "@/components/ui/words";
 import { userListLimitDefault } from "@/modules/catalog/domain/admin";
 import { mfaResetNoteMax } from "@/modules/shared/limits";
 import {
@@ -1053,11 +1054,11 @@ export function AdminUsers() {
         aria-live="polite"
         className={cn(
           floatLine,
-          "-translate-y-[calc(100%+2px)] xl:max-w-[760px]",
-          "max-xl:static max-xl:-mt-[calc(1lh+2px)] max-xl:mb-0.5 max-xl:min-h-[1lh] max-xl:translate-y-0",
+          "shift-above xl:max-w-[760px]",
+          "max-xl:static max-xl:-mt-[calc(1lh+2px)] max-xl:mb-0.5 max-xl:min-h-[1lh] max-xl:shift-none",
         )}
       >
-        {message}
+        <Words>{message}</Words>
       </p>
 
       {users === null ? (
@@ -1144,14 +1145,14 @@ export function AdminUsers() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1">
                 <h2 className="text-[20px] font-medium tracking-[-0.015em] break-all">
-                  {selected.email}
+                  <Words>{selected.email}</Words>
                 </h2>
-                <p className={noteText}>
+                <Words as="p" className={noteText}>
                   {selected.role === "platform_admin"
                     ? "Administrator"
                     : "User"}{" "}
                   · {selected.status}
-                </p>
+                </Words>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -1220,7 +1221,7 @@ export function AdminUsers() {
           </header>
 
           <p role="status" aria-live="polite" className={liveLine}>
-            {resourcesMessage}
+            <Words>{resourcesMessage}</Words>
           </p>
 
           {resources === null ? (
@@ -1234,7 +1235,7 @@ export function AdminUsers() {
               <div className="space-y-3">
                 <h3 className={sectionLabel}>ASNs</h3>
                 <p role="status" aria-live="polite" className={liveLine}>
-                  {asnMessage}
+                  <Words>{asnMessage}</Words>
                 </p>
                 {resources.asns.length === 0 ? (
                   <p className={noteText}>This account has no ASN records.</p>
@@ -1262,7 +1263,9 @@ export function AdminUsers() {
                       {resources.asns.map((asn) => (
                         <TableRow key={asn.id}>
                           <TableCell className="font-mono text-xs">
-                            AS{asn.asNumber}
+                            <Words className={cellWords}>
+                              AS{asn.asNumber}
+                            </Words>
                           </TableCell>
                           <TableCell className="hidden whitespace-normal font-mono text-xs break-all md:table-cell">
                             {asn.publicId}
@@ -1271,11 +1274,11 @@ export function AdminUsers() {
                             {asn.revision}
                           </TableCell>
                           <TableCell className="whitespace-normal">
-                            {asn.status}
+                            <span>{asn.status}</span>
                             {asn.deletedAt ? (
-                              <span className="block text-xs text-muted-foreground">
+                              <Words className="block text-xs text-muted-foreground">
                                 Deleted {formatDate(asn.deletedAt)}
-                              </span>
+                              </Words>
                             ) : null}
                             {asn.moderationBlock ? (
                               <span className="block text-xs text-muted-foreground">
@@ -1332,13 +1335,13 @@ export function AdminUsers() {
 
               <div className="space-y-3">
                 <h3 className={sectionLabel}>Prefixes and annotations</h3>
-                <p className={noteText}>
+                <Words as="p" className={noteText}>
                   Editing here is audited and never publishes.{" "}
                   {adminPublishRequiredMessage}
                   {selected.status === "disabled"
                     ? " This account is disabled, so its annotations cannot be edited."
                     : null}
-                </p>
+                </Words>
                 {resources.prefixes.length === 0 ? (
                   <p className={noteText}>This account has no prefixes.</p>
                 ) : (
@@ -1502,7 +1505,7 @@ export function AdminUsers() {
           )}
 
           <p role="status" aria-live="polite" className={liveLine}>
-            {locationMessage}
+            <Words>{locationMessage}</Words>
           </p>
 
           <Dialog
@@ -1581,7 +1584,7 @@ export function AdminUsers() {
                 </DialogFooter>
               </form>
               <p role="status" aria-live="polite" className={liveLine}>
-                {resetMessage}
+                <Words>{resetMessage}</Words>
               </p>
             </DialogContent>
           </Dialog>
@@ -1639,7 +1642,7 @@ export function AdminUsers() {
                 </DialogFooter>
               </form>
               <p role="status" aria-live="polite" className={liveLine}>
-                {disableMessage}
+                <Words>{disableMessage}</Words>
               </p>
             </DialogContent>
           </Dialog>
@@ -1697,7 +1700,7 @@ export function AdminUsers() {
                 </DialogFooter>
               </form>
               <p role="status" aria-live="polite" className={liveLine}>
-                {enableMessage}
+                <Words>{enableMessage}</Words>
               </p>
             </DialogContent>
           </Dialog>
@@ -1756,7 +1759,7 @@ export function AdminUsers() {
                 </DialogFooter>
               </form>
               <p role="status" aria-live="polite" className={liveLine}>
-                {asnDeleteMessage}
+                <Words>{asnDeleteMessage}</Words>
               </p>
             </DialogContent>
           </Dialog>
@@ -1822,7 +1825,7 @@ export function AdminUsers() {
                 </DialogFooter>
               </form>
               <p role="status" aria-live="polite" className={liveLine}>
-                {asnBlockMessage}
+                <Words>{asnBlockMessage}</Words>
               </p>
             </DialogContent>
           </Dialog>
@@ -1880,7 +1883,7 @@ export function AdminUsers() {
             </DialogFooter>
           </form>
           <p role="status" aria-live="polite" className={liveLine}>
-            {deleteMessage}
+            <Words>{deleteMessage}</Words>
           </p>
         </DialogContent>
       </Dialog>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import {
   focusRing,
@@ -15,6 +15,7 @@ import {
 import { useLoginMfa } from "@/components/identity/use-login-mfa";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Name, Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 function Message({ children }: { children: string }) {
@@ -25,7 +26,7 @@ function Message({ children }: { children: string }) {
       className="mt-3 flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2 text-[12px] leading-relaxed text-destructive"
     >
       <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-      {children}
+      <Words>{children}</Words>
     </div>
   );
 }
@@ -83,6 +84,7 @@ export function MfaStep({
   onBack: () => void;
 }) {
   const mfa = useLoginMfa({ onComplete });
+  const waysId = useId();
   const [copied, setCopied] = useState<"link" | "codes" | null>(null);
   const actions = mfa.actions;
   const primary: Primary | null = !actions
@@ -169,9 +171,9 @@ export function MfaStep({
               <SentenceGroup>
                 {primary ? (
                   // The way is already filled in, like a blank with an answer.
-                  <span className="border-b-2 border-input px-0.5">
+                  <Words className="border-b-2 border-input px-0.5">
                     {primaryWords[primary].value}
-                  </span>
+                  </Words>
                 ) : null}
                 {mfa.phase === "loading" || primary ? (
                   <SentenceSubmit
@@ -189,7 +191,10 @@ export function MfaStep({
             {mfa.message ? <SentenceError>{mfa.message}</SentenceError> : null}
           </form>
           <div className="mt-6 flex flex-wrap items-center gap-x-7 gap-y-2 md:justify-center">
-            <p className="m-0 text-[13px] leading-[1.5] text-muted-foreground">
+            <Words
+              as="p"
+              className="m-0 text-[13px] leading-[1.5] text-muted-foreground"
+            >
               {mfa.phase === "loading"
                 ? "Checking your verification options…"
                 : primary
@@ -197,11 +202,12 @@ export function MfaStep({
                   : actions
                     ? "No verification methods are available for this account."
                     : "Verification options did not load."}
-            </p>
+            </Words>
             <nav
-              aria-label="Other ways to verify"
+              aria-labelledby={waysId}
               className="flex flex-wrap items-center gap-x-5 gap-y-2"
             >
+              <Name id={waysId}>Other ways to verify</Name>
               {actions?.enrollment ? (
                 <Button
                   variant="bare"
@@ -252,14 +258,22 @@ export function MfaStep({
             <div className="mx-auto mb-8 max-w-[420px] rounded-[12px] bg-card p-4 shadow-[0_0_0_1px_var(--border),0_1px_2px_rgba(0,0,0,0.04)]">
               <div className="flex gap-4 text-left">
                 {mfa.qr ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={mfa.qr}
-                    alt="Authenticator setup QR code"
-                    width={120}
-                    height={120}
-                    className="size-[120px] shrink-0 rounded-[8px] border border-border bg-card p-1"
-                  />
+                  <>
+                    {/* The picture comes a moment after the words here, and a
+                        browser translates its `alt` only where a text comes
+                        with it. */}
+                    <Name id="authenticator-qr">
+                      Authenticator setup QR code
+                    </Name>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={mfa.qr}
+                      alt="Authenticator setup QR code"
+                      width={120}
+                      height={120}
+                      className="size-[120px] shrink-0 rounded-[8px] border border-border bg-card p-1"
+                    />
+                  </>
                 ) : (
                   <div className="size-[120px] shrink-0 animate-pulse rounded-[8px] bg-hover-wash" />
                 )}
@@ -300,7 +314,7 @@ export function MfaStep({
                       checked={mfa.saved}
                       onCheckedChange={(state) => mfa.setSaved(state === true)}
                     />
-                    I saved these codes
+                    <span>I saved these codes</span>
                   </label>
                 </div>
               ) : null}
@@ -392,7 +406,7 @@ export function MfaStep({
                 checked={mfa.saved}
                 onCheckedChange={(state) => mfa.setSaved(state === true)}
               />
-              I saved these codes
+              <span>I saved these codes</span>
             </label>
           </div>
 

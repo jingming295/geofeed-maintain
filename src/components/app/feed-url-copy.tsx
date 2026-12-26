@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /*
@@ -54,12 +54,11 @@ export function FeedUrlCopy({
   };
 
   return (
-    <Button
-      variant="bare"
+    <IconButton
       onClick={disabled ? undefined : copy}
       aria-disabled={disabled}
-      title={disabled ? "Unavailable while blocked" : undefined}
-      aria-label={
+      hint={disabled ? "Unavailable while blocked" : undefined}
+      name={
         disabled
           ? "Public link unavailable while blocked"
           : copied
@@ -75,6 +74,6 @@ export function FeedUrlCopy({
       )}
     >
       {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-    </Button>
+    </IconButton>
   );
 }

@@ -545,7 +545,7 @@ const measureProbe = `(() => {
     sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     beyond: wide.length,
     h1: { ...box(h1), lines: linesOf(h1), size: size(h1) },
-    phrases: all("h1 > span, h2 > span").map(linesOf),
+    phrases: all("h1 > .inline-block, h2 > .inline-block").map(linesOf),
     lead: box(lead), doors: box(doors), note: box(note),
     button: box(doors.firstElementChild).height,
     band: box(band),
@@ -954,7 +954,7 @@ const fitProbe = `(() => {
     root.scrollHeight,
     ...[band, band.nextElementSibling.firstElementChild, ...steps.flatMap((step) => [step, ...step.children]), ...buttons, week].map(box),
   ].join("; ");
-  const seen = (el) => el.getClientRects().length > 0 && !el.closest('.sr-only, svg, [aria-hidden="true"]') && getComputedStyle(el).display !== "inline";
+  const seen = (el) => el.getClientRects().length > 0 && !el.closest('.sr-only, .heard-only, .invisible, svg, [aria-hidden="true"]') && getComputedStyle(el).display !== "inline";
   const cut = [...band.querySelectorAll("*")].filter((el) => seen(el) &&
     (el.scrollWidth > el.clientWidth + 0.5 || ([sheet, shop, ...buttons].includes(el) && el.scrollHeight > el.clientHeight + 1)));
   const reached = (el) => {
@@ -2061,8 +2061,9 @@ async function main() {
           );
           // The strips, the names under them and the pointer say nothing the
           // words do not, so they are not read out; the added line's plus is.
+          // The legend's name is no drawing: it is only unseen.
           const drawn = await page.evaluate<string[]>(
-            `[...document.querySelectorAll('main [aria-hidden="true"]')].map((el) => el.textContent.trim()).filter(Boolean)`,
+            `[...document.querySelectorAll('main [aria-hidden="true"]:not(.heard-only)')].map((el) => el.textContent.trim()).filter(Boolean)`,
           );
           const tongues = await page.evaluate<string[]>(
             `[...document.querySelectorAll("body [lang]")].map((el) => el.lang + " " + el.textContent.trim().slice(0, 12))`,

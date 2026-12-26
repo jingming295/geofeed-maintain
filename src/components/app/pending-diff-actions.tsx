@@ -10,6 +10,7 @@ import {
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Words } from "@/components/ui/words";
 import { useToast } from "@/components/app/toast";
 import { call } from "@/lib/client/api";
 import { recordAction } from "@/lib/client/record-actions";
@@ -404,10 +405,10 @@ export function PendingDiffActions({
           // In flight the button already says it: this line stays for screen
           // readers only, instead of repeating the button's words beside it.
           className={
-            publishing || restoring ? "sr-only" : "[&:not(:empty)]:mt-0.5"
+            publishing || restoring ? "heard-only" : "[&:not(:empty)]:mt-0.5"
           }
         >
-          {statusLine}
+          <Words>{statusLine}</Words>
         </p>
       </div>
       {restorable || publishable ? (

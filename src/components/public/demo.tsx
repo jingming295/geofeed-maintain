@@ -30,6 +30,7 @@ import {
 import { Sheet, SheetLine } from "@/components/public/sheet";
 import { wide } from "@/components/public/wide";
 import { Button } from "@/components/ui/button";
+import { Name, Words, type Blocks } from "@/components/ui/words";
 import {
   demoNetwork,
   places,
@@ -55,7 +56,7 @@ import { cn } from "@/lib/utils";
  * sentence says what it would do. The controls then take over in the same boxes,
  * so nothing moves when the script arrives.
  */
-type Words = HomeWords["demo"];
+type DemoWords = HomeWords["demo"];
 
 /** How long publishing takes, and the week that is skipped. */
 const WAIT_MS = 900;
@@ -66,7 +67,7 @@ const noopSubscribe = () => () => {};
 const yes = () => true;
 const no = () => false;
 
-export function DemoBand({ words }: { words: Words }) {
+export function DemoBand({ words }: { words: DemoWords }) {
   const scripted = useSyncExternalStore(noopSubscribe, yes, no);
   const [state, move] = useReducer(walk, nothingChosen);
   const now = scene(state, words);
@@ -135,8 +136,9 @@ export function DemoBand({ words }: { words: Words }) {
           </span>{" "}
           <span>{words.network}</span>
         </p>
+        <Name id="legend">{words.legend}</Name>
         <ul
-          aria-label={words.legend}
+          aria-labelledby="legend"
           className="flex flex-wrap gap-x-[13px] gap-y-0.5 text-[12.5px] text-muted-foreground md:gap-x-[18px] md:gap-y-1 md:text-[13px]"
         >
           {now.legend.map(({ country, tone, blocks }) => (
@@ -148,7 +150,9 @@ export function DemoBand({ words }: { words: Words }) {
                   toneFill[tone],
                 )}
               />
-              {country === "other" ? words.other : words.countries[country]}{" "}
+              <span>
+                {country === "other" ? words.other : words.countries[country]}
+              </span>{" "}
               <span className="font-mono text-[12.5px] tabular-nums text-foreground">
                 {blocks}
               </span>
@@ -166,7 +170,9 @@ export function DemoBand({ words }: { words: Words }) {
             active={now.step === 1}
             heading={firstStep}
           >
-            <Say id={scripted ? "ask" : undefined}>{words.step1.ask}</Say>
+            <p id={scripted ? "ask" : undefined} className={stepSentence}>
+              {words.step1.ask}
+            </p>
             <Places
               words={words}
               controls={
@@ -182,9 +188,7 @@ export function DemoBand({ words }: { words: Words }) {
             />
           </Step>
           <Step number={2} title={words.step2.title} active={now.step === 2}>
-            <Say changes done={now.published}>
-              {now.file.says}
-            </Say>
+            <Say done={now.published}>{now.file.says}</Say>
             <PublicFile version={now.file.version} lines={now.file.lines} />
             {scripted ? (
               <Actions>
@@ -203,9 +207,7 @@ export function DemoBand({ words }: { words: Words }) {
             )}
           </Step>
           <Step number={3} title={words.step3.title} active={now.step === 3}>
-            <Say changes done={read}>
-              {now.shop.says}
-            </Say>
+            <Say done={read}>{now.shop.says}</Say>
             <ShopWindow shop={now.shop} changed={read} />
             {scripted ? (
               <Actions>
@@ -223,8 +225,8 @@ export function DemoBand({ words }: { words: Words }) {
         </ol>
       </div>
       {scripted ? (
-        <p role="status" className="sr-only">
-          {spoken}
+        <p role="status" className="heard-only">
+          <Words>{spoken}</Words>
         </p>
       ) : null}
     </section>
@@ -280,7 +282,7 @@ function Step({
   /** The step it is the visitor's turn to take. */
   active: boolean;
   heading?: Ref<HTMLHeadingElement>;
-  children: ReactNode;
+  children: Blocks;
 }) {
   return (
     <li
@@ -300,7 +302,7 @@ function Step({
         )}
       >
         <span className="font-mono text-[15px] font-normal">{number}</span>{" "}
-        {title}
+        <span>{title}</span>
       </h3>
       {children}
     </li>
@@ -311,23 +313,15 @@ function Step({
 // and the shop start level. Stacked, only the two that change keep room for the
 // longest thing they say. The check in front of a step that is done has no room
 // on the narrowest phones.
-function Say({
-  id,
-  changes = false,
-  done = false,
-  children,
-}: {
-  id?: string;
-  changes?: boolean;
-  done?: boolean;
-  children: ReactNode;
-}) {
+const stepSentence =
+  "mt-1.5 text-pretty text-[16px] leading-[1.5] lg:min-h-[3em]";
+
+function Say({ done, children }: { done: boolean; children: string }) {
   return (
     <p
-      id={id}
       className={cn(
-        "mt-1.5 text-pretty text-[16px] leading-[1.5] lg:min-h-[3em]",
-        changes && "max-md:min-h-[3em] max-md:[&:lang(zh)]:min-h-[1.5em]",
+        stepSentence,
+        "max-md:min-h-[3em] max-md:[&:lang(zh)]:min-h-[1.5em]",
       )}
     >
       {done ? (
@@ -336,11 +330,7 @@ function Say({
           className="mr-1.5 inline size-4 align-[-0.18em] text-success max-[360px]:hidden"
         />
       ) : null}
-      {/* Alone in an element, like every text that changes or has an icon come
-          and go beside it: a browser that translates the page puts its own
-          elements in place of the text. React would still write to the text
-          that is gone, or break the page putting an icon in front of it. */}
-      <span>{children}</span>
+      <Words>{children}</Words>
     </p>
   );
 }
@@ -353,7 +343,7 @@ function Places({
   words,
   controls,
 }: {
-  words: Words;
+  words: DemoWords;
   controls?: {
     chosen?: City;
     press: Press;
@@ -376,12 +366,9 @@ function Places({
             </span>
             {/* A city that is its own country is named once. */}
             {words.cities[city] === words.countries[country] ? null : (
-              <>
-                {" "}
-                <span className="text-[13px] text-muted-foreground lg:text-[14px]">
-                  {words.countries[country]}
-                </span>
-              </>
+              <span className="text-[13px] text-muted-foreground lg:text-[14px]">
+                {` ${words.countries[country]}`}
+              </span>
             )}
           </>
         );
@@ -563,8 +550,7 @@ function Action({
       )}
     >
       {children}
-      {/* In an element of its own for the reason given in `Say`. */}
-      <span>{label}</span>
+      {label}
     </Button>
   );
 }

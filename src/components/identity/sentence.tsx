@@ -2,8 +2,9 @@
 
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 /*
@@ -74,12 +75,11 @@ export function SentencePassword({
         className="pr-8"
         {...props}
       />
-      <Button
-        variant="bare"
+      <IconButton
         onClick={() => setShown((value) => !value)}
-        aria-label={shown ? "Hide password" : "Show password"}
+        name={shown ? "Hide password" : "Show password"}
         className={cn(
-          "absolute right-0.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-ink-tertiary transition-colors duration-[120ms] hover:bg-hover-wash hover:text-foreground",
+          "absolute right-0.5 top-1/2 flex size-6 shift-middle items-center justify-center rounded-md text-ink-tertiary transition-colors duration-[120ms] hover:bg-hover-wash hover:text-foreground",
           focusRing,
         )}
       >
@@ -88,14 +88,14 @@ export function SentencePassword({
         ) : (
           <Eye aria-hidden="true" className="size-3.5" />
         )}
-      </Button>
+      </IconButton>
     </span>
   );
 }
 
 /** The words between the blanks. */
 export function SentenceWords({ children }: { children: ReactNode }) {
-  return <span className="text-muted-foreground">{children}</span>;
+  return <Words className="text-muted-foreground">{children}</Words>;
 }
 
 /** Words, blank and arrow that wrap as one, so no word is left behind a line. */
@@ -120,13 +120,12 @@ export function SentenceSubmit({
   disabled?: boolean;
 }) {
   return (
-    <Button
+    <IconButton
       type="submit"
-      variant="bare"
       disabled={busy || disabled}
-      aria-label={busy ? busyLabel : label}
+      name={busy ? busyLabel : label}
+      hint={label}
       aria-busy={busy}
-      title={label}
       className={cn(
         "ml-2 inline-flex size-9 items-center justify-center rounded-lg bg-primary align-middle text-primary-foreground transition-colors duration-[120ms] hover:bg-primary-hover active:bg-primary-pressed disabled:cursor-default disabled:opacity-60 md:size-11 2xl:size-[52px]",
         focusRing,
@@ -137,14 +136,14 @@ export function SentenceSubmit({
       ) : (
         <ArrowRight aria-hidden="true" className="size-4 md:size-5" />
       )}
-    </Button>
+    </IconButton>
   );
 }
 
 export const sentenceText =
   "m-0 text-[27px] font-medium leading-[1.55] tracking-[-0.025em] md:text-[38px] 2xl:text-[46px]";
 
-export function SentenceError({ children }: { children: ReactNode }) {
+export function SentenceError({ children }: { children: string }) {
   return (
     <p
       role="status"
@@ -152,7 +151,7 @@ export function SentenceError({ children }: { children: ReactNode }) {
       className="mt-5 flex items-start gap-1.5 text-[13px] leading-[1.5] text-destructive md:justify-center"
     >
       <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-      {children}
+      <Words>{children}</Words>
     </p>
   );
 }

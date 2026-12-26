@@ -1,7 +1,9 @@
 import { RecordTabs } from "@/components/app/record-tabs";
 import type { OverviewAsn } from "@/infra/db/overview";
-import { DraftTail, PageHeader } from "@/components/app/page-header";
+import { DraftTail } from "@/components/app/draft-waiting-link";
+import { PageHeader } from "@/components/app/page-header";
 import { unlocatedClause } from "@/components/app/record-hints";
+import { Words } from "@/components/ui/words";
 
 /*
  * The head of one ASN record: the trail back to My ASNs, the record's sentence,
@@ -25,7 +27,7 @@ function sentence(
   // draft tail they could push the masthead to a third line (record-hints.ts).
   const quiet = page === "prefixes" ? unlocatedClause(record.unlocated) : null;
   return (
-    <>
+    <Words className="block">
       {page === "prefixes"
         ? `${name} announces ${count(announced)} ${
             announced === 1 ? "prefix" : "prefixes"
@@ -42,7 +44,7 @@ function sentence(
           text="A draft is waiting."
         />
       ) : null}
-    </>
+    </Words>
   );
 }
 

@@ -4,6 +4,7 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import { useStripOrder } from "@/components/app/strip-order";
 import { call, MarkedCode } from "@/components/catalog/location-fields";
 import { retiredWord } from "@/components/catalog/location-view";
 import { Button } from "@/components/ui/button";
+import { Name, Words } from "@/components/ui/words";
 import { genericMessage } from "@/modules/catalog/messages";
 import { cn } from "@/lib/utils";
 
@@ -234,6 +236,7 @@ export function AddressStrip({
   );
   const tones = useMemo(() => rankTones(countries), [countries]);
 
+  const nameId = useId();
   const wrap = useRef<HTMLDivElement | null>(null);
   const runEls = useRef<(HTMLDivElement | null)[]>([]);
   const cellEls = useRef<(HTMLSpanElement | null)[]>([]);
@@ -765,7 +768,7 @@ export function AddressStrip({
       tabIndex={0}
       role="group"
       aria-expanded={pinned !== null}
-      aria-label={`${asn} address space, ${summary}. Use arrow keys to inspect, Shift to jump between cities.`}
+      aria-labelledby={nameId}
       onMouseLeave={leave}
       onBlur={leave}
       onKeyDown={onKeyDown}
@@ -776,6 +779,9 @@ export function AddressStrip({
         focusRing,
       )}
     >
+      <Name id={nameId}>
+        {`${asn} address space, ${summary}. Use arrow keys to inspect, Shift to jump between cities.`}
+      </Name>
       {/* `precedence` hoists this into <head> (React 19), out of the strip's
           own markup — the same injection rule the shell and the toast use. */}
       <style href="ledger-strip-motion" precedence="medium">
@@ -917,26 +923,35 @@ export function AddressStrip({
           >
             <div className="flex items-start justify-between gap-3 px-3.5 pb-2 pt-3">
               <div className="min-w-0">
-                <p className="truncate font-mono text-[13px] font-semibold leading-[1.4]">
+                <Words
+                  as="p"
+                  className="truncate font-mono text-[13px] font-semibold leading-[1.4]"
+                >
                   {prefix?.cidr ?? pinnedCidr ?? "…"}
-                </p>
-                <p className="mt-0.5 text-[12px] leading-[1.5] text-muted-foreground">
+                </Words>
+                <Words
+                  as="p"
+                  className="mt-0.5 text-[12px] leading-[1.5] text-muted-foreground"
+                >
                   {pinnedHeading?.city ? `${pinnedHeading.city}, ` : null}
                   <MarkedCode
                     text={pinnedHeading?.countryName ?? ""}
                     retired={pinnedHeading?.countryRetired ?? false}
                   />
-                </p>
+                </Words>
                 {/* Dense reading: the run is the only address the strip has,
                     so the card names the position inside it. */}
                 {dense ? (
-                  <p className="mt-0.5 font-mono text-[11.5px] leading-[1.4] text-muted-foreground tabular-nums">
+                  <Words
+                    as="p"
+                    className="mt-0.5 font-mono text-[11.5px] leading-[1.4] text-muted-foreground tabular-nums"
+                  >
                     #{pinned - pinnedRun.start + 1} of {pinnedRun.length} in{" "}
                     <MarkedCode
                       text={pinnedPlace}
                       retired={placeRetired(pinnedRun)}
                     />
-                  </p>
+                  </Words>
                 ) : null}
               </div>
               <span className="flex shrink-0 items-center gap-1.5 text-[11px] leading-[1.4] text-muted-foreground">
@@ -947,40 +962,45 @@ export function AddressStrip({
                     toneBg[tones.get(pinnedRun.country) ?? 3],
                   )}
                 />
-                {/* One box, so the mark follows the code by a space. */}
-                <span>
-                  <MarkedCode
-                    text={pinnedRun.country}
-                    retired={pinnedRun.countryRetired}
-                  />
-                </span>
+                <MarkedCode
+                  text={pinnedRun.country}
+                  retired={pinnedRun.countryRetired}
+                />
               </span>
             </div>
             <div className="px-3.5">
               {prefix ? (
                 <p
+                  // Another line is another element, its title included.
+                  key={feedLineOf(prefix)}
                   className="truncate rounded-[6px] bg-background px-2 py-1.5 font-mono text-[11.5px] leading-[1.75] text-foreground"
                   title={feedLineOf(prefix)}
                 >
                   {feedLineOf(prefix)}
                 </p>
               ) : (
-                <p className="rounded-[6px] bg-background px-2 py-1.5 font-mono text-[11.5px] leading-[1.75] text-muted-foreground">
+                <Words
+                  as="p"
+                  className="rounded-[6px] bg-background px-2 py-1.5 font-mono text-[11.5px] leading-[1.75] text-muted-foreground"
+                >
                   {detail?.state === "failed" ? genericMessage : "Loading…"}
-                </p>
+                </Words>
               )}
             </div>
             {/* Honest approximations only (Design Notes): the wide count is
                 mask arithmetic and the overlap note names the local child —
                 real bytes come from real generation (8.6 wires the diff). */}
             {prefix && prefix.expandsTo > 1 ? (
-              <p className="px-3.5 pt-1.5 text-[11.5px] leading-[1.4] text-muted-foreground">
+              <Words
+                as="p"
+                className="px-3.5 pt-1.5 text-[11.5px] leading-[1.4] text-muted-foreground"
+              >
                 Expands to{" "}
                 <span className="font-mono tabular-nums">
                   {prefix.expandsTo.toLocaleString("en-US")}
                 </span>{" "}
                 /24 lines when published.
-              </p>
+              </Words>
             ) : null}
             {prefix && prefix.childWithin ? (
               <p className="px-3.5 pt-1.5 text-[11.5px] leading-[1.4] text-muted-foreground">
@@ -1037,17 +1057,17 @@ export function AddressStrip({
       {/* City ruler: every run gets a tick; wide runs (≥ 8% of the strip)
           and the active city get their name. A run named by a retired
           country or region wears the mark, which fits with the name or goes
-          with it. */}
+          with it. Every tick holds its name all the time and only its look
+          changes: nothing is written while the pointer moves, so the names a
+          browser has translated stay translated. A tick with another count in
+          its `title` is another element. */}
       <div className="mt-2 flex h-4 gap-[3px] text-[11px] leading-4">
         {runs.map((run) => {
           const on = activeCity !== null && cityKeyOf(run) === activeCity;
           const wide = run.length / total >= 0.08;
-          const place = (
-            <MarkedCode text={placeOf(run)} retired={placeRetired(run)} />
-          );
           return (
             <div
-              key={keyOf(run)}
+              key={`${keyOf(run)}-${run.length}`}
               title={`${spokenPlaceOf(run)} · ${run.length}`}
               onMouseEnter={() => hoverAt(run.start)}
               className="min-w-0"
@@ -1063,30 +1083,31 @@ export function AddressStrip({
                     : "overflow-hidden border-border text-muted-foreground",
                 )}
               >
-                {on ? (
-                  place
-                ) : wide ? (
-                  // A name that does not fit wraps onto a second line, which
-                  // the 16px box clips: the tick stays clean instead of
-                  // reading "Ts…". The zero-width first box makes that wrap
-                  // possible; hover still names the city, and so does `title`.
-                  <>
-                    <span className="inline-block w-0" />
-                    <span className="inline-block whitespace-nowrap">
-                      {place}
-                    </span>
-                  </>
-                ) : (
-                  "\u00a0"
-                )}
+                {/* A name that does not fit wraps onto a second line, which
+                    the 16px box clips: the tick stays clean instead of
+                    reading "Ts…". The zero-width first box makes that wrap
+                    possible; hover still names the city, and so does `title`. */}
+                <span className={on ? "hidden" : "inline-block w-0"} />
+                <span
+                  className={
+                    on
+                      ? undefined
+                      : cn(
+                          "inline-block whitespace-nowrap",
+                          !wide && "invisible",
+                        )
+                  }
+                >
+                  <MarkedCode text={placeOf(run)} retired={placeRetired(run)} />
+                </span>
               </div>
             </div>
           );
         })}
       </div>
 
-      <p className="sr-only" aria-live="polite">
-        {active === null ? "" : describe(active)}
+      <p className="heard-only" aria-live="polite">
+        <Words>{active === null ? "" : describe(active)}</Words>
       </p>
     </div>
   );
@@ -1127,10 +1148,7 @@ export function AddressLegend({
         aria-hidden="true"
         className={cn("size-2 rounded-[1.5px]", className)}
       />
-      {/* One box, so the mark follows the name by a space, not the gap. */}
-      <span>
-        <MarkedCode text={name} retired={retired} />
-      </span>
+      <MarkedCode text={name} retired={retired} />
       <span className="font-mono tabular-nums">
         {count.toLocaleString("en-US")}
       </span>

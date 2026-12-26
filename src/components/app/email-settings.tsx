@@ -5,6 +5,7 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -44,6 +45,7 @@ import {
   type Refusal,
   type Tested,
 } from "@/components/app/email-settings-view";
+import { useKeptFocus } from "@/components/app/kept-focus";
 import {
   ledgerCard,
   noteText,
@@ -60,6 +62,7 @@ import {
   SegmentedControlThumb,
 } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
+import { Name, Words, type Blocks } from "@/components/ui/words";
 import { call, type ApiCall } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 import {
@@ -183,13 +186,19 @@ function Row({
   );
 }
 
+/** An input that keeps the focus when it is drawn anew. */
+function KeptInput(props: ComponentProps<typeof Input>) {
+  const ref = useKeptFocus<HTMLInputElement>();
+  return <Input ref={ref} {...props} />;
+}
+
 function LineText({ line }: { line: Line }) {
   const words = (
-    <>
+    <Words className="block min-w-0">
       {line.said ? <span className="text-foreground">{line.said}</span> : null}
       {line.said && line.then ? " " : null}
       {line.then}
-    </>
+    </Words>
   );
   if (!line.good) return words;
   return (
@@ -198,7 +207,7 @@ function LineText({ line }: { line: Line }) {
         aria-hidden="true"
         className="h-[1lh] w-3.5 shrink-0 text-success"
       />
-      <span className="min-w-0">{words}</span>
+      {words}
     </span>
   );
 }
@@ -244,12 +253,12 @@ type Values = Omit<EmailSettings, "password">;
 const encryption = {
   say: (values: Values) => `${values.mode} ${values.port}`,
   draw: (values: Values) => (
-    <span className="whitespace-nowrap">
+    <Words className="whitespace-nowrap">
       <span className="font-sans text-[13px] leading-none">
         {modeNames[values.mode]}, port{" "}
       </span>
       {values.port}
-    </span>
+    </Words>
   ),
 };
 
@@ -270,15 +279,16 @@ function ValueText({
 }) {
   const shown = next ?? saved;
   if (!shown) return null;
-  if (!next || !saved) return <span className={valueText}>{draw(shown)}</span>;
+  if (!next || !saved)
+    return <Words className={valueText}>{draw(shown)}</Words>;
   if (say(saved) === say(next))
     return (
-      <span className={cn(valueText, "text-muted-foreground")}>
+      <Words className={cn(valueText, "text-muted-foreground")}>
         {draw(next)}
-      </span>
+      </Words>
     );
   return (
-    <span className={valueText}>
+    <Words className={valueText}>
       <span className="sr-only">from </span>
       <span className="-mx-0.5 bg-minus-wash px-0.5 text-muted-foreground line-through decoration-foreground/25">
         {draw(saved)}
@@ -289,7 +299,7 @@ function ValueText({
       <span className="sr-only"> to </span>
       {/* One box: what does not fit beside the old value starts a new line. */}
       <span className="inline-block max-w-full">{draw(next)}</span>
-    </span>
+    </Words>
   );
 }
 
@@ -311,7 +321,7 @@ export function EmailSettingsPage({
   /** The admin's own address, where a test goes unless they say otherwise. */
   email: string;
   /** The sections below Email. The line under its card is the gap above them. */
-  children?: ReactNode;
+  children?: Blocks;
 }) {
   const router = useRouter();
   const id = useId();
@@ -590,7 +600,15 @@ export function EmailSettingsPage({
     placeholder?: string,
   ) => (
     <>
-      <Input
+      {/* The password's placeholder changes with the server typed above it. The
+          browser translates one only when its input comes, and together with a
+          text: so the input is drawn anew, and the same words come with it,
+          unseen and named by nothing. */}
+      {name === "password" && placeholder ? (
+        <Name id={`${inputId(name)}-hint`}>{placeholder}</Name>
+      ) : null}
+      <KeptInput
+        key={name === "password" ? placeholder : name}
         {...control(name)}
         type={name === "password" ? "password" : "text"}
         {...(name === "password" ? { autoComplete: "new-password" } : {})}
@@ -603,7 +621,7 @@ export function EmailSettingsPage({
         id={lineId(name)}
         className={cn(under, "text-foreground empty:hidden")}
       >
-        {problem?.field === name ? problem.text : null}
+        <Words>{problem?.field === name ? problem.text : null}</Words>
       </p>
     </>
   );
@@ -611,15 +629,6 @@ export function EmailSettingsPage({
   const line = (name: FieldName, note: Line) => (
     <LineText line={problem?.field === name ? { said: problem.text } : note} />
   );
-  const busyLabel = (what: "test" | "save", text: string, meanwhile: string) =>
-    state.busy === what ? (
-      <>
-        <Spinner />
-        {meanwhile}
-      </>
-    ) : (
-      text
-    );
 
   const hints = placeholders(form, saved);
   const headline = settingsHeadline(saved);
@@ -714,11 +723,11 @@ export function EmailSettingsPage({
                 {editing ? (
                   field("password", hints.password)
                 ) : next?.password ? (
-                  <span className={cn("text-[13px]", still)}>
+                  <Words className={cn("text-[13px]", still)}>
                     {newPasswordNote(saved)}
-                  </span>
+                  </Words>
                 ) : (
-                  <span className={quietText}>Set</span>
+                  <Words className={quietText}>Set</Words>
                 )}
               </Row>
 
@@ -773,7 +782,8 @@ export function EmailSettingsPage({
                       disabled={busy}
                       onClick={() => void sendTest()}
                     >
-                      {busyLabel("test", "Send test email", "Sending…")}
+                      {state.busy === "test" ? <Spinner /> : null}
+                      {state.busy === "test" ? "Sending…" : "Send test email"}
                     </Button>
                   </div>
                 </Unfold>
@@ -796,7 +806,8 @@ export function EmailSettingsPage({
                 open={reviewing}
                 over={
                   <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
-                    <p
+                    <Words
+                      as="p"
                       className={cn(
                         noteText,
                         wrap,
@@ -804,7 +815,7 @@ export function EmailSettingsPage({
                       )}
                     >
                       {footNote(saved, step !== "read")}
-                    </p>
+                    </Words>
                     {/* Keyed: a button that turned into a submit button while
                         it was being pressed would submit the form. */}
                     <div className="ml-auto flex gap-2">
@@ -872,7 +883,8 @@ export function EmailSettingsPage({
                       />
                       <span className="flex gap-2">
                         <Button type="submit" disabled={busy}>
-                          {busyLabel("save", "Save settings", "Saving…")}
+                          {state.busy === "save" ? <Spinner /> : null}
+                          {state.busy === "save" ? "Saving…" : "Save settings"}
                         </Button>
                         <Button
                           type="button"

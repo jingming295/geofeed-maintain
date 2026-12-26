@@ -1,17 +1,11 @@
 "use client";
 
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { noteText } from "@/components/app/page-header";
 import { motionMs, Unfold } from "@/components/app/unfold";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Words, type Blocks } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 /*
@@ -204,9 +198,9 @@ export function RowForm({
   /** One submit with the form's fields: it calls `start`, then `finish`. */
   onSubmit: (fields: FormData) => Promise<void>;
   /** The action's fields and note, above the buttons. */
-  children: ReactNode;
+  children: Blocks;
   /** What the panel shows under the status line (Regenerate's codes). */
-  after?: ReactNode;
+  after?: Blocks;
 }) {
   // Taken apart here so the refs only ever reach `ref` (react-hooks/refs).
   const {
@@ -222,11 +216,13 @@ export function RowForm({
     close,
   } = form;
   const shown = expanded ?? open;
+  const toggleId = useId();
   return (
     <>
       <dd>
         <Button
           ref={toggle}
+          id={toggleId}
           type="button"
           variant="outline"
           size="sm"
@@ -246,7 +242,7 @@ export function RowForm({
       <dd id={panelId} className="col-span-full min-w-0 sm:col-start-2">
         <Unfold open={open}>
           <form
-            aria-label={label}
+            aria-labelledby={toggleId}
             aria-busy={busy}
             onSubmit={(event) => {
               event.preventDefault();
@@ -295,7 +291,7 @@ export function RowForm({
               aria-live="polite"
               className={cn(noteText, "mt-2 empty:sr-only")}
             >
-              {message}
+              <Words>{message}</Words>
             </p>
           </div>
         </div>

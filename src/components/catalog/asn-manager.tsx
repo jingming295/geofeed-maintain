@@ -24,6 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Words } from "@/components/ui/words";
 import { FeedUrlCopy } from "@/components/app/feed-url-copy";
 import {
   PageHeader,
@@ -736,7 +737,7 @@ export function AsnManager({
       </PageHeader>
 
       <p role="status" aria-live="polite" className={cn(floatLine, "mt-1.5")}>
-        {message}
+        <Words>{message}</Words>
       </p>
 
       {asns === null ? (
@@ -761,12 +762,15 @@ export function AsnManager({
                       ledgerFocus,
                     )}
                   >
-                    AS{asn.asNumber}
+                    <Words>AS{asn.asNumber}</Words>
                   </IntentLink>
-                  <p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">
+                  <Words
+                    as="p"
+                    className="mt-0.5 font-mono text-[11.5px] text-muted-foreground"
+                  >
                     as{asn.asNumber}.csv · rev {asn.revision}
                     {asn.status === "active" ? null : ` · ${asn.status}`}
-                  </p>
+                  </Words>
                 </div>
                 <div className="min-w-0">
                   <p className="flex items-center gap-1.5 text-[12.5px]">
@@ -779,7 +783,7 @@ export function AsnManager({
                           : "bg-ink-tertiary/50",
                       )}
                     />
-                    {feedStateLabel(state)}
+                    <Words>{feedStateLabel(state)}</Words>
                   </p>
                   <div className="mt-0.5 flex min-w-0 items-center gap-1">
                     <Link
@@ -801,7 +805,7 @@ export function AsnManager({
                     aria-live="polite"
                     className={cn(liveLine, "mt-1")}
                   >
-                    {jobMessages[asn.id]}
+                    <Words>{jobMessages[asn.id]}</Words>
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1 lg:justify-end">
@@ -901,7 +905,7 @@ export function AsnManager({
             </DialogFooter>
           </form>
           <p role="status" aria-live="polite" className={liveLine}>
-            {deleteMessage}
+            <Words>{deleteMessage}</Words>
           </p>
         </DialogContent>
       </Dialog>

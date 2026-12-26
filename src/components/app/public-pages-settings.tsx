@@ -25,6 +25,7 @@ import {
   SegmentedControlItem,
   SegmentedControlThumb,
 } from "@/components/ui/segmented-control";
+import { Words } from "@/components/ui/words";
 import { call, type ApiCall } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 
@@ -112,7 +113,7 @@ export function PublicPagesSettings({
           {/* Both notes fit two lines on a wide window, so the card keeps its
               height when one replaces the other. */}
           <p id={`${id}-note`} className={cn(noteText, "mt-0.5 min-h-[3em]")}>
-            {publicPagesNote(saved)}
+            <Words>{publicPagesNote(saved)}</Words>
           </p>
         </div>
         <SegmentedControl
@@ -135,7 +136,7 @@ export function PublicPagesSettings({
       </div>
       <div className="min-h-12 pt-2">
         <p role="status" className={noteText}>
-          {status}
+          <Words>{status}</Words>
         </p>
       </div>
     </section>

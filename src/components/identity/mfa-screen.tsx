@@ -16,6 +16,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Name, Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 import type { MfaBegin } from "@/modules/identity/application/mfa";
 import { TooManyAttemptsError } from "@/modules/shared/retry-after";
@@ -316,11 +317,14 @@ export function MfaScreen() {
         <h1 className="text-[27px] font-medium leading-[1.3] tracking-[-0.022em] md:text-[38px]">
           Two-step verification
         </h1>
-        <p className="text-[13px] leading-[1.5] text-muted-foreground">
+        <Words
+          as="p"
+          className="text-[13px] leading-[1.5] text-muted-foreground"
+        >
           {actions?.management
             ? "Two-step verification is set up."
             : "One more step and you are in."}
-        </p>
+        </Words>
       </header>
       {/* Until the options are known, the status line says so, unless there
           is a message: the options failing to load is one, and it says what
@@ -334,7 +338,7 @@ export function MfaScreen() {
         </p>
       ) : (
         <p role="status" aria-live="polite">
-          {message}
+          <Words>{message}</Words>
         </p>
       )}
       {actions && !actions.management && !pending && !entered && (
@@ -377,14 +381,21 @@ export function MfaScreen() {
         <div className="space-y-2">
           <Label htmlFor="authenticator-uri">Authenticator setup</Label>
           {qr ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={qr}
-              alt="QR code with this account's authenticator setup link"
-              width={220}
-              height={220}
-              className="rounded-lg border border-border bg-white p-2"
-            />
+            <>
+              {/* The picture comes a moment after the words here, and a browser
+                  translates its `alt` only where a text comes with it. */}
+              <Name id="authenticator-qr">
+                QR code with this account&apos;s authenticator setup link
+              </Name>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={qr}
+                alt="QR code with this account's authenticator setup link"
+                width={220}
+                height={220}
+                className="rounded-lg border border-border bg-white p-2"
+              />
+            </>
           ) : null}
           <a
             className={cn(
@@ -436,7 +447,7 @@ export function MfaScreen() {
                 checked={saved}
                 onCheckedChange={(state) => setSaved(state === true)}
               />
-              I saved my recovery codes
+              <span>I saved my recovery codes</span>
             </label>
           )}
         </div>
@@ -446,11 +457,13 @@ export function MfaScreen() {
           {factor === "mfa" && (
             <>
               <Label htmlFor="evidence">
-                {recoveryEvidence
-                  ? "No additional factor needed"
-                  : pending.action === "recovery"
-                    ? "Recovery code"
-                    : "Six-digit authenticator code"}
+                <Words>
+                  {recoveryEvidence
+                    ? "No additional factor needed"
+                    : pending.action === "recovery"
+                      ? "Recovery code"
+                      : "Six-digit authenticator code"}
+                </Words>
               </Label>
               <Input
                 key={`${pending.action}-${recoveryEvidence}`}
@@ -526,11 +539,11 @@ export function MfaScreen() {
         <nav className="flex gap-4 text-[13px] text-muted-foreground">
           {actions.management ? (
             <Link className={quietLink} href="/app">
-              Back to Overview
+              <Words>Back to Overview</Words>
             </Link>
           ) : (
             <Link className={quietLink} href="/identity/status">
-              Session status / sign out
+              <Words>Session status / sign out</Words>
             </Link>
           )}
         </nav>

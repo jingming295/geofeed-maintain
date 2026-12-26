@@ -229,9 +229,11 @@ let next, server, browser;
   const focusOn = (want) =>
     page.waitForFunction((name) => {
       const element = document.activeElement;
+      const label = element?.getAttribute("aria-labelledby");
       return (
         (element?.getAttribute("name") ||
           element?.getAttribute("aria-label") ||
+          document.getElementById(label)?.textContent ||
           element?.textContent?.trim()) === name
       );
     }, want);
@@ -341,6 +343,8 @@ let next, server, browser;
             ? "body"
             : focused.getAttribute("name") ||
               focused.getAttribute("aria-label") ||
+              document.getElementById(focused.getAttribute("aria-labelledby"))
+                ?.textContent ||
               focused.textContent.trim(),
         sideways: root.scrollWidth > root.clientWidth,
       });
@@ -1544,13 +1548,14 @@ let next, server, browser;
   }
   // The card ends the page, so its form unfolds past the window's edge: the page
   // follows it until all of it is there to see.
-  const deleteInView = () =>
-    page.waitForFunction(() => {
-      const { top, bottom } = document
-        .querySelector('form[aria-label="Delete account"]')
-        .getBoundingClientRect();
-      return top >= 0 && bottom <= innerHeight;
-    });
+  const deleteInView = async () =>
+    page.waitForFunction(
+      (form) => {
+        const { top, bottom } = form.getBoundingClientRect();
+        return top >= 0 && bottom <= innerHeight;
+      },
+      await deleteForm().elementHandle(),
+    );
   // The sign-in page, its mark gone from the address, with the sentence or not.
   async function onSignIn(said, p = page) {
     await p.waitForURL(origin + "/identity/login");

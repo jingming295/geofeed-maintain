@@ -195,8 +195,9 @@ const focused = (page: Page) =>
   page.evaluate<string>(`(() => {
     const at = document.activeElement;
     if (!at || at === document.body) return "nothing";
-    if (at.id && !at.id.startsWith("ui-sdk")) return "#" + at.id;
-    const name = at.getAttribute("aria-label") || at.innerText || "";
+    if (at.id && !/^(ui-sdk|_r_)/i.test(at.id)) return "#" + at.id;
+    const name = at.getAttribute("aria-label") || at.innerText ||
+      document.getElementById(at.getAttribute("aria-labelledby"))?.textContent || "";
     return (at.getAttribute("role") || at.tagName.toLowerCase()) + " " + name.trim();
   })()`);
 const focusInDialog = (page: Page) =>
@@ -422,19 +423,38 @@ async function main() {
     };
     const button = (page: Page, name: string | RegExp) =>
       page.getByRole("button", { name, exact: true });
+    // What the pointer reads over an icon button: the `title` of the layer that
+    // covers it (`IconButton`).
+    const hintOf = (one: Locator) =>
+      one.locator(":scope > span[aria-hidden][title]").getAttribute("title");
+    // And that layer does cover it, though only the button's flex box puts it there.
+    const covered = async (one: Locator) => {
+      const apart = await one.evaluate((button) => {
+        const own = button.getBoundingClientRect();
+        const layer = button.lastElementChild!.getBoundingClientRect();
+        return (["left", "top", "right", "bottom"] as const).map(
+          (side) => layer[side] - own[side],
+        );
+      });
+      assert.ok(
+        apart.every((by) => Math.abs(by) < 0.1),
+        `an icon button's layer is off by ${apart.join(", ")}px`,
+      );
+    };
     // UI SDK keeps a closed list in the page, hidden, once it has been opened:
     // roles skip it, and `:popover-open` is the one on screen.
     const lists = (page: Page) => page.getByRole("listbox");
     const highlighted = (page: Page) =>
       page.locator(':popover-open [role="option"][data-highlighted]');
     // Pages hydrate after they show: a select answers from then on.
-    const ready = async (page: Page, trigger: string) => {
-      await page.locator(trigger).waitFor();
+    const ready = async (page: Page, trigger: string | Locator) => {
+      const one = typeof trigger === "string" ? page.locator(trigger) : trigger;
+      await one.waitFor();
       assert.ok(
         await until(async () => {
-          if (await page.locator(trigger).isDisabled()) return false;
-          return page.evaluate<boolean>(
-            `Object.keys(document.querySelector(${JSON.stringify(trigger)})).some((k) => k.startsWith("__reactProps"))`,
+          if (await one.isDisabled()) return false;
+          return one.evaluate((element) =>
+            Object.keys(element).some((key) => key.startsWith("__reactProps")),
           );
         }, 10_000),
         `${trigger} never became usable`,
@@ -1961,7 +1981,7 @@ async function main() {
     await onBoth("Theme", holder.token, async (page, at, wide) => {
       await page.goto(`${origin}/app`);
       const bar = wide ? "aside" : "header";
-      const one = page.locator(`${bar} button[aria-label^="Theme: "]`);
+      const one = page.locator(bar).getByRole("button", { name: /^Theme: / });
       const applied = () =>
         page.evaluate<string>(
           `(document.documentElement.dataset.theme ?? "system") + (document.documentElement.classList.contains("dark") ? " dark" : " light")`,
@@ -2019,24 +2039,25 @@ async function main() {
           { folded, back },
         );
       } else {
-        await ready(page, 'header button[aria-label^="Theme: "]');
+        await ready(page, one);
         await one.click();
         await until(async () => (await applied()) === "dark dark");
       }
       // One button: a click, a held Enter and Space, a step each.
-      const names = [`${await one.getAttribute("title")}`];
+      await covered(one);
+      const names = [`${await hintOf(one)}`];
       await one.click();
-      names.push(`${await one.getAttribute("title")}`);
+      names.push(`${await hintOf(one)}`);
       await one.focus();
       await holdDown("Enter");
-      names.push(`${await one.getAttribute("title")}`);
+      names.push(`${await hintOf(one)}`);
       await page.keyboard.press("Space");
-      names.push(`${await one.getAttribute("title")}`);
+      names.push(`${await hintOf(one)}`);
       check(
         `${at}, one button: each press is one step, a held Enter too, and its name says the choice`,
         names.join(", ") ===
           "Theme: Dark, Theme: Light, Theme: System, Theme: Dark" &&
-          (await one.getAttribute("aria-label")) === "Theme: Dark" &&
+          (await button(page, "Theme: Dark").count()) === 1 &&
           (await applied()) === "dark dark",
         names,
       );
@@ -2051,6 +2072,7 @@ async function main() {
         await page.locator(fold).click();
         const expand = button(page, "Expand sidebar");
         const folded = await active(expand);
+        await covered(expand);
         await page.keyboard.press("Enter");
         const opened = await active(page.locator(fold));
         await page.keyboard.press("Space");
@@ -2100,7 +2122,14 @@ async function main() {
       // The places along the first record's ruler, in the order drawn.
       const ruler = (from: Page) =>
         from.evaluate<string>(
-          `[...document.querySelectorAll('[role="group"][aria-label^="AS64520 "] > div.mt-2 > div')].map((tick) => tick.title).join()`,
+          `[...document.querySelectorAll('[role="group"][aria-labelledby] > div.mt-2 > div')]
+            .filter((tick) => {
+              const strip = tick.closest('[role="group"]');
+              const name = document.getElementById(strip.getAttribute("aria-labelledby"));
+              return name.textContent.startsWith("AS64520 ");
+            })
+            .map((tick) => tick.title)
+            .join()`,
         );
       const other = await open(null, {}, page);
       for (const each of [page, other]) {
@@ -2193,7 +2222,8 @@ async function main() {
     await onBoth("the network row", holder.token, async (page, at) => {
       await page.goto(`${origin}/app`);
       const sync = button(page, "Sync AS64520 from the registry");
-      await ready(page, '[aria-label="Sync AS64520 from the registry"]');
+      await ready(page, sync);
+      await covered(sync);
       const asked = await hold(page, /\/prefix-sync$/);
       const confirmed = await hold(page, /\/candidates\/c1\/confirm$/);
       const cancelled = await hold(page, /\/candidates\/c1\/cancel$/);
@@ -2257,8 +2287,8 @@ async function main() {
         { syncing, confirming, refused, done, once },
       );
 
-      // Blocked: the button itself still takes the pointer, or the browser would
-      // not show its title.
+      // Blocked: the button still takes the pointer, or the browser would not
+      // show the title on the layer in it.
       const blocked = page.getByRole("button", {
         name: "Sync AS64521 from the registry",
         exact: true,
@@ -2268,9 +2298,10 @@ async function main() {
         const { x, y, width, height } = element.getBoundingClientRect();
         const middle = { x: x + width / 2, y: y + height / 2 };
         const hit = document.elementFromPoint(middle.x, middle.y);
+        const hinted = hit?.closest<HTMLElement>("[title]");
         return {
           ...middle,
-          title: hit?.closest("[title]") === element && element.title,
+          title: !!hinted && element.contains(hinted) && hinted.title,
         };
       });
       writes.length = 0;
@@ -2292,6 +2323,7 @@ async function main() {
       const publish = button(page, "Publish v3");
       await until(async () => !(await publish.isDisabled()), 10_000);
       const link = button(page, "Copy the public link");
+      await covered(link);
       await link.click();
       const said = await until(
         async () => (await button(page, "Public link copied").count()) === 1,
@@ -2474,8 +2506,7 @@ async function main() {
           "a blocked record's public link copies nothing by click, Enter or Space, takes the focus and says why in its title; the one in use copies",
           focus &&
             texts.join() === "in use" &&
-            (await blocked.getAttribute("title")) ===
-              "Unavailable while blocked" &&
+            (await hintOf(blocked)) === "Unavailable while blocked" &&
             (await blocked.getAttribute("disabled")) === null,
           { focus, texts },
         );
@@ -2599,6 +2630,7 @@ async function main() {
       await secret.fill(password);
       writes.length = 0;
       const show = button(page, "Show password");
+      await covered(show);
       await show.click();
       const shown = await known();
       await button(page, "Hide password").focus();
@@ -2619,12 +2651,13 @@ async function main() {
 
       const sent = await hold(page, /\/api\/identity\/login$/);
       const arrow = page.locator('form button[type="submit"]');
+      await covered(arrow);
       await arrow.dblclick();
       await sent.came(1);
       await settle(150);
       const busy =
         (await arrow.isDisabled()) &&
-        (await arrow.getAttribute("aria-label")) === "Signing in…";
+        (await button(page, "Signing in…").count()) === 1;
       const refused = await failing(async () => {
         sent.answer({ status: 401 });
         return until(async () => !(await arrow.isDisabled()));

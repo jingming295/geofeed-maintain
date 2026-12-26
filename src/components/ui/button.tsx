@@ -5,6 +5,7 @@ import { Button as ButtonPrimitive } from "@ui-sdk/react/button";
 import type { VariantProps } from "class-variance-authority";
 
 import { buttonVariants } from "@/components/ui/button-variants";
+import { Name, Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 /*
@@ -18,18 +19,26 @@ import { cn } from "@/lib/utils";
  * its links): `className` is its whole look, the focus ring included, and
  * `size` does nothing. An unavailable one still takes the pointer, so its
  * `title` can say why, unless its own classes say otherwise.
+ *
+ * An icon that comes and goes is written in front of the words, `{busy ?
+ * <Spinner /> : null}`: the button gives the words an element of their own.
  */
 function Button({
   className,
   variant,
   size,
   onClick,
+  children,
   ...props
-}: Omit<React.ComponentProps<typeof ButtonPrimitive>, "className" | "onClick"> &
+}: Omit<
+  React.ComponentProps<typeof ButtonPrimitive>,
+  "className" | "onClick" | "children"
+> &
   Omit<VariantProps<typeof buttonVariants>, "variant"> & {
     className?: string;
     variant?: VariantProps<typeof buttonVariants>["variant"] | "bare";
     onClick?: (event: React.MouseEvent<HTMLElement>) => void;
+    children?: React.ReactNode;
   }) {
   return (
     <ButtonPrimitive
@@ -54,8 +63,85 @@ function Button({
           : undefined
       }
       {...props}
-    />
+    >
+      {ownWords(children)}
+    </ButtonPrimitive>
   );
 }
 
-export { Button, buttonVariants };
+/*
+ * On a page the browser has translated, nothing can be put in front of a bare
+ * text and a bare text cannot change (DESIGN.md "Components · Changing words").
+ * So texts side by side are drawn anew together, in an element of their own. The
+ * pointer never meets it: what is pressed is the button, also when its words
+ * change under the finger.
+ */
+function ownWords(children: React.ReactNode): React.ReactNode {
+  const all: React.ReactNode[] = Array.isArray(children)
+    ? children
+    : [children];
+  const isText = (at: number) =>
+    typeof all[at] === "string" || typeof all[at] === "number";
+  const drawn: React.ReactNode[] = [];
+  for (let from = 0, to = 1; from < all.length; from = to, to += 1) {
+    if (!isText(from)) {
+      drawn.push(all[from]);
+      continue;
+    }
+    while (isText(to)) to += 1;
+    const texts = all.slice(from, to);
+    drawn.push(
+      texts.join("").trim() ? (
+        <Words key={from} className="pointer-events-none">
+          {texts}
+        </Words>
+      ) : (
+        texts.join("")
+      ),
+    );
+  }
+  return drawn.length === 1 ? drawn[0] : drawn;
+}
+
+/*
+ * A bare button that is only an icon, and whose name or hint changes, or that
+ * comes by itself. The browser translates the words of an attribute only when
+ * their element comes, and together with a text, so here they are texts in the
+ * button, and what the pointer finds is the `title` of a layer that covers it.
+ * With other words that layer is another one, while the button stays, and keeps
+ * the focus. The layer takes the button's size and is placed by its flex box, so
+ * the button needs a size of its own and no padding. It is not `relative`: that
+ * redraws the edges of an icon that stands between two pixels.
+ */
+function IconButton({
+  name,
+  hint,
+  children,
+  ...props
+}: Omit<
+  React.ComponentProps<typeof Button>,
+  "variant" | "size" | "aria-label" | "title"
+> & { name: string; hint?: string }) {
+  const id = React.useId();
+  return (
+    <Button
+      variant="bare"
+      aria-labelledby={id}
+      aria-describedby={hint ? `${id}-hint` : undefined}
+      {...props}
+    >
+      {children}
+      <span
+        key={`${name}|${hint}`}
+        aria-hidden="true"
+        title={hint}
+        className="absolute size-[inherit] rounded-[inherit]"
+      >
+        <Name id={id}>{name}</Name>
+        {hint ? <Name id={`${id}-hint`}>{hint}</Name> : null}
+      </span>
+    </Button>
+  );
+}
+
+export { Button, buttonVariants, IconButton };

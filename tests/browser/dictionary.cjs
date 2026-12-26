@@ -331,6 +331,15 @@ let next, server, browser;
       probe.remove();
       return getComputedStyle(node)[property] === expected;
     }, property);
+  // Whether a line runs through a node's text: also when it is an element
+  // around it that is struck.
+  const struck = (locator) =>
+    locator.evaluate((node) => {
+      let at = node;
+      while (at && getComputedStyle(at).textDecorationLine !== "line-through")
+        at = at.parentElement;
+      return at !== null;
+    });
   // A group's rows as read aloud: a screen reader hears a comma between a name
   // and what follows it.
   const rowTexts = async (list) =>
@@ -397,10 +406,7 @@ let next, server, browser;
       (await renamed.innerText()).replace(/\s+/g, " "),
       /CI .*Ivory Coast.*Côte d'Ivoire/,
     );
-    const struck = await renamed
-      .getByText("Ivory Coast", { exact: true })
-      .evaluate((node) => getComputedStyle(node).textDecorationLine);
-    assert.match(struck, /line-through/);
+    assert.ok(await struck(renamed.getByText("Ivory Coast", { exact: true })));
     const subdivisions = list.getByRole("list", { name: "Subdivisions added" });
     assert.equal(
       await subdivisions.getByRole("listitem").count(),
@@ -425,17 +431,15 @@ let next, server, browser;
       "− HK-NIS Islands District, unused",
       "− HK-NKT Kwai Tsing District, used by 2 prefixes (1 routed)",
     ]);
-    const retiredName = await retiredList
-      .getByText("Kwai Tsing District", { exact: true })
-      .evaluate((node) => getComputedStyle(node).textDecorationLine);
-    assert.match(retiredName, /line-through/);
+    assert.ok(
+      await struck(
+        retiredList.getByText("Kwai Tsing District", { exact: true }),
+      ),
+    );
     const usage = retiredList.getByText("used by 2 prefixes (1 routed)", {
       exact: true,
     });
-    assert.equal(
-      await usage.evaluate((node) => getComputedStyle(node).textDecorationLine),
-      "none",
-    );
+    assert.ok(!(await struck(usage)));
     assert.ok(await inkSecondary(usage));
     // A usual release asks nothing more: no warning, no checkbox.
     assert.equal(await confirmBox().count(), 0);

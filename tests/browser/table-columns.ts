@@ -437,10 +437,8 @@ async function main() {
         const copy = live.cloneNode(true) as HTMLTableElement;
         const row = copy.tBodies[0].rows[0];
         const count = row.cells[2].textContent!;
-        for (const node of [...row.cells[0].childNodes])
-          if (node instanceof Text) node.remove();
-        row.cells[0].prepend("v10000");
-        for (const element of row.querySelectorAll("td, span"))
+        row.cells[0].firstElementChild!.textContent = "v10000";
+        for (const element of row.querySelectorAll("*"))
           if (element.children.length === 0 && element.textContent === count)
             element.textContent = "200,000";
         live.after(copy);

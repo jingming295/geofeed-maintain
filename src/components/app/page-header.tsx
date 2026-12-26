@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import Link from "next/link";
 import { IntentLink } from "@/components/app/intent-link";
+import { Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 /*
@@ -53,16 +53,6 @@ export const draftLink = cn(
   "rounded-sm pb-0.5 text-draft-ink underline decoration-draft-ink/30 decoration-2 underline-offset-[6px] transition-[text-decoration-color] duration-[120ms] hover:decoration-draft-ink/70",
   ledgerFocus,
 );
-
-// The sentence's tail on a page outside the Overview: the jump back to the one
-// place a draft can be published.
-export function DraftTail({ href, text }: { href: string; text: string }) {
-  return (
-    <Link href={href} className={draftLink}>
-      {text}
-    </Link>
-  );
-}
 
 /*
  * The masthead: from md up every page's head is the same height, whatever its
@@ -155,10 +145,12 @@ export function PageHeader({
             "max-w-[760px] font-medium leading-[1.3] tracking-[-0.022em] text-foreground",
           )}
         >
-          {title}
+          {typeof title === "string" ? <Words>{title}</Words> : title}
         </h1>
         {note ? (
           <p
+            // Another note is another element, its title included.
+            key={note}
             title={note}
             className={cn(noteText, "mt-2 text-[13px] md:truncate")}
           >

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   waitingWords,
@@ -10,6 +10,7 @@ import { signOutOutcome } from "@/components/app/session-sign-out";
 import { ledgerCard, noteText } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Name, Words } from "@/components/ui/words";
 import { call, type ApiCall } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 
@@ -64,6 +65,7 @@ export function SessionActions({
   waiting: number;
 }) {
   const router = useRouter();
+  const nameId = useId();
   const [busy, setBusy] = useState<Target | null>(null);
   const [message, setMessage] = useState("");
   const working = useRef(false);
@@ -116,8 +118,9 @@ export function SessionActions({
         tabIndex={-1}
         className={cn(ledgerCard, "@container mt-3 overflow-hidden outline-none")}
       >
+        <Name id={nameId}>Signed-in sessions</Name>
         <ul
-          aria-label="Signed-in sessions"
+          aria-labelledby={nameId}
           aria-busy={busy !== null}
           className="divide-y divide-border/60"
         >
@@ -126,35 +129,34 @@ export function SessionActions({
               <span className="col-start-1 row-start-1 min-w-0 text-[13px] [overflow-wrap:anywhere]">
                 {session.device}
               </span>
-              <span
+              <Words
                 className={cn(
                   noteText,
                   "col-start-1 row-start-2 font-mono tabular-nums @lg:col-start-2 @lg:row-start-1",
                 )}
               >
                 since <time dateTime={session.sinceIso}>{session.since}</time>
-              </span>
+              </Words>
               <span className="col-start-2 row-span-2 row-start-1 justify-self-end @lg:col-start-3 @lg:row-span-1">
                 {session.current ? (
                   <span className={noteText}>This browser</span>
                 ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={`Sign out ${session.device}, since ${session.since}`}
-                    disabled={busy !== null}
-                    onClick={(event) => void signOut(session.id, event)}
-                  >
-                    {busy === session.id ? (
-                      <>
-                        <Spinner />
-                        Signing out…
-                      </>
-                    ) : (
-                      "Sign out"
-                    )}
-                  </Button>
+                  <>
+                    <Name id={`${nameId}-${session.id}`}>
+                      {`Sign out ${session.device}, since ${session.since}`}
+                    </Name>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-labelledby={`${nameId}-${session.id}`}
+                      disabled={busy !== null}
+                      onClick={(event) => void signOut(session.id, event)}
+                    >
+                      {busy === session.id ? <Spinner /> : null}
+                      {busy === session.id ? "Signing out…" : "Sign out"}
+                    </Button>
+                  </>
                 )}
               </span>
             </li>
@@ -164,10 +166,10 @@ export function SessionActions({
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border/60 bg-muted px-4 py-2.5">
             <div className="min-w-0">
               {waiting > 0 ? (
-                <p className={noteText}>
+                <Words as="p" className={noteText}>
                   <span className="font-mono tabular-nums">{waiting}</span>{" "}
                   {waitingWords(waiting)}
-                </p>
+                </Words>
               ) : null}
               <p className={noteText}>This browser stays signed in.</p>
             </div>
@@ -181,14 +183,10 @@ export function SessionActions({
               disabled={busy !== null}
               onClick={(event) => void signOut(everyOther, event)}
             >
-              {busy === everyOther ? (
-                <>
-                  <Spinner />
-                  Signing out…
-                </>
-              ) : (
-                "Sign out all other sessions"
-              )}
+              {busy === everyOther ? <Spinner /> : null}
+              {busy === everyOther
+                ? "Signing out…"
+                : "Sign out all other sessions"}
             </Button>
           </div>
         ) : null}
@@ -200,7 +198,7 @@ export function SessionActions({
         aria-live="polite"
         className={cn(noteText, "mt-2 empty:sr-only")}
       >
-        {message}
+        <Words>{message}</Words>
       </p>
     </>
   );

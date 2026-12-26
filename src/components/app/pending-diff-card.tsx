@@ -3,6 +3,7 @@ import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import type { PendingDiffView } from "@/infra/db/pending-diff";
 import { FeedUrlCopy } from "@/components/app/feed-url-copy";
 import { PendingDiffActions } from "@/components/app/pending-diff-actions";
+import { Name, Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 /*
@@ -114,7 +115,8 @@ function DiffRow({
 /*
  * The "n of K drafts" switcher (story 8.6 follow-up): plain links that ask the
  * server for another record's diff (`?draft=<asn>#pending`, wrap-around). A
- * real navigation, so it works without script and keeps one diff per page.
+ * real navigation, so it works without script and keeps one diff per page. Their
+ * names change while the links stay, so they are texts and not attributes.
  */
 function DraftSwitcher({
   draftList,
@@ -135,21 +137,23 @@ function DraftSwitcher({
     <>
       <Link
         href={href(prev)}
-        aria-label={`Previous draft: AS${prev}`}
+        aria-labelledby="previous-draft"
         className={switcherLink}
         prefetch={false}
       >
+        <Name id="previous-draft">{`Previous draft: AS${prev}`}</Name>
         <ChevronLeft aria-hidden="true" className="size-3.5" />
       </Link>
-      <span className="tabular-nums">
+      <Words className="tabular-nums">
         {index + 1} of {list.length} drafts
-      </span>
+      </Words>
       <Link
         href={href(next)}
-        aria-label={`Next draft: AS${next}`}
+        aria-labelledby="next-draft"
         className={switcherLink}
         prefetch={false}
       >
+        <Name id="next-draft">{`Next draft: AS${next}`}</Name>
         <ChevronRight aria-hidden="true" className="size-3.5" />
       </Link>
     </>
@@ -226,7 +230,7 @@ export function PendingDiffCard({
   }> = [];
   let moreAdded = 0;
   let moreRemoved = 0;
-  let status: React.ReactNode = null;
+  let status: string | null = null;
   let statusCheck = false;
 
   if (failed) {
@@ -311,7 +315,7 @@ export function PendingDiffCard({
       {statusCheck ? (
         <Check className="size-3.5 shrink-0 text-success" />
       ) : null}
-      {status}
+      <Words>{status}</Words>
     </>
   );
 
@@ -319,18 +323,23 @@ export function PendingDiffCard({
     <section
       id="pending"
       tabIndex={-1}
-      aria-label="Pending publish"
+      aria-labelledby="pending-name"
       // `min-w-0` lets the grid column shrink under the public URL line's
       // nowrap min-content (EXPERIENCE · State Patterns: <768px no horizontal
       // scroll); without it one mono URL stretches the whole page wide.
       className="min-w-0 scroll-mt-6 focus:outline-none"
     >
+      <Name id="pending-name">Pending publish</Name>
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
         <h2 className="text-[13px] font-semibold">
-          {cardWaiting || seam ? "Waiting to publish" : "Last publish"}
+          <Words>
+            {cardWaiting || seam ? "Waiting to publish" : "Last publish"}
+          </Words>
         </h2>
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
-          {diff ? <p>{`as${diff.asNumber}.csv · ${versionText}`}</p> : null}
+          {diff ? (
+            <Words as="p">{`as${diff.asNumber}.csv · ${versionText}`}</Words>
+          ) : null}
           {drafts > 1 && draftList ? (
             <p className="flex items-center gap-0.5 font-sans">
               <DraftSwitcher
@@ -354,7 +363,7 @@ export function PendingDiffCard({
             ))}
             {moreParts.length > 0 ? (
               <li className="px-4 pl-9 text-muted-foreground">
-                … {moreParts.join(" ")} more
+                <Words className="block">… {moreParts.join(" ")} more</Words>
               </li>
             ) : null}
           </ol>
@@ -384,6 +393,8 @@ export function PendingDiffCard({
           // configured origin serves, never reassembled on the client.
           <div className="flex items-center gap-1 border-t border-border/60 px-4 py-2.5">
             <span
+              // Another address is another element, its title included.
+              key={publicUrl}
               className={`min-w-0 truncate font-mono text-[11px] text-muted-foreground${publicUrlDisabled ? " opacity-60" : ""}`}
               title={publicUrl}
             >

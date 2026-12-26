@@ -14,6 +14,7 @@ import {
 } from "@/components/app/two-step-proof";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Words } from "@/components/ui/words";
 
 /*
  * Epic 9 story 5: Reset on the account page's Two-step row (DESIGN.md
@@ -111,9 +112,9 @@ export function ResetTwoStep({ kind }: { kind: ProofKind }) {
           />
         </div>
       ) : null}
-      <p id={noteId} className={noteText}>
+      <Words as="p" id={noteId} className={noteText}>
         {resetNote(kind)} {recoveryHint(kind)}
-      </p>
+      </Words>
     </RowForm>
   );
 }

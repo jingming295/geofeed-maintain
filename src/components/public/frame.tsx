@@ -87,7 +87,7 @@ export function PublicFrame({
       <a
         href="#main"
         className={cn(
-          "absolute left-5 top-3 z-10 inline-flex h-11 -translate-y-20 items-center rounded-lg bg-card px-4 text-[14px] font-medium shadow-control focus:translate-y-0 md:left-12",
+          "absolute left-5 top-3 z-10 inline-flex h-11 shift-out items-center rounded-lg bg-card px-4 text-[14px] font-medium shadow-control focus:shift-none md:left-12",
           ledgerFocus,
         )}
       >

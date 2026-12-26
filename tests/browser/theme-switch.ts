@@ -85,6 +85,7 @@ const near = (a: number, b: number, tolerance = 0.5) =>
 type Box = { x: number; y: number; width: number; height: number };
 type Locator = {
   first(): Locator;
+  and(other: Locator): Locator;
   click(): Promise<void>;
   focus(): Promise<void>;
   boundingBox(): Promise<Box | null>;
@@ -156,6 +157,24 @@ type State = {
 };
 
 /*
+ * In the page: what an element is called, and the hint the pointer finds over
+ * its middle. The one Theme button keeps both inside: its name as a text, and
+ * its `title` on a layer that fills it (`IconButton`).
+ */
+const naming = `
+  const nameOf = (el) =>
+    el.getAttribute("aria-label") ??
+    document.getElementById(el.getAttribute("aria-labelledby"))?.textContent ??
+    el.textContent.trim();
+  const isTheme = (el) => nameOf(el).startsWith("Theme: ");
+  const hintOf = (el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+    const hinted = hit?.closest("[title]");
+    return hinted && el.contains(hinted) ? hinted.title : null;
+  };`;
+
+/*
  * What a page shows of the theme, read in the page: the applied state on
  * <html>, the stored key, what the head script had set the first time it
  * wrote <html> (`bootTrace`), and the visible control: the choice it says
@@ -163,16 +182,17 @@ type State = {
  * (the CSS's: the thumb and the ink, the one icon that shows). As a string, for
  * the reason on `Page.evaluate`.
  */
-const stateProbe = `(() => {
+const stateProbe = `(() => {${naming}
   const html = document.documentElement;
   const inUse = (el) => el.getClientRects().length > 0 && !el.closest("[inert]");
-  const find = (selector) => [...document.querySelectorAll(selector)].find(inUse);
+  const find = (selector, test = () => true) =>
+    [...document.querySelectorAll(selector)].find((el) => inUse(el) && test(el));
   const middle = (el) => {
     const r = el.getBoundingClientRect();
     return r.x + r.width / 2;
   };
   const group = find('[role="radiogroup"][aria-label="Theme"]');
-  const button = find('button[aria-label^="Theme: "]');
+  const button = find("button", isTheme);
   let control = null;
   if (group) {
     const thumb = middle(group.querySelector("[data-theme-thumb]"));
@@ -190,7 +210,7 @@ const stateProbe = `(() => {
   } else if (button) {
     const label = { "lucide-sun": "Light", "lucide-moon": "Dark", "lucide-monitor": "System" };
     control = {
-      says: button.getAttribute("aria-label").replace("Theme: ", ""),
+      says: nameOf(button).replace("Theme: ", ""),
       draws: [...button.querySelectorAll("svg")]
         .filter((svg) => getComputedStyle(svg).opacity !== "0")
         .map((svg) => label[[...svg.classList].find((name) => name in label)]).join(),
@@ -323,7 +343,7 @@ type Colors = Record<
 >;
 
 // The sidebar's geometry around the Theme row, which holds both controls.
-const rowProbe = `(() => {
+const rowProbe = `(() => {${naming}
   const box = (el) => {
     if (!el) return null;
     const r = el.getBoundingClientRect();
@@ -331,7 +351,7 @@ const rowProbe = `(() => {
   };
   const aside = document.querySelector("aside");
   const group = aside.querySelector('[role="radiogroup"]');
-  const button = aside.querySelector('button[aria-label^="Theme: "]');
+  const button = [...aside.querySelectorAll("button")].find(isTheme);
   const [wide, narrow] = [group.parentElement, button.parentElement];
   const row = wide.parentElement;
   const nav = aside.querySelector("nav a");
@@ -367,8 +387,8 @@ const rowProbe = `(() => {
     narrow: { inert: narrow.inert, opacity: style(narrow).opacity },
     button: {
       box: box(button),
-      name: button.getAttribute("aria-label"),
-      title: button.title,
+      name: nameOf(button),
+      title: hintOf(button),
       icon: box([...button.querySelectorAll("svg")].find((svg) => style(svg).opacity === "1")),
     },
   };
@@ -396,17 +416,22 @@ type Row = Record<
     icon: Edges;
     box: Edges;
   }[];
-  button: { box: Edges; name: string; title: string; icon: Edges | null };
+  button: {
+    box: Edges;
+    name: string;
+    title: string | null;
+    icon: Edges | null;
+  };
 };
 
 // Where focus is: the element's role and name.
-const focusProbe = `(() => {
+const focusProbe = `(() => {${naming}
   const el = document.activeElement;
   if (!el || el === document.body) return { role: "body", name: "" };
   const style = getComputedStyle(el);
   return {
     role: el.getAttribute("role") ?? el.tagName.toLowerCase(),
-    name: el.getAttribute("aria-label") ?? el.textContent.trim(),
+    name: nameOf(el),
     outline: style.outlineStyle + " " + style.outlineWidth + " " + style.outlineColor,
   };
 })()`;
@@ -578,7 +603,9 @@ async function main() {
     const radio = (page: Page, label: Choice) =>
       page.locator(`aside [role="radio"][aria-label="${label}"]`);
     const button = (page: Page) =>
-      page.locator('button[aria-label^="Theme: "]:visible:not([inert] *)');
+      page
+        .getByRole("button", { name: /^Theme: / })
+        .and(page.locator(":visible:not([inert] *)"));
     // A choice through the three buttons, the fade run to its end.
     const pick = async (page: Page, label: Choice) => {
       await radio(page, label).click();
@@ -1307,26 +1334,29 @@ async function main() {
             title: string | null;
             scroll: number;
             width: number;
-          }>(`(() => {
+          }>(`(() => {${naming}
             const box = (el) => {
               if (!el) return null;
               const r = el.getBoundingClientRect();
               return { x: r.x, y: r.y, width: r.width, height: r.height };
             };
             const header = document.querySelector("header");
-            const theme = header.querySelector('button[aria-label^="Theme: "]');
+            const theme = [...header.querySelectorAll("button")].find(isTheme);
             return {
               header: box(header),
               theme: box(theme),
               avatar: box(header.querySelector('a[href="/account"]')),
               signOut: box(header.querySelector('button[aria-label="Sign out"]')),
               label: header.querySelector("span.truncate")?.textContent ?? null,
-              title: theme?.title ?? null,
+              title: theme ? hintOf(theme) : null,
               scroll: document.documentElement.scrollWidth,
               width: innerWidth,
             };
           })()`);
-        const bar = await header();
+        // While a page turns, the pointer finds nothing on it, and the Overview
+        // turns in when its data came late.
+        let bar = await header();
+        await until(async () => (bar = await header()).title !== null);
         const middle = (box: Box | null) => (box ? box.y + box.height / 2 : -1);
         check(
           "390px: the theme button left of the avatar, named Theme: System, the header one line with the page label, avatar and Sign out",

@@ -12,6 +12,7 @@ import {
   sentenceText,
 } from "@/components/identity/sentence";
 import { Button } from "@/components/ui/button";
+import { Words } from "@/components/ui/words";
 import { tooManyAttemptsMessage } from "@/modules/shared/retry-after";
 
 export type AuthMode =
@@ -175,7 +176,7 @@ export function AuthPanel({
       <h1 className="sr-only">{config.title}</h1>
       {done ? (
         <p role="status" className={sentenceText}>
-          {done}
+          <Words>{done}</Words>
         </p>
       ) : (
         <form onSubmit={submit}>
@@ -223,9 +224,12 @@ export function AuthPanel({
       )}
       <div className="mt-6 flex flex-wrap items-center gap-x-7 gap-y-2 md:justify-center">
         {done ? null : (
-          <p className="m-0 text-[13px] leading-[1.5] text-muted-foreground">
+          <Words
+            as="p"
+            className="m-0 text-[13px] leading-[1.5] text-muted-foreground"
+          >
             {config.note}
-          </p>
+          </Words>
         )}
         <Button variant="bare" onClick={onBack} className={sentenceLink}>
           Back to sign in

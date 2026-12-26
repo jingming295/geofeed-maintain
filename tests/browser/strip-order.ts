@@ -226,6 +226,9 @@ const statePrelude = `
     copy.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
     return copy.textContent.trim();
   };
+  // The strip is named by a text of its own (DESIGN.md "Changing words").
+  const nameOf = (group) =>
+    document.getElementById(group.getAttribute("aria-labelledby"))?.textContent ?? "";
   const state = () => ({
     toggle: [
       ...document.querySelectorAll(
@@ -235,14 +238,14 @@ const statePrelude = `
       .map(label)
       .join(" | "),
     strips: Object.fromEntries(
-      [...document.querySelectorAll('[role="group"][aria-label*=" address space"]')].map(
-        (group) => [
-          group.getAttribute("aria-label").split(" ")[0],
+      [...document.querySelectorAll('[role="group"][aria-labelledby]')]
+        .filter((group) => nameOf(group).includes(" address space"))
+        .map((group) => [
+          nameOf(group).split(" ")[0],
           [...group.querySelectorAll(":scope > div.mt-2 > div")]
             .map((tick) => tick.getAttribute("title"))
             .join(" | "),
-        ],
-      ),
+        ]),
     ),
   });`;
 type Shown = { toggle: string; strips: Record<string, string> };
@@ -1040,8 +1043,8 @@ async function main() {
         checkedIn(html),
       );
       const htmlTitles = (asNumber: number) => {
-        const from = html.indexOf(`aria-label="AS${asNumber} address space`);
-        const to = html.indexOf('aria-label="AS', from + 1);
+        const from = html.indexOf(`>AS${asNumber} address space, `);
+        const to = html.indexOf(" address space, ", from + 30);
         return [
           ...html
             .slice(from, to === -1 ? undefined : to)

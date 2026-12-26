@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { cellWords, Words } from "@/components/ui/words"
 import { cn } from "@/lib/utils"
 
 // The wrapper is the table's own box and a size container, so a fixed-width
@@ -73,7 +74,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "text-foreground h-10 px-2 first:pl-3 last:pr-3 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
+        "text-foreground h-10 px-2 first:pl-3 last:pr-3 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
@@ -86,7 +87,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "px-2 py-1.5 first:pl-3 last:pr-3 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
+        "px-2 py-1.5 first:pl-3 last:pr-3 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
@@ -104,12 +105,16 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
  */
 function Cidr({ value }: { value: string }) {
   const parts = value.match(/[^:/]*(?::+|\/)?/g)?.filter(Boolean) ?? [value]
-  return parts.map((part, index) => (
-    <React.Fragment key={index}>
-      {index > 0 ? <wbr /> : null}
-      {part}
-    </React.Fragment>
-  ))
+  return (
+    <Words className={cellWords}>
+      {parts.map((part, index) => (
+        <React.Fragment key={index}>
+          {index > 0 ? <wbr /> : null}
+          {part}
+        </React.Fragment>
+      ))}
+    </Words>
+  )
 }
 
 function TableCaption({

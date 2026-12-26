@@ -7,6 +7,7 @@ import { doors, PublicFrame } from "@/components/public/frame";
 import { Sheet, SheetLine } from "@/components/public/sheet";
 import { wide } from "@/components/public/wide";
 import { buttonVariants } from "@/components/ui/button-variants";
+import { Words, type Blocks } from "@/components/ui/words";
 import { announcedBlocks, demoNetwork, registryEntry } from "@/content/demo";
 import { pageVersion, type PublicLanguage } from "@/content/public-pages";
 import type { HomeWords } from "@/content/words";
@@ -79,10 +80,12 @@ export function HomePage({
               >
                 {registryEntry.map(({ name, value, added }) => (
                   <CardLine key={name} sign={added ? "+" : undefined}>
-                    <span className="inline-block w-[9ch] text-muted-foreground">
-                      {name}
-                    </span>{" "}
-                    {value}
+                    <Words>
+                      <span className="inline-block w-[9ch] text-muted-foreground">
+                        {name}
+                      </span>{" "}
+                      {value}
+                    </Words>
                   </CardLine>
                 ))}
               </DataCard>
@@ -135,10 +138,10 @@ export function HomePage({
 
 // A heading in Chinese that needs a second line breaks after its comma, so no
 // phrase is cut in two; only one longer than the whole line breaks inside. A
-// heading without that comma, as every English one is, stays a plain text.
+// heading without that comma, as every English one is, breaks like any text.
 function Phrases({ text }: { text: string }) {
   const phrases = text.split(/(?<=，)/);
-  if (phrases.length === 1) return text;
+  if (phrases.length === 1) return <span>{text}</span>;
   return phrases.map((phrase) => (
     <span key={phrase} className="inline-block">
       {phrase}
@@ -164,7 +167,7 @@ function Doors({
           "h-12 px-5 text-[16px] has-[>svg]:px-5 md:h-11",
         )}
       >
-        {register.label}
+        <span>{register.label}</span>
         <ArrowRight aria-hidden="true" className="size-[18px]" />
       </a>
       <a
@@ -187,7 +190,7 @@ function Section({
 }: {
   id: string;
   heading: string;
-  children: ReactNode;
+  children: Blocks;
 }) {
   return (
     <section aria-labelledby={id} className="pt-[58px] md:pt-[92px]">

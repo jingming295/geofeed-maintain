@@ -11,6 +11,7 @@ import {
   SelectTrigger,
 } from "@ui-sdk/react/select";
 import { Check, ChevronDown, Search } from "lucide-react";
+import { Words } from "@/components/ui/words";
 import { optionMatchScore } from "@/lib/client/option-search";
 import { cn } from "@/lib/utils";
 
@@ -28,13 +29,11 @@ function OptionMark({ mark }: { mark: string }) {
   // in ink-secondary so it never competes with the option text or gets cut
   // when a long name truncates.
   return (
-    <>
+    <Words className="shrink-0 font-sans text-[12px] font-normal text-muted-foreground">
       {" "}
-      <span className="shrink-0 font-sans text-[12px] font-normal text-muted-foreground">
-        <span aria-hidden="true">· </span>
-        {mark}
-      </span>
-    </>
+      <span aria-hidden="true">· </span>
+      {mark}
+    </Words>
   );
 }
 
@@ -75,7 +74,8 @@ export function SelectField({
   options: SelectOption[];
   placeholder: string;
   disabled?: boolean;
-  "aria-labelledby"?: string;
+  /** The id of the field's label. */
+  "aria-labelledby": string;
 }) {
   const searchable = options.length > SEARCH_FROM;
   const selected = options.find((option) => option.value === value);
@@ -131,14 +131,14 @@ export function SelectField({
           )}
         >
           <span className="flex min-w-0 items-baseline gap-1">
-            <span
+            <Words
               className={cn(
                 "min-w-0 truncate",
                 !selected && "text-ink-tertiary",
               )}
             >
               {selected?.label ?? placeholder}
-            </span>
+            </Words>
             {selected?.mark ? <OptionMark mark={selected.mark} /> : null}
           </span>
           <ChevronDown
@@ -177,7 +177,18 @@ export function SelectField({
               No matches.
             </SelectEmpty>
           ) : null}
-          <SelectList className="min-h-0 flex-1 scroll-py-1 overflow-y-auto overscroll-contain p-1 empty:p-0">
+          <SelectList
+            className="min-h-0 flex-1 scroll-py-1 overflow-y-auto overscroll-contain p-1 empty:p-0"
+            // UI SDK would write the label into an `aria-label`, and under one
+            // the rows a search brings back are never translated.
+            render={(props) => (
+              <div
+                {...props}
+                aria-label={undefined}
+                aria-labelledby={ariaLabelledBy}
+              />
+            )}
+          >
             {({ items }) =>
               (items as SelectOption[]).map((row) => (
                 <SelectItem

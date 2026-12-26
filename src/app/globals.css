@@ -6,6 +6,44 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Moved out of its place, under names of our own: Chrome leaves every change of
+   words untranslated in an element with "translate" in its class (DESIGN.md
+   "Components · Changing words"). Lint refuses Tailwind's `translate-*`. */
+@utility shift-center {
+  translate: -50% -50%;
+}
+@utility shift-middle {
+  translate: 0 -50%;
+}
+@utility shift-above {
+  translate: 0 calc(-100% - 2px);
+}
+@utility shift-out {
+  translate: 0 -5rem;
+}
+@utility shift-none {
+  translate: 0 0;
+}
+/* Heard, never seen, for words that change: `sr-only` clips its box away, and
+   there Chrome leaves new words untranslated too. */
+@utility heard-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-width: 0;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+/* The same for what UI SDK says by itself, "4 results": it styles that box inline. */
+[data-ui-sdk-announcer] {
+  clip-path: none !important;
+  opacity: 0 !important;
+}
+
 @theme inline {
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",

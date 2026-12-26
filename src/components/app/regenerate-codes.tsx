@@ -15,6 +15,7 @@ import { Unfold } from "@/components/app/unfold";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Name, Words } from "@/components/ui/words";
 
 /*
  * Epic 9 story 5: Regenerate on the account page's Recovery codes row (DESIGN.md
@@ -41,6 +42,7 @@ export function RegenerateCodes({ kind }: { kind: ProofKind }) {
   const passwordId = useId();
   const codeId = useId();
   const noteId = useId();
+  const codesNameId = useId();
   const [codes, setCodes] = useState<string[] | null>(null);
   // Whether the codes panel is open; the codes outlive it while it folds.
   const [codesOpen, setCodesOpen] = useState(false);
@@ -132,9 +134,10 @@ export function RegenerateCodes({ kind }: { kind: ProofKind }) {
               ref={codesPanel}
               tabIndex={-1}
               role="group"
-              aria-label="New recovery codes"
+              aria-labelledby={codesNameId}
               className="mt-2 pb-1 outline-none"
             >
+              <Name id={codesNameId}>New recovery codes</Name>
               {/* Two columns where a code fits twice (a full-width card), one
                   on a phone. A code never wraps: a list too narrow for one
                   scrolls inside itself instead of pushing the page. */}
@@ -191,10 +194,10 @@ export function RegenerateCodes({ kind }: { kind: ProofKind }) {
           />
         </div>
       ) : null}
-      <p id={noteId} className={noteText}>
+      <Words as="p" id={noteId} className={noteText}>
         Your current codes stop working, and 10 new ones are shown once.{" "}
         {recoveryHint(kind)}
-      </p>
+      </Words>
     </RowForm>
   );
 }

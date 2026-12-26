@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowDown, ArrowUp, ArrowUpDown, RefreshCw } from "lucide-react";
@@ -57,6 +56,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select-field";
 import { Spinner } from "@/components/ui/spinner";
+import { Name, Words, type Blocks } from "@/components/ui/words";
 import {
   Cidr,
   Table,
@@ -143,6 +143,9 @@ type FirstPage =
 const searchDebounceMs = 150;
 
 const invalidMessage = "The request could not be read.";
+
+const refreshNote =
+  "Updates route state only: nothing is removed and annotations stay. A network the registry no longer announces turns inactive and leaves the next published feed. If the registry announces nothing, you are asked to confirm first.";
 
 // Status copy comes from the shared catalog module so the ASN and prefix
 // surfaces cannot drift apart.
@@ -371,7 +374,7 @@ function RetiredSubdivisionForm({
   /** `to` is the new code, `null` for none; `target` names it for the result. */
   onSave: (to: string | null, target: string | null) => void;
   /** Beside Save: the panel's Cancel, when this is its only form. */
-  children?: ReactNode;
+  children?: Blocks;
 }) {
   // A stored code may hold any character but the edge spaces, so the field's
   // id never comes from it.
@@ -403,19 +406,16 @@ function RetiredSubdivisionForm({
       }}
     >
       <Label id={`${id}-label`} htmlFor={id}>
-        {/* One inline run: the label lays its children out as flex items. */}
-        <span>
-          {describeLocation(
-            {
-              countryCode: entry.countryCode,
-              subdivisionCode: entry.code,
-              subdivisionRetired: true,
-              cityId: null,
-              zipcodeId: null,
-            },
-            { countries, cities: null, zipcodes: null },
-          )}
-        </span>
+        {describeLocation(
+          {
+            countryCode: entry.countryCode,
+            subdivisionCode: entry.code,
+            subdivisionRetired: true,
+            cityId: null,
+            zipcodeId: null,
+          },
+          { countries, cities: null, zipcodes: null },
+        )}
       </Label>
       <div className="flex flex-wrap items-center gap-3">
         <div className="w-full min-w-0 sm:w-[320px]">
@@ -561,6 +561,7 @@ export function PrefixManager({
     { kind: "after_success" } | { kind: "retry"; key: string } | null
   >(null);
   const replacePanelId = useId();
+  const refreshNoteId = useId();
   // A move completes and re-enables controls (or closes the panel on success):
   // focus returns to Save on retry, Replace… while marked rows remain, or
   // the result line when the toggle is gone.
@@ -1603,15 +1604,26 @@ export function PrefixManager({
     <div className="mt-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
+          <Name id={refreshNoteId}>{refreshNote}</Name>
           <Button
             type="button"
             variant="outline"
             disabled={replaceBlocked}
             onClick={() => void refresh()}
-            title="Updates route state only: nothing is removed and annotations stay. A network the registry no longer announces turns inactive and leaves the next published feed. If the registry announces nothing, you are asked to confirm first."
+            className="p-0"
+            aria-describedby={refreshNoteId}
           >
-            {syncing ? <Spinner /> : <RefreshCw aria-hidden="true" />}
-            {syncing ? "Refreshing…" : "Refresh from registry"}
+            {/* It fills the button, for the pointer to find its title. Under a
+                title the browser translates once, so with other words it is
+                another element. */}
+            <span
+              key={String(syncing)}
+              title={refreshNote}
+              className="flex h-full items-center gap-2 px-2.5"
+            >
+              {syncing ? <Spinner /> : <RefreshCw aria-hidden="true" />}
+              <span>{syncing ? "Refreshing…" : "Refresh from registry"}</span>
+            </span>
           </Button>
         </div>
         <div className="flex items-center gap-2">
@@ -1645,7 +1657,7 @@ export function PrefixManager({
         aria-live="polite"
         className={cn(liveLine, syncFailed && "text-destructive")}
       >
-        {syncMessage}
+        <Words>{syncMessage}</Words>
       </p>
       {syncFailed ? (
         <div className="flex flex-wrap items-center gap-3">
@@ -1665,7 +1677,7 @@ export function PrefixManager({
 
       {candidate ? (
         <div className="space-y-3 rounded-[12px] bg-plus-wash p-4 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--draft)_35%,transparent)]">
-          <p className="text-[13px] leading-[1.5]">
+          <Words as="p" className="text-[13px] leading-[1.5]">
             <span className="font-medium">
               The registry announces nothing for this ASN.
             </span>{" "}
@@ -1676,12 +1688,12 @@ export function PrefixManager({
             </span>{" "}
             inactive and keeps every annotation; networks that are announced
             again later come back on the same row.
-          </p>
-          <p className={noteText}>
+          </Words>
+          <Words as="p" className={noteText}>
             {candidateExpired
               ? "This confirmation has expired. Refresh from the registry to start again."
               : `This confirmation expires in ${remainingText(candidate.expiresAt, now)}.`}
-          </p>
+          </Words>
           <div className="flex flex-wrap gap-3">
             <Button
               type="button"
@@ -1701,21 +1713,21 @@ export function PrefixManager({
             </Button>
           </div>
           <p role="status" aria-live="polite" className={liveLine}>
-            {candidateMessage}
+            <Words>{candidateMessage}</Words>
           </p>
         </div>
       ) : candidateMessage ? (
         <p role="status" aria-live="polite" className={liveLine}>
-          {candidateMessage}
+          <Words>{candidateMessage}</Words>
         </p>
       ) : null}
 
       <p
         role="status"
         aria-live="polite"
-        className={cn(floatLine, "-translate-y-[calc(100%+2px)]")}
+        className={cn(floatLine, "shift-above")}
       >
-        {message}
+        <Words>{message}</Words>
       </p>
 
       <div ref={listArea}>
@@ -1731,11 +1743,9 @@ export function PrefixManager({
               {/* The count is the server's (routed prefixes); Replace…
                   follows the marked rows on screen, inactive ones too, so it
                   stays when the count is 0 or could not be read. */}
-              {retiredLine ? (
-                <p className="text-[12px] text-muted-foreground">
-                  {retiredLine}
-                </p>
-              ) : null}
+              <Words as="p" className="text-[12px] text-muted-foreground">
+                {retiredLine}
+              </Words>
               {retiredGroups.length > 0 ? (
                 <Button
                   ref={replaceToggle}
@@ -1803,7 +1813,7 @@ export function PrefixManager({
           tabIndex={-1}
           className={cn(liveLine, "mb-2 break-words outline-none")}
         >
-          {replaceMessage}
+          <Words>{replaceMessage}</Words>
         </p>
         {prefixes === null || !dictionariesRead ? (
           <p className={loadingLine}>
@@ -1983,7 +1993,7 @@ export function PrefixManager({
       </div>
 
       <p role="status" aria-live="polite" className={liveLine}>
-        {locationMessage}
+        <Words>{locationMessage}</Words>
       </p>
 
       {nextAfter === null ? null : (

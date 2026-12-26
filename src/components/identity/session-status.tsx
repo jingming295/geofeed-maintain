@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ledgerFocus } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
+import { Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
 const plainLink = cn("rounded-sm underline", ledgerFocus);
@@ -61,7 +62,7 @@ export function SessionStatus() {
         role="status"
         className="text-[13px] leading-[1.5] text-muted-foreground"
       >
-        {message}
+        <Words>{message}</Words>
       </p>
       <Button disabled={busy} onClick={logout}>
         {busy ? "Signing out…" : "Sign out"}

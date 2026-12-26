@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import type { OperatorLogEvent } from "@/infra/db/overview";
 import { OperatorLogFresh } from "@/components/app/operator-log-fresh";
+import { Name, Words } from "@/components/ui/words";
 
 /*
  * Operator log (story 8.8; EXPERIENCE · Component Patterns · Operator log,
@@ -61,19 +62,20 @@ function LogRow({ event, today }: { event: OperatorLogEvent; today: string }) {
       : event.kind === "signin" && event.method !== null
         ? event.method
         : null;
+  const when = (utcDay(event.at) === today ? logTime : logDay).format(event.at);
   return (
     <li
       data-log-id={event.id}
       className="relative grid grid-cols-[44px_64px_1fr] gap-x-3 border-t border-border/60 py-2.5 first:border-t-0 first:pt-1"
     >
+      {/* Drawn anew when the day is over, and its `title` with it. */}
       <time
+        key={when}
         dateTime={event.at.toISOString()}
         title={`${logFull.format(event.at)} UTC`}
         className="tabular-nums text-muted-foreground"
       >
-        {utcDay(event.at) === today
-          ? logTime.format(event.at)
-          : logDay.format(event.at)}
+        {when}
       </time>
       <span className={event.kind === "publish" ? "text-primary" : ""}>
         {event.kind === "publish" ? "publish" : "sign-in"}
@@ -101,7 +103,8 @@ export function OperatorLog({
 }) {
   const today = utcDay(new Date());
   return (
-    <section aria-label="Operator log" className="min-w-0">
+    <section aria-labelledby="log-name" className="min-w-0">
+      <Name id="log-name">Operator log</Name>
       <h2 className="text-[13px] font-semibold">Log</h2>
       {failed ? (
         <p className="mt-3 text-[12.5px] text-muted-foreground">
@@ -128,9 +131,9 @@ export function OperatorLog({
                     aria-hidden="true"
                     className="size-3.5 group-open:rotate-90"
                   />
-                  <span className="group-open:hidden">
+                  <Words className="group-open:hidden">
                     Show {events.length - foldAfter} earlier
-                  </span>
+                  </Words>
                   <span className="hidden group-open:inline">Show fewer</span>
                 </summary>
                 <ol start={foldAfter + 1} className="mt-2">
