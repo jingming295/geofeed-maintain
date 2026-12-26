@@ -2113,6 +2113,26 @@ async function main() {
         [again[0], again[1] !== "nothing", again[2]],
         ["host", true, "edit"],
       );
+
+      // The page also refreshes itself, after a save for one. Edit is pressed
+      // here in the drawing that brings new settings, before its effects ran.
+      await saved({ username: "refreshed" });
+      await page.evaluate(`new Promise((resolve) => {
+        const form = document.querySelector("main form");
+        new MutationObserver((changes, watch) => {
+          if (!form.textContent.includes("refreshed")) return;
+          watch.disconnect();
+          form.querySelector('[data-at="edit"]').click();
+          resolve();
+        }).observe(form, { subtree: true, childList: true, characterData: true });
+        window.next.router.refresh();
+      })`);
+      const refreshed = await still(page);
+      same(
+        "and pressed just as a refresh brings new settings, it opens on the server with them",
+        [refreshed.focus, refreshed.rows.Username],
+        ["host", "[refreshed]"],
+      );
       await page.context().close();
     });
 

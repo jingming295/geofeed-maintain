@@ -363,11 +363,14 @@ export function EmailSettingsPage({
   useEffect(() => {
     const wanted = focusNext.current;
     if (!wanted || state.busy !== null) return;
-    focusNext.current = null;
     const element = card.current?.querySelector<HTMLElement>(
       `[data-at="${wanted.at}"]`,
     );
-    element?.focus();
+    // Not there yet: this belongs to an earlier drawing and runs late, after a
+    // button was pressed. The drawing that was asked for brings the element.
+    if (!element) return;
+    focusNext.current = null;
+    element.focus();
     if (wanted.select && element instanceof HTMLInputElement) element.select();
   }, [state]);
 
