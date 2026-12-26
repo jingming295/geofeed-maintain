@@ -55,7 +55,8 @@ export type ShellNavItem = { href: string; label: string };
  * (`components/app/unfold.tsx`, a grid row's height with a fade, in Tailwind
  * classes there). Under prefers-reduced-motion
  * everything inside `.ledger` drops to 0ms (the sidebar switches instantly,
- * a panel opens or goes at once).
+ * a panel opens or goes at once), except one wait: the quarter of a second
+ * before the draft card dims (`components/app/pending-diff-card.tsx`).
  *
  * The page turn (`PageTurn`): the old sheet leaves in 40ms, the new one arrives
  * in 90ms a beat later, so the two never read as a double exposure. The sidebar

@@ -429,17 +429,10 @@ async function main() {
     /* ---- the site and the browser ---- */
 
     const key = randomBytes(32).toString("base64");
-    // The Overview waits for its data for a quarter of a second
-    // (`WHOLE_PAGE_WAIT_MS`); later than that it is drawn as another page, where
-    // nothing keeps the focus. Here it waits, however busy the machine is.
-    const patient = `const wait = setTimeout;
-      globalThis.setTimeout = (act, ms, ...more) =>
-        wait(act, ms === 250 ? 60_000 : ms, ...more);`;
     server = spawn(process.execPath, [".next/standalone/server.js"], {
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
-        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(patient)}`,
         NODE_ENV: "production",
         PG_DATABASE_URL: url.toString(),
         IDENTITY_ORIGIN: `https://localhost:${port}`,

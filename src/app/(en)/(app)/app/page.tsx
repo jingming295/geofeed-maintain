@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
-import { Suspense, ViewTransition } from "react";
 import {
   AddressLegend,
   AddressStrip,
@@ -15,6 +14,7 @@ import {
 } from "@/components/app/page-header";
 import { PendingDiffCard } from "@/components/app/pending-diff-card";
 import { OperatorLog } from "@/components/app/operator-log";
+import { OverviewArrival } from "@/components/app/overview-arrival";
 import { overviewHint } from "@/components/app/record-hints";
 import { RowSync } from "@/components/app/row-sync";
 import {
@@ -77,14 +77,15 @@ function plural(
  * How long the page holds for its data before letting the loading line stream.
  * Within it the page arrives whole, in one turn; past it the shell and a readable
  * loading state go first (story 8.3: "Loading overview…", never 0, never fake).
+ * That is how the view opens; once open it changes in place, however long an
+ * answer takes (`OverviewArrival`).
  */
 const WHOLE_PAGE_WAIT_MS = 250;
 
 /*
- * The page gate redirects before anything renders. Ready in time, the body renders
- * outside any Suspense boundary, because a new boundary always commits its
- * fallback first, however ready its content is. Both reads are cached per request
- * and the body reports their failures: here a failed read only ends the wait.
+ * The page gate redirects before anything renders. Both reads are cached per
+ * request and the body reports their failures: here a failed read only ends the
+ * wait.
  */
 export default async function Page({
   searchParams,
@@ -108,21 +109,9 @@ export default async function Page({
     <section className="space-y-12">
       {/* Once per view, toggle or not: a remembered Location lives on. */}
       <StripOrderRenewal />
-      {ready ? (
+      <OverviewArrival late={!ready}>
         <OverviewBody draft={draft} order={order} />
-      ) : (
-        <Suspense
-          fallback={
-            <p aria-busy="true" className="text-[13px] text-muted-foreground">
-              Loading overview…
-            </p>
-          }
-        >
-          <ViewTransition enter="ledger-reveal" default="none">
-            <OverviewBody draft={draft} order={order} />
-          </ViewTransition>
-        </Suspense>
-      )}
+      </OverviewArrival>
     </section>
   );
 }

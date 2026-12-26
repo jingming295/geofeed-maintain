@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import type { PendingDiffView } from "@/infra/db/pending-diff";
 import { FeedUrlCopy } from "@/components/app/feed-url-copy";
+import { LinkWaiting } from "@/components/app/link-waiting";
 import { PendingDiffActions } from "@/components/app/pending-diff-actions";
 import { Name, Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
@@ -70,8 +71,16 @@ export function publishOffer(
   };
 }
 
+/*
+ * The white card. While another draft is on its way the old one stays, and dims
+ * the way a sheet does that is being left (`app-shell.tsx`), but only once a
+ * quarter of a second has passed since the press, as long as the page itself
+ * waits before it says "Loading overview…". That is a wait and not a motion, so
+ * it holds under reduced motion too (`!`). The line above the card never dims:
+ * the focus is there, on the arrow, and its ring has to stay as strong as it is.
+ */
 const cardFrame =
-  "relative mt-3 overflow-hidden rounded-[12px] bg-card shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)]";
+  "relative mt-3 overflow-hidden rounded-[12px] bg-card shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] transition-opacity duration-[80ms] ease-[cubic-bezier(0.2,0,0,1)] group-has-[[data-waiting]]/pending:opacity-60 group-has-[[data-waiting]]/pending:delay-[250ms]!";
 
 const number = (value: number): string => value.toLocaleString("en-US");
 
@@ -143,6 +152,7 @@ function DraftSwitcher({
       >
         <Name id="previous-draft">{`Previous draft: AS${prev}`}</Name>
         <ChevronLeft aria-hidden="true" className="size-3.5" />
+        <LinkWaiting />
       </Link>
       <Words className="tabular-nums">
         {index + 1} of {list.length} drafts
@@ -155,6 +165,7 @@ function DraftSwitcher({
       >
         <Name id="next-draft">{`Next draft: AS${next}`}</Name>
         <ChevronRight aria-hidden="true" className="size-3.5" />
+        <LinkWaiting />
       </Link>
     </>
   );
@@ -327,7 +338,7 @@ export function PendingDiffCard({
       // `min-w-0` lets the grid column shrink under the public URL line's
       // nowrap min-content (EXPERIENCE · State Patterns: <768px no horizontal
       // scroll); without it one mono URL stretches the whole page wide.
-      className="min-w-0 scroll-mt-6 focus:outline-none"
+      className="group/pending min-w-0 scroll-mt-6 focus:outline-none"
     >
       <Name id="pending-name">Pending publish</Name>
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
