@@ -14,6 +14,13 @@ export const frame: FrameWords = {
   },
   register: "Create account",
   signIn: "Sign in",
+  guides: "Guides",
+  article: {
+    allGuides: "All guides",
+    inThisGuide: "In this guide",
+    sources: "Sources",
+    keepReading: "Keep reading",
+  },
   footer: {
     who: (
       <>

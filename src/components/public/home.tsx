@@ -1,23 +1,28 @@
 import type { ReactNode } from "react";
-import { ArrowRight } from "lucide-react";
 import { inlineLink } from "@/components/app/page-header";
 import { PublicStrip } from "@/components/public/address-strip";
 import { DemoBand } from "@/components/public/demo";
 import { doors, PublicFrame } from "@/components/public/frame";
+import { GuideList } from "@/components/public/guides";
+import { RegisterLink } from "@/components/public/register-link";
 import { Sheet, SheetLine } from "@/components/public/sheet";
+import { TextLink } from "@/components/public/text-link";
 import { wide } from "@/components/public/wide";
-import { buttonVariants } from "@/components/ui/button-variants";
 import { Words, type Blocks } from "@/components/ui/words";
 import { announcedBlocks, demoNetwork, registryEntry } from "@/content/demo";
-import { pageVersion, type PublicLanguage } from "@/content/public-pages";
+import {
+  pageUrl,
+  pageVersion,
+  type PublicLanguage,
+} from "@/content/public-pages";
 import type { HomeWords } from "@/content/words";
 import { cn } from "@/lib/utils";
 
 /*
  * The landing page (DESIGN.md "公开页 · Public pages"): what goes wrong for the
  * reader's customers, a demonstration of putting it right, the two steps a real
- * network adds, what to expect, and the way in once more. Drawn whole on the
- * server; every word comes from `src/content/`.
+ * network adds, what to expect, the guides, and the way in once more. Drawn
+ * whole on the server; every word comes from `src/content/`.
  */
 export function HomePage({
   language,
@@ -29,6 +34,7 @@ export function HomePage({
   words: HomeWords;
 }) {
   const { hero, demo, steps, rows, end } = words;
+  const { guides } = doors(language, origin);
   const doorsHere = <Doors language={language} origin={origin} />;
   return (
     <PublicFrame id="home" language={language} origin={origin}>
@@ -71,7 +77,13 @@ export function HomePage({
                 </CardLine>
               </DataCard>
             </MoreStep>
-            <MoreStep words={steps.last}>
+            <MoreStep
+              words={steps.last}
+              more={{
+                label: steps.last.how,
+                href: pageUrl(origin, "register-geofeed", language),
+              }}
+            >
               <DataCard
                 head={[
                   <Strong key="block">{announcedBlocks[2]}</Strong>,
@@ -100,8 +112,14 @@ export function HomePage({
               rows.back,
               rows.codes,
               rows.several,
-              rows.decide,
-            ].map(({ title, text }) => (
+              {
+                ...rows.decide,
+                more: {
+                  label: rows.decide.wait,
+                  href: pageUrl(origin, "ip-wrong-country", language, "wait"),
+                },
+              },
+            ].map(({ title, text, more }: Titled) => (
               <li
                 key={title}
                 className="grid items-baseline gap-x-12 gap-y-1 border-t border-border pb-[17px] pt-4 last:border-b md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] md:pb-5 md:pt-[19px]"
@@ -110,11 +128,14 @@ export function HomePage({
                   {title}
                 </h3>
                 <p className="text-pretty text-[16px] leading-[1.6] text-muted-foreground">
-                  {text}
+                  <TextAndMore text={text} more={more} />
                 </p>
               </li>
             ))}
           </ul>
+        </Section>
+        <Section id="guides" heading={guides.label}>
+          <GuideList language={language} origin={origin} />
         </Section>
       </div>
       <section aria-labelledby="start" className="pt-16 md:pt-[104px]">
@@ -160,16 +181,7 @@ function Doors({
   const { register, signIn } = doors(language, origin);
   return (
     <div className="flex flex-wrap items-center gap-x-[18px] gap-y-2 md:gap-x-[22px] md:gap-y-2.5">
-      <a
-        href={register.href}
-        className={cn(
-          buttonVariants(),
-          "h-12 px-5 text-[16px] has-[>svg]:px-5 md:h-11",
-        )}
-      >
-        <span>{register.label}</span>
-        <ArrowRight aria-hidden="true" className="size-[18px]" />
-      </a>
+      <RegisterLink {...register} />
       <a
         href={signIn.href}
         className={cn(
@@ -196,7 +208,7 @@ function Section({
     <section aria-labelledby={id} className="pt-[58px] md:pt-[92px]">
       <h2
         id={id}
-        className="mb-[18px] text-balance text-[27px] font-medium leading-[1.2] tracking-[-0.032em] md:mb-7 md:text-[34px] [&:lang(zh)]:tracking-[-0.01em]"
+        className="mb-[18px] scroll-mt-8 text-balance text-[27px] font-medium leading-[1.2] tracking-[-0.032em] md:mb-7 md:text-[34px] [&:lang(zh)]:tracking-[-0.01em]"
       >
         <Phrases text={heading} />
       </h2>
@@ -208,9 +220,11 @@ function Section({
 /** One of the two steps a real network adds: a sentence, and what it looks like. */
 function MoreStep({
   words,
+  more,
   children,
 }: {
-  words: { when: string; title: string; text: string };
+  words: Titled & { when: string };
+  more?: More;
   children: ReactNode;
 }) {
   return (
@@ -222,11 +236,25 @@ function MoreStep({
         {words.title}
       </h3>
       <p className="mb-5 mt-2 max-w-[31em] text-pretty text-[16px] leading-[1.6] text-muted-foreground">
-        {words.text}
+        <TextAndMore text={words.text} more={more} />
       </p>
       {/* The two sheets end on the same line, however long the sentences are. */}
       <div className="mt-auto">{children}</div>
     </li>
+  );
+}
+
+type More = { label: string; href: string };
+type Titled = { title: string; text: string; more?: More };
+
+/** A text, and the link to more about it; in Chinese no space comes between. */
+function TextAndMore({ text, more }: { text: string; more?: More }) {
+  if (!more) return <span>{text}</span>;
+  return (
+    <>
+      <span>{/。$/.test(text) ? text : `${text} `}</span>
+      <TextLink href={more.href}>{more.label}</TextLink>
+    </>
   );
 }
 

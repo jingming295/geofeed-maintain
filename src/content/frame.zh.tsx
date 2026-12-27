@@ -14,6 +14,13 @@ export const frame: FrameWords = {
   },
   register: "注册账号",
   signIn: "登录",
+  guides: "说明文章",
+  article: {
+    allGuides: "全部文章",
+    inThisGuide: "这篇讲什么",
+    sources: "依据",
+    keepReading: "接着看",
+  },
   footer: {
     who: (
       <>

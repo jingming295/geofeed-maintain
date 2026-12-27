@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
+import type { Article } from "@/components/public/article";
 import type { City, Country } from "./demo";
+import type { GuideId } from "./public-pages";
 
 /*
  * The words the public pages are made of, slot by slot. Each language fills
- * them in a file of its own (`frame.<language>.tsx`, `home.<language>.tsx`), and
- * the types keep every one of them complete. No word of these pages is written
- * anywhere else, so new wording is a change of `src/content/` alone.
+ * them in files of its own (`frame.<language>.tsx`, `home.<language>.tsx`,
+ * `guides.<language>.tsx`), and the types keep every one of them complete. No
+ * word of these pages is written anywhere else, so new wording is a change of
+ * `src/content/` alone.
  */
 
 /** The header, the footer and the two buttons, on every public page. */
@@ -21,6 +24,18 @@ export type FrameWords = {
   };
   register: string;
   signIn: string;
+  /** The guides together: the header's link, and the landing page's section. */
+  guides: string;
+  /** What stands around an article's own words. */
+  article: {
+    /** A guide's way back to that section. */
+    allGuides: string;
+    /** What a guide's contents are called. */
+    inThisGuide: string;
+    sources: string;
+    /** Over the other guides, at the end of one. */
+    keepReading: string;
+  };
   footer: { who: ReactNode; issues: ReactNode; mail: ReactNode; code: string };
 };
 
@@ -72,7 +87,8 @@ export type HomeWords = {
   steps: {
     heading: string;
     first: Titled & { when: string; count: string; rest: string };
-    last: Titled & { when: string; example: string };
+    /** `how` is the link after the text, to the guide about registries. */
+    last: Titled & { when: string; how: string; example: string };
   };
   rows: {
     heading: string;
@@ -81,7 +97,21 @@ export type HomeWords = {
     back: Titled;
     codes: Titled;
     several: Titled;
-    decide: Titled;
+    /** `wait` is the link after the text, to the guide's part about waiting. */
+    decide: Titled & { wait: string };
   };
   end: { heading: string; need: string };
+};
+
+/** Where a guide's own links go, whole addresses in the guide's language. */
+export type GuideLinks = {
+  guide: (id: GuideId, section?: string) => string;
+  register: { label: string; href: string };
+};
+
+/** One guide. Its H1 is in the list of pages (`public-pages.ts`). */
+export type GuideWords = {
+  /** The line under its title wherever the guides are listed. */
+  summary: string;
+  article: (links: GuideLinks) => Article;
 };

@@ -99,6 +99,7 @@ export const home: HomeWords = {
       when: "At the end",
       title: "Add the link at your registry",
       text: "You add it at RIPE, APNIC, ARIN, or wherever your blocks are registered, not here. From there, location databases and websites can find your file.",
+      how: "How to do it at each registry",
       example: "at RIPE, for example",
     },
   },
@@ -127,6 +128,7 @@ export const home: HomeWords = {
     decide: {
       title: "Websites decide for themselves",
       text: "The standard recommends reading your file about once a week and lets any reader treat it as a hint. Some location databases go by their own measurements first and look into it when your file disagrees.",
+      wait: "How long it takes",
     },
   },
   end: {

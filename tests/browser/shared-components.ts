@@ -358,7 +358,8 @@ async function main() {
     // An address nobody made, a record nobody has, and the public pages while
     // they are closed.
     const unknownRecord = `/manage/asns/${randomUUID()}`;
-    const notThere = ["/no-such-page", unknownRecord, "/zh"];
+    const closedGuide = "/guides/what-is-a-geofeed";
+    const notThere = ["/no-such-page", unknownRecord, "/zh", closedGuide];
     // `beside`: another tab of that page's browser, and signed in as it is.
     const open = async (
       token: string | null,
@@ -2950,6 +2951,7 @@ async function main() {
         ["(en)/identity/(shell)/mfa/page.tsx", "/identity/mfa", null, "button", "Set up an authenticator app"],
         ["(en)/identity/(shell)/status/page.tsx", "/identity/status", holder.token, "link", "Sign in"],
         ["(en)/(app)/not-found.tsx", unknownRecord, owner.token, "link", "Back to home"],
+        ["(en)/not-found.tsx", closedGuide, null, "link", "Back to home"],
         ["(zh)/not-found.tsx", "/zh", null, "link", "Back to home"],
         ["global-not-found.tsx", "/no-such-page", null, "link", "Back to home"],
       ];
@@ -2962,13 +2964,14 @@ async function main() {
         ["(zh)/zh/page.tsx", "/zh", null, "link", "注册账号"],
         ["(zh)/zh/page.tsx", "/zh", null, "link", "登录", 390],
         ["(zh)/zh/page.tsx", "/zh", null, "button", "新加坡", 390],
+        ["(en)/guides/[slug]/page.tsx", "/guides/ip-wrong-country", null, "link", "All guides"],
+        ["(en)/guides/[slug]/page.tsx", "/guides/register-geofeed", null, "link", "Create account", 390],
+        ["(zh)/zh/guides/[slug]/page.tsx", "/zh/guides/what-is-a-geofeed", null, "link", "全部文章"],
+        ["(zh)/zh/guides/[slug]/page.tsx", "/zh/guides/geofeed-format", null, "link", "注册账号", 390],
       ];
       const listed = [...visits, ...whenOpen].map(([file]) => file);
       const unlisted = readdirSync("src/app", { encoding: "utf8", recursive: true })
         .filter((file) => /(^|\/)(page|(global-)?(not-found|error))\.tsx$/.test(file))
-        // The same page as `(zh)/not-found.tsx`; no address leads to it until an
-        // English public page other than `/` can be closed (epic 11).
-        .filter((file) => file !== "(en)/not-found.tsx")
         .filter((file) => !listed.includes(file));
       check("every page file is on the Tab list", unlisted.length === 0, unlisted);
 

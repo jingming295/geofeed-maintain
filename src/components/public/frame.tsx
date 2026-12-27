@@ -8,7 +8,7 @@ import { frame as english } from "@/content/frame.en";
 import { frame as chinese } from "@/content/frame.zh";
 import {
   languages,
-  pageVersion,
+  pageUrl,
   pageVersions,
   siteUrl,
   type PublicLanguage,
@@ -18,15 +18,22 @@ import { siteFacts } from "@/content/site-facts";
 import type { FrameWords } from "@/content/words";
 import { cn } from "@/lib/utils";
 
-const frames: Record<PublicLanguage, FrameWords> = {
+/** The words around every public page, in each language. */
+export const frames: Record<PublicLanguage, FrameWords> = {
   en: english,
   zh: chinese,
 };
 
-/** The two ways into the site, in this language's words. */
+/** Where the public pages lead, in this language's words. */
 export function doors(language: PublicLanguage, origin: string) {
-  const { register, signIn } = frames[language];
+  const { guides, register, signIn } = frames[language];
   return {
+    // The landing page's section, which lists them: they have no page of their
+    // own.
+    guides: {
+      label: guides,
+      href: pageUrl(origin, "home", language, "guides"),
+    },
     register: { label: register, href: siteUrl(origin, "/identity/register") },
     // Straight to the application: it sends whoever is not signed in to sign
     // in, and a reader who is signed in never meets the form again.
@@ -36,6 +43,7 @@ export function doors(language: PublicLanguage, origin: string) {
 
 // On a phone everything that can be pressed is 44px high.
 const phoneTarget = "max-md:inline-flex max-md:min-h-11 max-md:items-center";
+const headerLink = cn("rounded-sm hover:text-foreground", ledgerFocus);
 
 /*
  * What every public page shares (DESIGN.md "公开页"): the way past the header
@@ -56,9 +64,9 @@ export function PublicFrame({
   children: ReactNode;
 }) {
   const { label, footer } = frames[language];
-  const { register, signIn } = doors(language, origin);
+  const { guides, register, signIn } = doors(language, origin);
   const { sourceUrl } = siteFacts();
-  const home = siteUrl(origin, pageVersion("home", language).path);
+  const home = pageUrl(origin, "home", language);
   const brand = (className?: string) => (
     <a
       href={home}
@@ -104,28 +112,23 @@ export function PublicFrame({
           aria-label={label.header}
           className="flex items-center gap-1 text-[15px] text-muted-foreground max-md:-mr-2.5 md:gap-[26px]"
         >
+          <a href={guides.href} className={cn(headerLink, "max-md:hidden")}>
+            {guides.label}
+          </a>
           {others.map((version) => (
             <a
               key={version.language}
               href={siteUrl(origin, version.path)}
               lang={languages[version.language].tag}
               hrefLang={languages[version.language].tag}
-              className={cn(
-                "rounded-sm hover:text-foreground max-md:px-2.5",
-                phoneTarget,
-                ledgerFocus,
-              )}
+              className={cn(headerLink, "max-md:px-2.5", phoneTarget)}
             >
               {languages[version.language].name}
             </a>
           ))}
           <a
             href={signIn.href}
-            className={cn(
-              "rounded-sm hover:text-foreground max-md:px-2.5",
-              phoneTarget,
-              ledgerFocus,
-            )}
+            className={cn(headerLink, "max-md:px-2.5", phoneTarget)}
           >
             {signIn.label}
           </a>

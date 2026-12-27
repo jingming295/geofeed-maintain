@@ -92,6 +92,7 @@ export const home: HomeWords = {
       when: "最后",
       title: "把链接填到登记机构",
       text: "这步要你自己去 RIPE、APNIC、ARIN 等登记地址的地方填，不在这里。填好后，位置数据库和网站就能找到你的文件。",
+      how: "每一家怎么填",
       example: "以 RIPE 为例",
     },
   },
@@ -120,6 +121,7 @@ export const home: HomeWords = {
     decide: {
       title: "用不用，由网站自己定",
       text: "标准建议大约每周来读一次，也允许它们只把文件当参考。有的位置数据库会先按自己的测量来，和你的文件对不上时再核查。",
+      wait: "要等多久",
     },
   },
   end: {

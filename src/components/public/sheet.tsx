@@ -4,9 +4,10 @@ import { cn } from "@/lib/utils";
 
 /*
  * A sheet of data (DESIGN.md "公开页 · Sheet"): what it is, on a sunken head,
- * and its lines below. The type is as large as fits the sheet's own width, up to
- * the size the caller asks for, so the longest line stays whole on a phone; if a
- * reader's own font is wider still, the sheet scrolls and the page does not.
+ * and its lines below. On the landing page the type is as large as fits the
+ * sheet's own width, up to the size the caller asks for, so the longest line
+ * stays whole on a phone; if a reader's own font is wider still, the sheet
+ * scrolls and the page does not. An article's lines need no head, and break.
  */
 export function Sheet({
   head,
@@ -14,7 +15,7 @@ export function Sheet({
   children,
 }: {
   /** What the sheet shows, left, and a word about it, right. */
-  head: [ReactNode, ReactNode];
+  head?: [ReactNode, ReactNode];
   className?: string;
   children: Blocks;
 }) {
@@ -25,10 +26,12 @@ export function Sheet({
         className,
       )}
     >
-      <p className="flex h-9 items-center justify-between gap-1 whitespace-nowrap border-b border-border bg-muted px-[13px] text-[min(12px,4cqw)] leading-none text-muted-foreground">
-        <span>{head[0]}</span>
-        <span>{head[1]}</span>
-      </p>
+      {head ? (
+        <p className="flex h-9 items-center justify-between gap-1 whitespace-nowrap border-b border-border bg-muted px-[13px] text-[min(12px,4cqw)] leading-none text-muted-foreground">
+          <span>{head[0]}</span>
+          <span>{head[1]}</span>
+        </p>
+      ) : null}
       {children}
     </div>
   );

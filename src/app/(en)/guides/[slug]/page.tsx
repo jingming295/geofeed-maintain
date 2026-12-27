@@ -1,0 +1,22 @@
+import "server-only";
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { GuidePage } from "@/components/public/guides";
+import { guideAt } from "@/content/public-pages";
+import { loadPublicSite, publicMetadata } from "@/server/public-site";
+
+type Props = { params: Promise<{ slug: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const id = guideAt((await params).slug);
+  return id ? publicMetadata(id, "en") : {};
+}
+
+// A guide in English. Which ones there are, and at what address, the list of
+// public pages says; any other address is as unknown as while they are closed.
+export default async function EnglishGuide({ params }: Props) {
+  const site = await loadPublicSite();
+  const id = guideAt((await params).slug);
+  if (!site.open || !id) notFound();
+  return <GuidePage id={id} language="en" origin={site.origin} />;
+}

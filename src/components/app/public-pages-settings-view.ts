@@ -10,12 +10,12 @@ import type { ApiCall } from "@/lib/client/api";
 /** The section's label, and the switch's name. */
 export const publicPagesName = "Public pages";
 
-export const publicPagesRow = "Show the home page to everyone.";
+export const publicPagesRow = "Show the home page and guides to everyone.";
 
 /** What visitors get while the switch stands like this. */
 export const publicPagesNote = (on: boolean): string =>
   on
-    ? "Anyone can read it, and search engines can list it. You’re signed in, so the home page sends you to the app; use a private window to see it."
+    ? "Anyone can read them, and search engines can list them. You’re signed in, so the home page sends you to the app; use a private window to see it."
     : "Visitors to the home page go straight to sign in.";
 
 export const switchFailed = "Couldn’t change it. Nothing changed.";

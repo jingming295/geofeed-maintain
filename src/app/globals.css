@@ -24,6 +24,9 @@
 @utility shift-none {
   translate: 0 0;
 }
+@utility shift-ahead {
+  translate: 3px 0;
+}
 /* Heard, never seen, for words that change: `sr-only` clips its box away, and
    there Chrome leaves new words untranslated too. */
 @utility heard-only {
