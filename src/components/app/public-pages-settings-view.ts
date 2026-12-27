@@ -10,7 +10,8 @@ import type { ApiCall } from "@/lib/client/api";
 /** The section's label, and the switch's name. */
 export const publicPagesName = "Public pages";
 
-export const publicPagesRow = "Show the home page and guides to everyone.";
+export const publicPagesRow =
+  "Show the home page, guides, privacy notice and terms to everyone.";
 
 /** What visitors get while the switch stands like this. */
 export const publicPagesNote = (on: boolean): string =>

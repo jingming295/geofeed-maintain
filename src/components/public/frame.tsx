@@ -5,14 +5,18 @@ import { footerLink } from "@/components/public/footer-link";
 import { wide } from "@/components/public/wide";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { frame as english } from "@/content/frame.en";
+import { frame as malay } from "@/content/frame.ms";
 import { frame as chinese } from "@/content/frame.zh";
 import {
   languages,
+  legalIds,
+  otherVersions,
   pageUrl,
-  pageVersions,
+  pageVersion,
   siteUrl,
   type PublicLanguage,
   type PublicPageId,
+  type PublicPageVersion,
 } from "@/content/public-pages";
 import { siteFacts } from "@/content/site-facts";
 import type { FrameWords } from "@/content/words";
@@ -22,23 +26,64 @@ import { cn } from "@/lib/utils";
 export const frames: Record<PublicLanguage, FrameWords> = {
   en: english,
   zh: chinese,
+  ms: malay,
 };
+
+/** The language of the page a link leads to, where the reader's has none. */
+function foreign(id: PublicPageId, language: PublicLanguage) {
+  const { language: there } = pageVersion(id, language);
+  return there === language ? undefined : languages[there].tag;
+}
 
 /** Where the public pages lead, in this language's words. */
 export function doors(language: PublicLanguage, origin: string) {
-  const { guides, register, signIn } = frames[language];
+  const { guides, register, signIn, legal } = frames[language];
+  const hrefLang = foreign("home", language);
   return {
+    home: {
+      label: legal.home,
+      href: pageUrl(origin, "home", language),
+      hrefLang,
+    },
     // The landing page's section, which lists them: they have no page of their
     // own.
     guides: {
       label: guides,
       href: pageUrl(origin, "home", language, "guides"),
+      hrefLang,
     },
-    register: { label: register, href: siteUrl(origin, "/identity/register") },
+    register: {
+      label: register,
+      href: siteUrl(origin, "/identity/register"),
+      hrefLang,
+    },
     // Straight to the application: it sends whoever is not signed in to sign
     // in, and a reader who is signed in never meets the form again.
-    signIn: { label: signIn, href: siteUrl(origin, "/app") },
+    signIn: { label: signIn, href: siteUrl(origin, "/app"), hrefLang },
   };
+}
+
+/** The same page in another language, by the name it has for itself. */
+export function LanguageLink({
+  origin,
+  version: { language, path },
+  className,
+}: {
+  origin: string;
+  version: PublicPageVersion & { language: PublicLanguage };
+  className: string;
+}) {
+  const { tag, name } = languages[language];
+  return (
+    <a
+      href={siteUrl(origin, path)}
+      lang={tag}
+      hrefLang={tag}
+      className={cn(ledgerFocus, className)}
+    >
+      {name}
+    </a>
+  );
 }
 
 // On a phone everything that can be pressed is 44px high.
@@ -64,12 +109,12 @@ export function PublicFrame({
   children: ReactNode;
 }) {
   const { label, footer } = frames[language];
-  const { guides, register, signIn } = doors(language, origin);
+  const { home, guides, register, signIn } = doors(language, origin);
   const { sourceUrl } = siteFacts();
-  const home = pageUrl(origin, "home", language);
   const brand = (className?: string) => (
     <a
-      href={home}
+      href={home.href}
+      hrefLang={home.hrefLang}
       aria-label={label.home}
       className={cn(
         "inline-flex items-center gap-2.5 rounded-sm text-[15px] font-semibold tracking-[-0.015em] text-foreground",
@@ -85,9 +130,9 @@ export function PublicFrame({
       </span>
     </a>
   );
-  const others = pageVersions(id).filter(
-    (version) => version.language !== language,
-  );
+  const { around: others } = otherVersions(id, language);
+  // With two languages to choose from, the header is wider than a phone.
+  const inTwoRows = others.length > 1;
   return (
     // `clip`, not `hidden`: hidden would make this the scroll container, and
     // nothing in the page could stay in view while the window scrolls.
@@ -105,35 +150,43 @@ export function PublicFrame({
         className={cn(
           wide,
           "flex items-center justify-between gap-4 pt-3.5 md:pt-6",
+          inTwoRows && "max-md:flex-col max-md:items-start max-md:gap-0",
         )}
       >
         {brand()}
         <nav
           aria-label={label.header}
-          className="flex items-center gap-1 text-[15px] text-muted-foreground max-md:-mr-2.5 md:gap-[26px]"
+          className={cn(
+            "flex items-center gap-1 text-[15px] text-muted-foreground md:gap-[26px]",
+            // Their letters, not the room around them, stand on the margin.
+            inTwoRows ? "max-md:-ml-2.5" : "max-md:-mr-2.5",
+          )}
         >
-          <a href={guides.href} className={cn(headerLink, "max-md:hidden")}>
+          <a
+            href={guides.href}
+            hrefLang={guides.hrefLang}
+            className={cn(headerLink, "max-md:hidden")}
+          >
             {guides.label}
           </a>
           {others.map((version) => (
-            <a
+            <LanguageLink
               key={version.language}
-              href={siteUrl(origin, version.path)}
-              lang={languages[version.language].tag}
-              hrefLang={languages[version.language].tag}
+              origin={origin}
+              version={version}
               className={cn(headerLink, "max-md:px-2.5", phoneTarget)}
-            >
-              {languages[version.language].name}
-            </a>
+            />
           ))}
           <a
             href={signIn.href}
+            hrefLang={signIn.hrefLang}
             className={cn(headerLink, "max-md:px-2.5", phoneTarget)}
           >
             {signIn.label}
           </a>
           <a
             href={register.href}
+            hrefLang={register.hrefLang}
             className={cn(
               buttonVariants({ variant: "outline" }),
               "h-[34px] px-3.5 text-[14px] max-md:hidden",
@@ -168,19 +221,26 @@ export function PublicFrame({
             aria-label={label.footer}
             className="grid content-start justify-items-start gap-x-4 max-md:grid-cols-2 md:gap-y-2"
           >
+            {legalIds.map((legal) => (
+              <a
+                key={legal}
+                href={pageUrl(origin, legal, language)}
+                hrefLang={foreign(legal, language)}
+                className={cn(footerLink, phoneTarget)}
+              >
+                {footer.legal[legal]}
+              </a>
+            ))}
             <a href={sourceUrl} className={cn(footerLink, phoneTarget)}>
               {footer.code}
             </a>
             {others.map((version) => (
-              <a
+              <LanguageLink
                 key={version.language}
-                href={siteUrl(origin, version.path)}
-                lang={languages[version.language].tag}
-                hrefLang={languages[version.language].tag}
+                origin={origin}
+                version={version}
                 className={cn(footerLink, phoneTarget)}
-              >
-                {languages[version.language].name}
-              </a>
+              />
             ))}
           </nav>
         </div>

@@ -359,7 +359,10 @@ async function main() {
     // they are closed.
     const unknownRecord = `/manage/asns/${randomUUID()}`;
     const closedGuide = "/guides/what-is-a-geofeed";
-    const notThere = ["/no-such-page", unknownRecord, "/zh", closedGuide];
+    const notThere = [
+      ...["/no-such-page", unknownRecord, closedGuide],
+      ...["/zh", "/ms/privacy"],
+    ];
     // `beside`: another tab of that page's browser, and signed in as it is.
     const open = async (
       token: string | null,
@@ -2953,6 +2956,7 @@ async function main() {
         ["(en)/(app)/not-found.tsx", unknownRecord, owner.token, "link", "Back to home"],
         ["(en)/not-found.tsx", closedGuide, null, "link", "Back to home"],
         ["(zh)/not-found.tsx", "/zh", null, "link", "Back to home"],
+        ["(ms)/not-found.tsx", "/ms/privacy", null, "link", "Back to home"],
         ["global-not-found.tsx", "/no-such-page", null, "link", "Back to home"],
       ];
       // And these once the public pages are open.
@@ -2968,6 +2972,14 @@ async function main() {
         ["(en)/guides/[slug]/page.tsx", "/guides/register-geofeed", null, "link", "Create account", 390],
         ["(zh)/zh/guides/[slug]/page.tsx", "/zh/guides/what-is-a-geofeed", null, "link", "全部文章"],
         ["(zh)/zh/guides/[slug]/page.tsx", "/zh/guides/geofeed-format", null, "link", "注册账号", 390],
+        ["(en)/privacy/page.tsx", "/privacy", null, "link", "Bahasa Melayu"],
+        ["(en)/terms/page.tsx", "/terms", null, "link", "Terms of use", 390],
+        ["(zh)/zh/privacy/page.tsx", "/zh/privacy", null, "link", "Bahasa Melayu", 390],
+        ["(zh)/zh/terms/page.tsx", "/zh/terms", null, "link", "首页"],
+        ["(ms)/ms/privacy/page.tsx", "/ms/privacy", null, "link", "中文"],
+        ["(ms)/ms/privacy/page.tsx", "/ms/privacy", null, "link", "English", 390],
+        ["(en)/identity/register/page.tsx", "/identity/register", null, "link", "Terms of use (opens in a new tab)"],
+        ["(en)/identity/register/page.tsx", "/identity/register", null, "link", "Privacy notice (opens in a new tab)", 390],
       ];
       const listed = [...visits, ...whenOpen].map(([file]) => file);
       const unlisted = readdirSync("src/app", { encoding: "utf8", recursive: true })
@@ -3002,7 +3014,8 @@ async function main() {
               return window.stops.add(document.activeElement).size > before;
             })()`);
             if (!moved) break;
-            const stop = await focused(page);
+            // What a link says to a screen reader alone is on a line of its own.
+            const stop = (await focused(page)).replace(/\s+/g, " ");
             names.push(stop);
             if (!(await until(() => anyRing(page), 1000)))
               wrong.push(`${at}: ${stop}`);

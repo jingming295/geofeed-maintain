@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { AuthFrame } from "@/components/identity/auth-frame";
 import { AuthPanel, type AuthMode } from "@/components/identity/auth-panel";
 import { MfaStep } from "@/components/identity/mfa-step";
+import type { LegalUrls } from "@/components/identity/register-note";
 import {
   SentenceError,
   SentenceGroup,
@@ -22,10 +23,13 @@ import { Button } from "@/components/ui/button";
 export function LoginScreen({
   initialMode,
   deleted = false,
+  legal,
 }: {
   initialMode?: AuthMode;
   /** The account page sent the browser here after erasing the account. */
   deleted?: boolean;
+  /** Only while the public pages are open: closed, there is nothing to read. */
+  legal?: LegalUrls;
 }) {
   const router = useRouter();
   const [view, setView] = useState<"signin" | "mfa" | AuthMode>(
@@ -92,7 +96,8 @@ export function LoginScreen({
                 waiting={login.busy}
               />{" "}
               <SentenceGroup>
-                <SentenceWords>with</SentenceWords>{" "}
+                <SentenceWords>with</SentenceWords>
+                {"\u00a0"}
                 <SentencePassword
                   id="login-password"
                   label="Password"
@@ -179,7 +184,7 @@ export function LoginScreen({
           onBack={() => void backToPassword()}
         />
       ) : (
-        <AuthPanel mode={view} onBack={() => show("signin")} />
+        <AuthPanel mode={view} onBack={() => show("signin")} legal={legal} />
       )}
     </AuthFrame>
   );

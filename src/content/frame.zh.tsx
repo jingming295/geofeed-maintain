@@ -1,7 +1,7 @@
 import { FooterLink } from "@/components/public/footer-link";
 import { MailAddress } from "@/components/public/mail-address";
 import { siteFacts } from "./site-facts";
-import type { FrameWords } from "./words";
+import type { FrameWords, GuideFrameWords } from "./words";
 
 const { owner, issuesUrl } = siteFacts();
 
@@ -15,12 +15,6 @@ export const frame: FrameWords = {
   register: "注册账号",
   signIn: "登录",
   guides: "说明文章",
-  article: {
-    allGuides: "全部文章",
-    inThisGuide: "这篇讲什么",
-    sources: "依据",
-    keepReading: "接着看",
-  },
   footer: {
     who: (
       <>
@@ -40,6 +34,19 @@ export const frame: FrameWords = {
         <MailAddress />
       </>
     ),
+    legal: { privacy: "隐私说明", terms: "使用条款" },
     code: "源代码（MIT）",
   },
+  legal: {
+    home: "首页",
+    onThisPage: "这一页有什么",
+    missing: "待填",
+  },
+};
+
+export const guideFrame: GuideFrameWords = {
+  allGuides: "全部文章",
+  inThisGuide: "这篇讲什么",
+  sources: "依据",
+  keepReading: "接着看",
 };

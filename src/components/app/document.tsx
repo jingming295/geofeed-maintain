@@ -18,7 +18,10 @@ export const siteMetadata: Metadata = {
 export function AppDocument({
   lang,
   children,
-}: Readonly<{ lang: "en" | "zh-Hans"; children: React.ReactNode }>) {
+}: Readonly<{
+  lang: "en" | "zh-Hans" | "ms";
+  children: React.ReactNode;
+}>) {
   return (
     <html lang={lang} suppressHydrationWarning>
       <head>

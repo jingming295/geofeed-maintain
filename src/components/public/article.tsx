@@ -1,11 +1,13 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { ArrowLeft, ChevronDown } from "lucide-react";
 import { ledgerFocus } from "@/components/app/page-header";
 import { Contents } from "@/components/public/contents";
-import { frames, PublicFrame } from "@/components/public/frame";
+import { LanguageLink, PublicFrame } from "@/components/public/frame";
+import { textLink } from "@/components/public/text-link";
 import { wide } from "@/components/public/wide";
 import type { Blocks } from "@/components/ui/words";
 import {
+  otherVersions,
   pageVersion,
   type PublicLanguage,
   type PublicPageId,
@@ -20,10 +22,9 @@ export type Article = {
   date: ReactNode;
   /** The ids are the same in every language: links point at them. */
   sections: readonly { id: string; heading: string; body: Blocks }[];
-  /** Where its facts are from; they stand under the last heading. */
-  sources?: readonly Source[];
 };
 
+/** Where a fact of an article is from. */
 export type Source = {
   name: string;
   href: string;
@@ -47,29 +48,32 @@ export function ArticlePage({
   id,
   language,
   origin,
-  article: { lead, date, sections, sources },
+  article: { lead, date, sections },
   back,
   contents,
+  sources,
   children,
 }: {
   id: PublicPageId;
   language: PublicLanguage;
   origin: string;
   article: Article;
-  back: { label: string; href: string };
+  back: { label: string; href: string; hrefLang?: string };
   /** What the contents are called. */
   contents: string;
+  /** They stand under the last heading. */
+  sources?: { heading: string; list: readonly Source[] };
   /** What comes after the article's own words. */
   children?: Blocks;
 }) {
-  const { sources: sourcesHeading } = frames[language].article;
   const entries = [
     ...sections.map(({ id, heading }) => ({ id, heading })),
-    ...(sources ? [{ id: "sources", heading: sourcesHeading }] : []),
+    ...(sources ? [{ id: "sources", heading: sources.heading }] : []),
   ];
   const wayBack = (className?: string) => (
     <a
       href={back.href}
+      hrefLang={back.hrefLang}
       className={cn(
         "inline-flex items-center gap-[7px] rounded-sm hover:text-foreground",
         ledgerFocus,
@@ -110,7 +114,17 @@ export function ArticlePage({
             {lead}
           </p>
           <p className="mt-[18px] text-pretty text-[14px] leading-[1.6] text-muted-foreground">
-            {date}
+            <span>{date}</span>
+            {otherVersions(id, language).underDate.map((version) => (
+              <Fragment key={version.language}>
+                <br />
+                <LanguageLink
+                  origin={origin}
+                  version={version}
+                  className={textLink}
+                />
+              </Fragment>
+            ))}
           </p>
           <FoldedContents label={contents} entries={entries} />
           {sections.map(({ id, heading, body }) => (
@@ -119,8 +133,8 @@ export function ArticlePage({
             </Section>
           ))}
           {sources ? (
-            <Section id="sources" heading={sourcesHeading}>
-              <Sources list={sources} />
+            <Section id="sources" heading={sources.heading}>
+              <Sources list={sources.list} />
             </Section>
           ) : null}
           {children}
@@ -144,7 +158,11 @@ function Section({
   return (
     <section
       aria-labelledby={id}
-      className="[&>div+:is(p,ol,ul)]:mt-6 [&>p]:mt-3.5 [&>p]:text-pretty [&>p]:leading-[1.72]"
+      className={cn(
+        "[&>div+:is(p,ol,ul)]:mt-6 [&>p]:mt-3.5 [&>p]:text-pretty [&>p]:leading-[1.72]",
+        // Room for a link in each of them (`text-link.tsx`): 47px in some fonts.
+        "max-md:[&>p:has(a)+p:has(a)]:mt-5",
+      )}
     >
       <h2
         id={id}

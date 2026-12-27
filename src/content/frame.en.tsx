@@ -1,7 +1,7 @@
 import { FooterLink } from "@/components/public/footer-link";
 import { MailAddress } from "@/components/public/mail-address";
 import { siteFacts } from "./site-facts";
-import type { FrameWords } from "./words";
+import type { FrameWords, GuideFrameWords } from "./words";
 
 const { owner, issuesUrl } = siteFacts();
 
@@ -15,12 +15,6 @@ export const frame: FrameWords = {
   register: "Create account",
   signIn: "Sign in",
   guides: "Guides",
-  article: {
-    allGuides: "All guides",
-    inThisGuide: "In this guide",
-    sources: "Sources",
-    keepReading: "Keep reading",
-  },
   footer: {
     who: (
       <>
@@ -40,6 +34,19 @@ export const frame: FrameWords = {
         Private matters and security: <MailAddress />
       </>
     ),
+    legal: { privacy: "Privacy notice", terms: "Terms of use" },
     code: "Source code (MIT)",
   },
+  legal: {
+    home: "Home",
+    onThisPage: "On this page",
+    missing: "To be added",
+  },
+};
+
+export const guideFrame: GuideFrameWords = {
+  allGuides: "All guides",
+  inThisGuide: "In this guide",
+  sources: "Sources",
+  keepReading: "Keep reading",
 };

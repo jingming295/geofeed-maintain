@@ -1,7 +1,9 @@
 import { ArrowRight } from "lucide-react";
 import { ledgerFocus } from "@/components/app/page-header";
 import { ArticlePage } from "@/components/public/article";
-import { doors, frames } from "@/components/public/frame";
+import { doors } from "@/components/public/frame";
+import { guideFrame as aroundEnglish } from "@/content/frame.en";
+import { guideFrame as aroundChinese } from "@/content/frame.zh";
 import { guides as english } from "@/content/guides.en";
 import { guides as chinese } from "@/content/guides.zh";
 import {
@@ -9,14 +11,22 @@ import {
   pageUrl,
   pageVersion,
   type GuideId,
-  type PublicLanguage,
+  type LanguageOf,
 } from "@/content/public-pages";
-import type { GuideWords } from "@/content/words";
+import type { GuideFrameWords, GuideWords } from "@/content/words";
 import { cn } from "@/lib/utils";
 
-const guides: Record<PublicLanguage, Record<GuideId, GuideWords>> = {
+type GuideLanguage = LanguageOf<GuideId>;
+
+const guides: Record<GuideLanguage, Record<GuideId, GuideWords>> = {
   en: english,
   zh: chinese,
+};
+
+/** The words around every guide, in each language. */
+const guideFrames: Record<GuideLanguage, GuideFrameWords> = {
+  en: aroundEnglish,
+  zh: aroundChinese,
 };
 
 /** One guide on its page, with the ways on to the others and to signing up. */
@@ -26,12 +36,12 @@ export function GuidePage({
   origin,
 }: {
   id: GuideId;
-  language: PublicLanguage;
+  language: GuideLanguage;
   origin: string;
 }) {
-  const { allGuides, inThisGuide, keepReading } = frames[language].article;
+  const around = guideFrames[language];
   const { guides: section, register } = doors(language, origin);
-  const words = guides[language][id].article({
+  const { sources, ...article } = guides[language][id].article({
     guide: (to, at) => pageUrl(origin, to, language, at),
     register,
   });
@@ -40,16 +50,17 @@ export function GuidePage({
       id={id}
       language={language}
       origin={origin}
-      article={words}
-      back={{ label: allGuides, href: section.href }}
-      contents={inThisGuide}
+      article={article}
+      back={{ label: around.allGuides, href: section.href }}
+      contents={around.inThisGuide}
+      sources={{ heading: around.sources, list: sources }}
     >
       <section aria-labelledby="next" className="mt-[60px]">
         <h2
           id="next"
           className="mb-3 text-[17px] font-semibold leading-[1.4] tracking-[-0.01em]"
         >
-          {keepReading}
+          {around.keepReading}
         </h2>
         <GuideList language={language} origin={origin} except={id} />
       </section>
@@ -67,7 +78,7 @@ export function GuideList({
   origin,
   except,
 }: {
-  language: PublicLanguage;
+  language: GuideLanguage;
   origin: string;
   except?: GuideId;
 }) {

@@ -4,12 +4,14 @@
 // pointing at Playwright, and SHARED_BROWSER one of chromium (default, with
 // CHROMIUM_EXECUTABLE), firefox or webkit:
 //   SHARED_BROWSER=webkit npx tsx tests/browser/public-pages.ts
+// ONLY=<regex> takes some of the steps, by their names, on pages that are open.
 // With WALK_SOFT=1 a failed check prints NOT OK and the walk goes on, then
 // exits non-zero at the end. Every wait is bounded.
-// DESIGN.md · 公开页 and Settings page · Public pages (epic 11, tickets 1 to 3),
-// on the production server behind HTTPS. The switch is one row for the whole
-// site, so the walk makes a database of its own and drops it. Every sentence it
-// looks for is read from `src/content/`, so new wording needs no change here.
+// DESIGN.md · 公开页, Settings page · Public pages and the last line of the
+// register page (epic 11, tickets 1 to 4), on the production server behind HTTPS.
+// The switch is one row for the whole site, so the walk makes a database of its
+// own and drops it. Every sentence it looks for is read from `src/content/`, so
+// new wording needs no change here.
 // Never touched: the front door leads to sign-in, or into the application, as it
 // always did, and nothing else is there. The switch: On at once, the sentence
 // under it when the server has said so, a click or a key in between ignored with
@@ -22,8 +24,8 @@
 // gets: every link by its name and address, and each place on the site followed
 // from each page, in the same tab; the same page without scripts and nothing that
 // looks as if it could be pressed; the way through it by Tab and in a screen
-// reader; the design's measures from 320 to 3840px, light and dark, in both
-// languages; the right theme from the first frame. The demonstration: it
+// reader; the design's measures from 320 to 3840px, light and dark, in every
+// language; the right theme from the first frame. The demonstration: it
 // takes over without moving anything when the scripts arrive; each state of each
 // place as `demo-state.ts` has it, nothing asked for and nothing kept; where the
 // focus goes and what is read out; a held key, a double click, a click at the
@@ -34,8 +36,13 @@
 // widths, a contents list that marks the section being read down to the last one,
 // goes where it is pressed and stays there until the reader goes on, comes back
 // with Back, and folds up where there is no margin for it; without scripts and
-// with less motion, too. Signing in moves into the application without a new
-// document. A restart keeps the switch, and another configured origin is in every
+// with less motion, too. The privacy notice and the terms are read and measured
+// the same way: what nobody knows yet stands there marked, the notice in Malay is
+// offered under the date alone, and has the only header that takes two rows on a
+// phone. The register page: one more line while the pages are open, on that page
+// and no other, with two links that open beside what has been typed and never
+// share a place under a finger. Signing in moves into the application without a
+// new document. A restart keeps the switch, and another configured origin is in every
 // URL. No page or console error, nothing asked of another site, nothing stored in
 // the browser.
 import assert from "node:assert/strict";
@@ -56,11 +63,13 @@ import {
   switchFailed,
   switchUnknown,
 } from "../../src/components/app/public-pages-settings-view";
+import { RegisterNote } from "../../src/components/identity/register-note";
 import {
   nothingChosen,
   scene,
   type DemoState,
 } from "../../src/components/public/demo-state";
+import { factIn } from "../../src/components/public/fact";
 import {
   announcedBlocks,
   demoNetwork,
@@ -71,15 +80,27 @@ import {
   shopAddress,
   shopBefore,
 } from "../../src/content/demo";
-import { frame as englishFrame } from "../../src/content/frame.en";
-import { frame as chineseFrame } from "../../src/content/frame.zh";
+import {
+  frame as englishFrame,
+  guideFrame as englishGuideFrame,
+} from "../../src/content/frame.en";
+import { frame as malayFrame } from "../../src/content/frame.ms";
+import {
+  frame as chineseFrame,
+  guideFrame as chineseGuideFrame,
+} from "../../src/content/frame.zh";
 import { guides as englishGuides } from "../../src/content/guides.en";
 import { guides as chineseGuides } from "../../src/content/guides.zh";
 import { home as englishHome } from "../../src/content/home.en";
 import { home as chineseHome } from "../../src/content/home.zh";
+import { privacy as englishPrivacy } from "../../src/content/privacy.en";
+import { privacy as malayPrivacy } from "../../src/content/privacy.ms";
+import { privacy as chinesePrivacy } from "../../src/content/privacy.zh";
 import {
   guideIds,
   languages,
+  legalIds,
+  otherVersions,
   pageUrl,
   pageVersion,
   pageVersions,
@@ -88,14 +109,20 @@ import {
   siteName,
   siteUrl,
   type GuideId,
+  type LanguageOf,
+  type LegalId,
   type PublicLanguage,
   type PublicPageId,
 } from "../../src/content/public-pages";
 import { siteFacts } from "../../src/content/site-facts";
+import { terms as englishTerms } from "../../src/content/terms.en";
+import { terms as chineseTerms } from "../../src/content/terms.zh";
 import type {
   FrameWords,
+  GuideFrameWords,
   GuideWords,
   HomeWords,
+  LegalWords,
 } from "../../src/content/words";
 import { createPostgresPool } from "../../src/infra/db/client";
 import { readPostgresConfig } from "../../src/infra/db/config";
@@ -144,7 +171,9 @@ const same = (label: string, seen: unknown, wanted: unknown) => {
 };
 // One step of the walk. A wait that runs out, or an element that never comes,
 // ends the step as one NOT OK; under WALK_SOFT the walk goes on to the next.
+const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
 const step = async (label: string, body: () => Promise<void>) => {
+  if (only && !only.test(label)) return;
   try {
     await body();
   } catch (error) {
@@ -165,7 +194,7 @@ const sideBySide = async (jobs: (() => Promise<void>)[], hands = 6) => {
 const settle = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 // Polls `probe` until it holds or `ms` run out; never throws.
-const until = async (probe: () => Promise<boolean>, ms = 5000) => {
+const until = async (probe: () => Promise<boolean>, ms = 10_000) => {
   const end = Date.now() + ms;
   for (;;) {
     if (await probe().catch(() => false)) return true;
@@ -211,6 +240,7 @@ type Context = {
   newPage(): Promise<Page>;
   pages(): Page[];
   setDefaultTimeout(timeout: number): void;
+  setDefaultNavigationTimeout(timeout: number): void;
   close(): Promise<void>;
 };
 type Page = {
@@ -249,6 +279,7 @@ type Page = {
     post(url: string, options: object): Promise<{ status(): number }>;
   };
   on(event: string, handler: (value: never) => void): void;
+  close(): Promise<void>;
 };
 type Browser = {
   newContext(options: object): Promise<Context>;
@@ -258,12 +289,38 @@ type Browser = {
 
 /* ---- The words, from `src/content/` ---- */
 
+// All of them, in each language the list has a page in: a page or a language added
+// there does not compile until its words are here.
+const frames: Record<PublicLanguage, FrameWords> = {
+  en: englishFrame,
+  zh: chineseFrame,
+  ms: malayFrame,
+};
+/** The languages that have the landing page and the guides. */
+type Shared = LanguageOf<"home" | GuideId>;
 const words: Record<
-  PublicLanguage,
-  { home: HomeWords; frame: FrameWords; guides: Record<GuideId, GuideWords> }
+  Shared,
+  {
+    home: HomeWords;
+    guideFrame: GuideFrameWords;
+    guides: Record<GuideId, GuideWords>;
+  }
 > = {
-  en: { home: englishHome, frame: englishFrame, guides: englishGuides },
-  zh: { home: chineseHome, frame: chineseFrame, guides: chineseGuides },
+  en: {
+    home: englishHome,
+    guideFrame: englishGuideFrame,
+    guides: englishGuides,
+  },
+  zh: {
+    home: chineseHome,
+    guideFrame: chineseGuideFrame,
+    guides: chineseGuides,
+  },
+};
+const wordsIn = (language: PublicLanguage) => words[language as Shared];
+const legal: { [Id in LegalId]: Record<LanguageOf<Id>, LegalWords> } = {
+  privacy: { en: englishPrivacy, zh: chinesePrivacy, ms: malayPrivacy },
+  terms: { en: englishTerms, zh: chineseTerms },
 };
 const facts = siteFacts();
 // Every page of the list in each of its languages, and the addresses that are
@@ -273,25 +330,71 @@ const pages = publicPages.flatMap(({ id }) =>
 );
 const hidden = pages.map(({ path }) => path).filter((path) => path !== "/");
 const landings = pages.filter(({ id }) => id === "home");
+/** Something to read from top to bottom: a guide, the notice or the terms. */
+type ArticleId = GuideId | LegalId;
+const articles = pages.flatMap(({ id, ...page }) =>
+  id === "home" ? [] : [{ id, ...page }],
+);
 const isGuide = (id: PublicPageId): id is GuideId =>
   guideIds.some((guide) => guide === id);
-const guides = pages.flatMap(({ id, ...page }) =>
-  isGuide(id) ? [{ id, ...page }] : [],
-);
-/** Where a page is in the language it is not being read in. */
-const otherVersions = (id: PublicPageId, language: PublicLanguage) =>
-  pageVersions(id).filter((version) => version.language !== language);
-/** A guide's own words, with its links as the page gets them. */
-const articleOf = (id: GuideId, language: PublicLanguage) => {
-  const { sources, ...article } = words[language].guides[id].article({
+const guides = articles.filter(({ id }) => isGuide(id));
+/** What some of a page's other versions are called, wherever they are offered. */
+const namesOf = (versions: { language: PublicLanguage }[]) =>
+  versions.map(({ language }) => languages[language].name);
+
+/** An article's own words, with its links as the page gets them. */
+const articleOf = (
+  id: ArticleId,
+  language: PublicLanguage,
+): {
+  lead: string;
+  date: ReactNode;
+  sections: { id: string; heading: string; body: ReactNode }[];
+} => {
+  if (!isGuide(id)) {
+    const inEach: Partial<Record<PublicLanguage, LegalWords>> = legal[id];
+    const article = inEach[language]?.({
+      Fact: factIn(facts, language),
+      privacy: pageUrl(origin, "privacy", language),
+    });
+    assert.ok(article, `${id} has no words in ${language}`);
+    return { ...article, sections: [...article.sections] };
+  }
+  const { guides, guideFrame } = wordsIn(language);
+  const { sources, sections, ...article } = guides[id].article({
     guide: (to, section) => pageUrl(origin, to, language, section),
     register: {
-      label: words[language].frame.register,
+      label: frames[language].register,
       href: `${origin}/identity/register`,
     },
   });
-  assert.ok(sources, `${id} in ${language} names no sources`);
-  return { ...article, sources };
+  const body = sources.map(({ name, covers, href }) =>
+    createElement("a", { key: href, href }, `${name} ${covers}`),
+  );
+  return {
+    ...article,
+    sections: [
+      ...sections,
+      { id: "sources", heading: guideFrame.sources, body },
+    ],
+  };
+};
+/** Its way back, and what its contents are called. */
+const aroundOf = (
+  id: ArticleId,
+  language: PublicLanguage,
+): { back: Stop; contents: string } => {
+  const { home, onThisPage } = frames[language].legal;
+  if (!isGuide(id))
+    return {
+      back: [home, pageUrl(origin, "home", language)],
+      contents: onThisPage,
+    };
+  const { allGuides, inThisGuide } = wordsIn(language).guideFrame;
+  return {
+    back: [allGuides, pageUrl(origin, "home", language, "guides")],
+    contents: inThisGuide,
+  };
 };
 
 const entities: Record<string, string> = {
@@ -317,7 +420,7 @@ const squeezed = (text: string) => text.replace(/\s+/g, "");
 
 /**
  * Who is looking: a crawler reads every word there is, a reader only what is on
- * the page at this width. Below 1024px a guide's contents are folded up under
+ * the page at this width. Below 1024px an article's contents are folded up under
  * the date, and below 768px the header has two of its links less.
  */
 type Reader = "crawler" | "wide" | "tablet" | "phone";
@@ -329,24 +432,21 @@ const headerWords = (
   language: PublicLanguage,
   reader: Reader,
 ) => {
-  const { frame } = words[language];
+  const { label, guides, signIn, register } = frames[language];
   const roomy = reader !== "phone";
   return [
-    ...[frame.label.skip, "geofeed/maintain"],
-    ...(roomy ? [frame.guides] : []),
-    ...otherVersions(id, language).map(
-      (other) => languages[other.language].name,
-    ),
-    ...[frame.signIn, ...(roomy ? [frame.register] : [])],
+    ...[label.skip, "geofeed/maintain"],
+    ...(roomy ? [guides] : []),
+    ...namesOf(otherVersions(id, language).around),
+    ...[signIn, ...(roomy ? [register] : [])],
   ];
 };
 const footerWords = (id: PublicPageId, language: PublicLanguage) => {
-  const { who, issues, mail, code } = words[language].frame.footer;
+  const { who, issues, mail, legal, code } = frames[language].footer;
   return [
-    ...["geofeed/maintain", who, issues, mail, code],
-    ...otherVersions(id, language).map(
-      (other) => languages[other.language].name,
-    ),
+    ...["geofeed/maintain", who, issues, mail],
+    ...legalIds.map((id) => legal[id]),
+    ...[code, ...namesOf(otherVersions(id, language).around)],
   ];
 };
 const listWords = (language: PublicLanguage, except?: GuideId) =>
@@ -354,15 +454,13 @@ const listWords = (language: PublicLanguage, except?: GuideId) =>
     .filter((id) => id !== except)
     .flatMap((id) => [
       pageVersion(id, language).heading,
-      words[language].guides[id].summary,
+      wordsIn(language).guides[id].summary,
     ]);
 
 /** All that the landing page says, from top to bottom, in the design's order. */
-const landingWords = (
-  language: PublicLanguage,
-  reader: Reader = "crawler",
-): string[] => {
-  const { home, frame } = words[language];
+const landingWords = (language: PublicLanguage, reader: Reader) => {
+  const { home } = wordsIn(language);
+  const frame = frames[language];
   const { hero, demo, steps, rows, end } = home;
   const doors = [frame.register, frame.signIn];
   return [
@@ -404,99 +502,101 @@ const landingWords = (
     ...[rows.decide.wait, frame.guides, ...listWords(language)],
     ...[end.heading, ...doors, end.need],
     ...footerWords("home", language),
-  ].map(plain);
+  ];
 };
 /**
- * The same for a guide: what it comes to, when that was checked, its sections,
- * where the facts are from, and the other guides.
+ * The same for an article: what it comes to, since when that holds, the languages
+ * only this page has, its sections, and after a guide the others.
  */
-const guideWords =
-  (id: GuideId) =>
-  (language: PublicLanguage, reader: Reader = "crawler"): string[] => {
-    const { allGuides, inThisGuide, sources, keepReading } =
-      words[language].frame.article;
-    const article = articleOf(id, language);
-    const contents = [...article.sections.map((each) => each.heading), sources];
-    return [
-      ...headerWords(id, language, reader),
-      ...(/crawler|wide/.test(reader) ? [allGuides, ...contents] : []),
-      ...(reader === "wide" ? [] : [allGuides]),
-      ...[pageVersion(id, language).heading, article.lead, article.date],
-      ...(reader === "wide" ? [] : [inThisGuide]),
-      ...(reader === "crawler" ? contents : []),
-      ...article.sections.flatMap(({ heading, body }) => [heading, body]),
-      sources,
-      ...article.sources.flatMap(({ name, covers }) => [name, covers]),
-      ...[keepReading, ...listWords(language, id)],
-      ...footerWords(id, language),
-    ].map(plain);
-  };
-// Each page's own words. A page added to the list does not compile until it is
-// here; a guide comes by itself.
-const everyWord: Record<
-  PublicPageId,
-  (language: PublicLanguage, reader?: Reader) => string[]
-> = {
-  home: landingWords,
-  ...(Object.fromEntries(guideIds.map((id) => [id, guideWords(id)])) as Record<
-    GuideId,
-    (language: PublicLanguage, reader?: Reader) => string[]
-  >),
+const articleWords = (
+  id: ArticleId,
+  language: PublicLanguage,
+  reader: Reader,
+) => {
+  const { back, contents } = aroundOf(id, language);
+  const { lead, date, sections } = articleOf(id, language);
+  const entries = sections.map(({ heading }) => heading);
+  return [
+    ...headerWords(id, language, reader),
+    ...(/crawler|wide/.test(reader) ? [back[0], ...entries] : []),
+    ...(reader === "wide" ? [] : [back[0]]),
+    ...[pageVersion(id, language).heading, lead, date],
+    ...namesOf(otherVersions(id, language).underDate),
+    ...(reader === "wide" ? [] : [contents]),
+    ...(reader === "crawler" ? entries : []),
+    ...sections.flatMap(({ heading, body }) => [heading, body]),
+    ...(isGuide(id)
+      ? [wordsIn(language).guideFrame.keepReading, ...listWords(language, id)]
+      : []),
+    ...footerWords(id, language),
+  ];
 };
+/** All that a page says. */
+const everyWord = (
+  id: PublicPageId,
+  language: PublicLanguage,
+  reader: Reader = "crawler",
+): string[] =>
+  (id === "home"
+    ? landingWords(language, reader)
+    : articleWords(id, language, reader)
+  ).map(plain);
 
 /** What Tab comes to: what it is called, and where it leads, or what it is. */
 type Stop = [name: string, leads: string];
-/** The links in what a page says. */
-const linksIn = (words: ReactNode): Stop[] =>
-  [
-    ...renderToStaticMarkup(createElement(Fragment, null, words)).matchAll(
-      /<a\b[^>]*?\bhref="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g,
-    ),
-  ].map(([, href, inside]) => [textOf(inside).trim(), decoded(href)]);
+/** The links in a piece of HTML, and in what a page says. */
+const linksOf = (html: string) =>
+  [...html.matchAll(/<a\b[^>]*?\bhref="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map(
+    ([, href, inside]): Stop => [textOf(inside).trim(), decoded(href)],
+  );
+const linksIn = (words: ReactNode) =>
+  linksOf(renderToStaticMarkup(createElement(Fragment, null, words)));
 /** Everything a page of this width has to press, in the order it is read. */
 const stopsOn = (id: PublicPageId, language: PublicLanguage, width: number) => {
-  const { frame, home, guides } = words[language];
+  const frame = frames[language];
   const reader = readerAt(width);
   const to = (page: PublicPageId, section?: string) =>
     pageUrl(origin, page, language, section);
   const register: Stop = [frame.register, `${origin}/identity/register`];
   const signIn: Stop = [frame.signIn, `${origin}/app`];
   const brand: Stop = [frame.label.home, to("home")];
-  const others = otherVersions(id, language).map((other): Stop => [
-    languages[other.language].name,
-    siteUrl(origin, other.path),
-  ]);
+  const { around, underDate } = otherVersions(id, language);
+  const inWords = (versions: typeof around) =>
+    versions.map((other): Stop => [
+      languages[other.language].name,
+      siteUrl(origin, other.path),
+    ]);
   const listed = (except?: GuideId) =>
     guideIds
       .filter((guide) => guide !== except)
       .map((guide): Stop => [
-        `${pageVersion(guide, language).heading} ${guides[guide].summary}`,
+        `${pageVersion(guide, language).heading} ${wordsIn(language).guides[guide].summary}`,
         to(guide),
       ]);
-  const ofTheLandingPage = (): Stop[] => [
-    ...[register, signIn],
-    ...placeNames(home.demo).map((name): Stop => [name, "BUTTON"]),
-    [home.steps.last.how, to("register-geofeed")],
-    [home.rows.decide.wait, to("ip-wrong-country", "wait")],
-    ...listed(),
-    ...[register, signIn],
-  ];
-  const ofAGuide = (id: GuideId): Stop[] => {
-    const { allGuides, inThisGuide, sources } = frame.article;
-    const article = articleOf(id, language);
+  const ofTheLandingPage = (): Stop[] => {
+    const { demo, steps, rows } = wordsIn(language).home;
     return [
-      [allGuides, to("home", "guides")],
-      ...(reader === "wide"
-        ? [...article.sections, { id: "sources", heading: sources }].map(
-            ({ id, heading }): Stop => [heading, `#${id}`],
-          )
-        : [[inThisGuide, "SUMMARY"] satisfies Stop]),
-      ...article.sections.flatMap(({ body }) => linksIn(body)),
-      ...article.sources.map(({ name, covers, href }): Stop => [
-        `${name} ${covers}`,
-        href,
-      ]),
-      ...listed(id),
+      ...[register, signIn],
+      ...placeNames(demo).map((name): Stop => [name, "BUTTON"]),
+      [steps.last.how, to("register-geofeed")],
+      [rows.decide.wait, to("ip-wrong-country", "wait")],
+      ...listed(),
+      ...[register, signIn],
+    ];
+  };
+  const ofAnArticle = (id: ArticleId): Stop[] => {
+    const { back, contents } = aroundOf(id, language);
+    const { sections } = articleOf(id, language);
+    const beside = reader === "wide";
+    return [
+      back,
+      ...(beside
+        ? sections.map(({ id, heading }): Stop => [heading, `#${id}`])
+        : []),
+      ...inWords(underDate),
+      ...(beside ? [] : [[contents, "SUMMARY"] satisfies Stop]),
+      ...sections.flatMap(({ body }) => linksIn(body)),
+      ...(isGuide(id) ? listed(id) : []),
     ];
   };
   return {
@@ -506,20 +606,31 @@ const stopsOn = (id: PublicPageId, language: PublicLanguage, width: number) => {
       ...(reader === "phone"
         ? []
         : [[frame.guides, to("home", "guides")] satisfies Stop]),
-      ...others,
+      ...inWords(around),
       signIn,
       ...(reader === "phone" ? [] : [register]),
     ] as Stop[],
-    main: isGuide(id) ? ofAGuide(id) : ofTheLandingPage(),
+    main: id === "home" ? ofTheLandingPage() : ofAnArticle(id),
     footer: [
       brand,
       [facts.owner.name, facts.owner.url],
       ["GitHub Issues", facts.issuesUrl],
       [facts.email, `mailto:${facts.email}`],
+      ...legalIds.map((id): Stop => [frame.footer.legal[id], to(id)]),
       [plain(frame.footer.code), facts.sourceUrl],
-      ...others,
+      ...inWords(around),
     ] as Stop[],
   };
+};
+/** Where /identity/register leads, and the line that stands there. */
+const registerPath = "/identity/login?mode=register";
+const noteWanted = (from: string) => {
+  const note = createElement(RegisterNote, {
+    terms: pageUrl(from, "terms", "en"),
+    privacy: pageUrl(from, "privacy", "en"),
+  });
+  // With what is only heard: the links open in a new tab.
+  return { says: plain(note), links: linksIn(note) };
 };
 /** The first of these that the text does not say, after the one before it. */
 const missingFrom = (text: string, pieces: string[]): string | null => {
@@ -702,8 +813,8 @@ const measuring = `
   const size = (el) => Number.parseFloat(getComputedStyle(el).fontSize);
   // Not so what is folded up: in Chrome it has a place all the same.
   const inUse = (el) => el.checkVisibility();
-  const fingers = () => {
-    const links = all("a, summary, button:not([data-disabled])").filter(inUse);
+  const fingers = (which = "a, summary, button:not([data-disabled])") => {
+    const links = all(which).filter(inUse);
     // A finger hits the link itself, up to the top and bottom of each line of it,
     // give or take what the browser rounds; the way past the header is out of
     // sight until it has the focus.
@@ -723,7 +834,15 @@ const measuring = `
       crowded: links.flatMap((a, i) => links.slice(i + 1).filter((b) => shared(a, b)).map((b) => a.innerText.trim() + " and " + b.innerText.trim())),
     };
   };
+  const header = () => {
+    const [name, nav] = document.querySelector("header").children;
+    const links = all("a", nav).filter(inUse);
+    const words = document.createRange();
+    words.selectNodeContents(links[0]);
+    return { name: box(name), links: box(nav), words: words.getBoundingClientRect().x, lines: links.map(linesOf) };
+  };
   const ground = () => ({
+    header: header(),
     sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     beyond: all("body *").filter((el) => inUse(el) && !el.closest('[aria-hidden="true"]') && box(el).right > innerWidth + 0.5 && !el.closest(".overflow-x-auto")).length,
     dark: document.documentElement.classList.contains("dark"),
@@ -733,6 +852,8 @@ const measuring = `
 `;
 /** What they say of every page. */
 type Ground = {
+  /** The site's name, the links, where the words of the first begin. */
+  header: { name: Box; links: Box; words: number; lines: number[] };
   sideways: number;
   beyond: number;
   dark: boolean;
@@ -837,8 +958,8 @@ type Measures = Ground & {
 
 /*
  * An article's measures: the way back, the title, the opening, the date, the
- * contents in the margin or folded up, the headings, each pair of a table, and
- * what does not fit where it is.
+ * contents in the margin or folded up, the headings, each pair of a table, what
+ * is still missing, and what does not fit where it is.
  */
 const articleProbe = `(() => {
   ${measuring}
@@ -873,7 +994,7 @@ const articleProbe = `(() => {
     }
     return Object.values(rows).some((row) => row.length < 2);
   });
-  const sections = all(":scope > section", article);
+  const signUp = article.querySelector('a[href$="/identity/register"]');
   return {
     ...ground(),
     ...fingers(),
@@ -888,8 +1009,12 @@ const articleProbe = `(() => {
     // From the end of what is before a heading to the heading.
     gaps: headings.slice(1).map((el) => box(el).y - box(el.parentElement.previousElementSibling).bottom),
     pairs: all("dl > div", article).map((row) => [...row.children].map(box)),
-    signUp: box(article.querySelector('a[href$="/identity/register"]')),
-    guides: all("li", sections.at(-1)).map(box),
+    signUp: signUp && box(signUp),
+    guides: all('[aria-labelledby="next"] li', article).map(box),
+    marks: all(".border-dashed", article).map((el) => {
+      const { borderBottomWidth, borderBottomStyle } = getComputedStyle(el);
+      return [el.textContent, linesOf(el), borderBottomWidth, borderBottomStyle].join();
+    }),
     torn: torn.map((el) => el.textContent),
     cut: [...cut, ...alone].map((el) => el.textContent),
   };
@@ -908,8 +1033,10 @@ type ArticleMeasures = Ground & {
   text: number;
   gaps: number[];
   pairs: Box[][];
-  signUp: Box;
+  signUp: Box | null;
   guides: Box[];
+  /** What says that a fact is missing, on how many lines, and the line under it. */
+  marks: string[];
   torn: string[];
   cut: string[];
 };
@@ -929,11 +1056,16 @@ const contentsProbe = `(() => {
   const [at] = marked;
   const box = (el) => el.getBoundingClientRect();
   const heading = (entry) => document.getElementById(entry.hash.slice(1));
-  const room = document.documentElement.scrollHeight - innerHeight - scrollY;
+  const end = document.documentElement.scrollHeight - innerHeight;
+  const room = end - scrollY;
+  // The last section whose heading is no lower than this.
+  const above = (line) => [...list.querySelectorAll("a")].findLast((entry) => box(heading(entry)).y <= line)?.hash.slice(1) ?? "";
   return {
     at: marked.map((each) => each.hash.slice(1) + (each.getAttribute("aria-current") === "location" ? "" : "?")).join(),
     washed: Boolean(at && wash) && ["y", "height"].every((side) => Math.abs(box(wash)[side] - box(at)[side]) < 1),
-    third: [...list.querySelectorAll("a")].findLast((entry) => box(heading(entry)).y <= innerHeight / 3)?.hash.slice(1) ?? "",
+    third: above(innerHeight / 3),
+    // Through the last screenful the reading line goes down to the window's foot.
+    read: above(innerHeight / 3 * (1 + 2 * Math.max(0, 1 - room / Math.min(innerHeight, end)))),
     hash: location.hash.slice(1),
     off: at ? Math.floor(Math.abs(Math.min(room, box(heading(at)).y - 32))) : null,
     scrolled: Math.round(scrollY),
@@ -948,6 +1080,7 @@ type Reading = {
   at: string;
   washed: boolean;
   third: string;
+  read: string;
   hash: string;
   off: number | null;
   scrolled: number;
@@ -1000,6 +1133,56 @@ const largerLetters = `(() => {
 const near = (a: number, b: number, tolerance = 1) =>
   Math.abs(a - b) <= tolerance;
 
+/** The register page's line, by the only links there that open a new tab. */
+const noteLinks = 'main a[target="_blank"]';
+const noteProbe = `(() => {
+  ${measuring}
+  const links = all('${noteLinks}');
+  const note = links[0]?.closest("p");
+  return note ? {
+    says: note.textContent,
+    links: links.map((a) => [a.textContent, a.href]),
+    last: note === note.parentElement.lastElementChild,
+    gap: Math.round(box(note).y - box(note.previousElementSibling).bottom),
+    size: size(note),
+    set: getComputedStyle(note).textAlign,
+    torn: links.filter((a) => linesOf(a.firstElementChild) !== 1).length,
+    // Below 0 where room is kept for a scrollbar.
+    sideways: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+  } : null;
+})()`;
+type Note = {
+  says: string;
+  links: Stop[];
+  /** Nothing comes after it. */
+  last: boolean;
+  /** How far it is under what comes before it. */
+  gap: number;
+  size: number;
+  set: string;
+  /** How many of its links are on more than one line. */
+  torn: number;
+  sideways: number;
+};
+/*
+ * The same line in a window of every width a phone may have: on how many lines
+ * it stands, and where one of its links is hard to press or in the other's way.
+ */
+const noteOnPhones = `(() => {
+  ${measuring}
+  const note = document.querySelector('${noteLinks}').closest("p");
+  const lines = new Set();
+  const amiss = [];
+  for (let width = 320; width < 768; width++) {
+    document.documentElement.style.width = width + "px";
+    const { small, crowded } = fingers('${noteLinks}');
+    lines.add(linesOf(note));
+    if (small.length + crowded.length > 0) amiss.push([width, small, crowded]);
+  }
+  document.documentElement.style.width = "";
+  return { lines: [...lines].sort(), amiss };
+})()`;
+
 /*
  * What must stand out from the ground beside it: every word, but for the site's
  * name, which is a logo, and what cannot be pressed now, and the edge of every
@@ -1018,7 +1201,7 @@ const paintProbe = (within: string) => `(() => {
     return found;
   };
   const inUse = (el) => el.getClientRects().length > 0 && !el.closest("script, style, [data-disabled]");
-  const words = [...document.querySelectorAll('${within} *')]
+  const words = [...document.querySelectorAll('${within}, ${within} *')]
     .filter((el) => [...el.childNodes].some((node) => node.nodeType === 3 && node.data.trim()))
     .filter((el) => inUse(el) && !el.closest("a[aria-label]"))
     .map((el) => ({ what: el.textContent.trim(), ink: getComputedStyle(el).color, on: under(el), beside: under(el), need: 4.5 }));
@@ -1054,7 +1237,7 @@ const tooFaint = (painted: Painted[]) => {
 type DemoWords = HomeWords["demo"];
 const homes = pageVersions("home").map(({ path, language }) => ({
   path,
-  demo: words[language].home.demo,
+  demo: wordsIn(language).home.demo,
 }));
 const bandSection = 'section[aria-labelledby="try"]';
 // Its buttons: the four places, the one that publishes, and the one that skips
@@ -1618,6 +1801,8 @@ async function main() {
         javaScriptEnabled: scripts,
       });
       context.setDefaultTimeout(10_000);
+      // How fast a page opens on a busy machine is nothing this walk looks at.
+      context.setDefaultNavigationTimeout(30_000);
       if (before) await context.addInitScript(before);
       if (token) await context.addCookies(signedIn(token));
       const page = await context.newPage();
@@ -1704,25 +1889,31 @@ async function main() {
     })`;
     /** With the public pages closed, whatever closed them; how many it asked. */
     const closed = async (label: string) => {
+      const forms = ["/identity/login", registerPath];
       const answers = await Promise.all([
-        ...["/", "/robots.txt", "/sitemap.xml"].map((path) => read(path)),
+        ...["/", "/robots.txt", "/sitemap.xml", ...forms].map((path) =>
+          read(path),
+        ),
         ...hidden.flatMap((path) => [
           read(path),
           read(path, cookie(ada.token)),
         ]),
       ]);
-      const [home, robots, sitemap, ...rest] = answers;
+      const [home, robots, sitemap, signIn, register, ...rest] = answers;
       same(
-        `${label}: / leads to sign-in, every other page of the list (${hidden.join(", ")}) is not found, signed in or not, and kept out of search engines, there is no robots.txt or sitemap, and nothing gives the pages away`,
+        `${label}: / leads to sign-in, every other page of the list (${hidden.join(", ")}) is not found, signed in or not, and kept out of search engines, there is no robots.txt or sitemap, and nothing gives the pages away, the register page neither`,
         [
           [home.status, home.headers.location],
           rest.map(({ status, body }) => [status, headOf(body).metas.robots]),
           [robots.status, robots.headers["cache-control"]],
           [sitemap.status, sitemap.headers["cache-control"]],
+          [signIn.status, register.status],
           answers.some((answer) => answer.headers["set-cookie"]),
-          pages.some(({ title, heading }) =>
+          pages.some(({ title, heading, path }) =>
             answers.some(({ body }) =>
-              [title, heading].some((each) => body.includes(each)),
+              [title, heading, ...(path === "/" ? [] : [origin + path])].some(
+                (each) => body.includes(each),
+              ),
             ),
           ),
         ],
@@ -1731,6 +1922,7 @@ async function main() {
           rest.map(() => [404, "noindex"]),
           [404, "no-store"],
           [404, "no-store"],
+          [200, 200],
           false,
           false,
         ],
@@ -1754,10 +1946,12 @@ async function main() {
         ],
       );
 
-    // Next to a guide's address, or like one: none of them is a page.
+    // Next to an article's address, or like one: none of them is a page.
     const strangers = [
       ...["/guides", "/guides/x", "/guides/home", "/guides/What-Is-A-Geofeed"],
       ...["/guides/what-is-a-geofeed/more", "/zh/guides", "/zh/guides/x"],
+      ...["/guides/privacy", "/zh/Privacy", "/privacy/more"],
+      ...["/ms", "/ms/terms", "/ms/guides/what-is-a-geofeed"],
     ];
     /** Whether somebody sees the same at each of these: nothing is there. */
     const notThere = async (label: string, paths: string[]) => {
@@ -1956,6 +2150,7 @@ async function main() {
     });
 
     await step("answers that say no", async () => {
+      await put(true);
       const { page, context } = await settings();
       const before = await stored();
       const press = async (name: "On" | "Off", line: string) => {
@@ -2116,8 +2311,8 @@ async function main() {
 
     /* ---- Open: what a search engine reads ---- */
 
+    await put(true);
     await step("the first HTML", async () => {
-      await put(true);
       await goesOn("open");
       const strange = {
         host: "somebody-elses.example",
@@ -2140,7 +2335,7 @@ async function main() {
           `${path}: every word is in the first HTML, in the design's order, under one H1, and no cookie comes with it`,
           [
             answer.status,
-            missingFrom(textOf(answer.body), everyWord[id](language)),
+            missingFrom(textOf(answer.body), everyWord(id, language)),
             outline,
             answer.headers["set-cookie"] ?? null,
           ],
@@ -2258,7 +2453,10 @@ async function main() {
         ),
         nowhere.map(() => [404, "noindex"]),
       );
-      await notThere("beside the guides, any other address", strangers);
+      await notThere(
+        "beside the pages of the list, any other address",
+        strangers,
+      );
     });
 
     /* ---- Open: what a person gets ---- */
@@ -2312,16 +2510,19 @@ async function main() {
           links.map(([, ...link]) => link),
           wanted,
         );
-        // Each place once from each page, and one of the other sites from a
-        // guide. Its own sections are pressed further down.
+        // Each place once from each page, and one of the other sites from an
+        // article. Its own sections are pressed further down.
         const followed = links.filter(
           ([, , href], i) =>
             !href.startsWith(`${origin}${path}#`) &&
             !href.startsWith("mailto:") &&
             links.findIndex(([, , each]) => each === href) === i &&
-            (!isGuide(id) ||
+            (id === "home" ||
               href.startsWith(origin) ||
-              links.findIndex(([, , each]) => !each.startsWith(origin)) === i),
+              links.findIndex(
+                ([, , each]) =>
+                  !each.startsWith(origin) && !each.startsWith("mailto:"),
+              ) === i),
         );
         const astray: unknown[] = [];
         for (const [i, [at, name, href]] of followed.entries()) {
@@ -2342,11 +2543,11 @@ async function main() {
           if (!there || context.pages().length !== 1)
             astray.push([name, page.url()]);
         }
-        // The landing page and its guides, the other language, the two doors,
-        // three other guides and one other site: every page has at least these.
+        // The landing page and its guides, the other language, the two doors, the
+        // notice, the terms and one other site: every page has at least these.
         check(
           `${path}: followed, they lead there in the same tab, down to the section`,
-          followed.length >= 9 && astray.length === 0,
+          followed.length >= 8 && astray.length === 0,
           astray.length ? astray : `${followed.length} of ${links.length}`,
         );
         await page.goto(origin + path);
@@ -2363,7 +2564,7 @@ async function main() {
       await sideBySide(pages.map((page) => () => follow(page)));
       const member = await open("/zh", { token: reader.token });
       await member.page
-        .getByRole("link", { name: words.zh.frame.signIn, exact: true })
+        .getByRole("link", { name: frames.zh.signIn, exact: true })
         .first()
         .click();
       await member.page.waitForURL(`${origin}/app`);
@@ -2380,14 +2581,14 @@ async function main() {
         same(
           `${path} at ${width}px without scripts: all there, and nothing to press but links`,
           [
-            missingFrom(seen, everyWord[id](language, readerAt(width))),
+            missingFrom(seen, everyWord(id, language, readerAt(width))),
             await page
               .locator("button, input, select, textarea, [role=button]")
               .count(),
           ],
           [null, 0],
         );
-        if (isGuide(id)) {
+        if (id !== "home") {
           const to = articleOf(id, language).sections[2].id;
           const beside = readerAt(width) === "wide";
           if (!beside) await page.locator("main summary").click();
@@ -2407,7 +2608,7 @@ async function main() {
             [`${origin}${path}#${to}`, true, true, 0, 0],
           );
         } else {
-          const { demo } = words[language].home;
+          const { demo } = wordsIn(language).home;
           const spoken = await page.locator("main").ariaSnapshot();
           same(
             `${path} at ${width}px without scripts: where the buttons would be, a sentence says what they would do`,
@@ -2445,60 +2646,65 @@ async function main() {
     await step("the accessibility tree", async () => {
       /** A page's landmarks and headings, in the design's order. */
       const outlineOf = ({ id, language, heading, width }: Opened) => {
-        const { home, frame } = words[language];
-        const { demo, steps, rows, end } = home;
-        const { inThisGuide, sources, keepReading } = frame.article;
+        const { label, guides } = frames[language];
         const section = (name: string) => [
           `region ${name}`,
           `heading ${name} 2`,
         ];
         const title = `heading ${heading} 1`;
-        const contents = `navigation ${inThisGuide}`;
-        const inside = isGuide(id)
-          ? [
-              ...(readerAt(width) === "wide"
-                ? [contents, title]
-                : [title, contents]),
-              ...articleOf(id, language).sections.flatMap((each) =>
-                section(each.heading),
-              ),
-              ...[sources, keepReading].flatMap(section),
-            ]
-          : [
-              title,
-              ...section(demo.heading),
-              `list "${demo.legend}"`,
-              `heading 1 ${demo.step1.title} 3`,
-              `list "${plain(demo.step1.ask)}"`,
-              `heading 2 ${demo.step2.title} 3`,
-              `heading 3 ${demo.step3.title} 3`,
-              ...section(steps.heading),
-              `heading ${steps.first.title} 3`,
-              `heading ${steps.last.title} 3`,
-              ...section(rows.heading),
-              ...[
-                rows.link,
-                rows.publish,
-                rows.back,
-                rows.codes,
-                rows.several,
-                rows.decide,
-              ].map(({ title }) => `heading ${title} 3`),
-              ...section(frame.guides),
-              ...section(end.heading),
-            ];
+        const ofTheLandingPage = () => {
+          const { demo, steps, rows, end } = wordsIn(language).home;
+          return [
+            title,
+            ...section(demo.heading),
+            `list "${demo.legend}"`,
+            `heading 1 ${demo.step1.title} 3`,
+            `list "${plain(demo.step1.ask)}"`,
+            `heading 2 ${demo.step2.title} 3`,
+            `heading 3 ${demo.step3.title} 3`,
+            ...section(steps.heading),
+            `heading ${steps.first.title} 3`,
+            `heading ${steps.last.title} 3`,
+            ...section(rows.heading),
+            ...[
+              rows.link,
+              rows.publish,
+              rows.back,
+              rows.codes,
+              rows.several,
+              rows.decide,
+            ].map(({ title }) => `heading ${title} 3`),
+            ...section(guides),
+            ...section(end.heading),
+          ];
+        };
+        const ofAnArticle = (id: ArticleId) => {
+          const contents = `navigation ${aroundOf(id, language).contents}`;
+          return [
+            ...(readerAt(width) === "wide"
+              ? [contents, title]
+              : [title, contents]),
+            ...articleOf(id, language).sections.flatMap((each) =>
+              section(each.heading),
+            ),
+            ...(isGuide(id)
+              ? section(wordsIn(language).guideFrame.keepReading)
+              : []),
+          ];
+        };
         return [
           "banner",
-          `navigation ${frame.label.header}`,
+          `navigation ${label.header}`,
           "main",
-          ...inside,
+          ...(id === "home" ? ofTheLandingPage() : ofAnArticle(id)),
           "contentinfo",
-          `navigation ${frame.label.footer}`,
+          `navigation ${label.footer}`,
         ].map(squeezed);
       };
       const heard = async (each: Opened) => {
         const { id, path, language, width } = each;
-        const { page, context } = await (isGuide(id) ? open : openDemo)(path, {
+        const home = id === "home";
+        const { page, context } = await (home ? openDemo : open)(path, {
           ...{ width },
         });
         const tree = await page.locator("body").ariaSnapshot();
@@ -2523,31 +2729,39 @@ async function main() {
         const tongues = await page.evaluate<string[]>(
           `[...document.querySelectorAll("body [lang]")].map((el) => el.lang + " " + el.textContent.trim().slice(0, 12))`,
         );
-        const [other] = otherVersions(id, language);
-        const { tag, name } = languages[other.language];
-        const { demo } = words[language].home;
-        const shop = isGuide(id) ? [] : [`${shopBefore.lang} ${shopAddress}`];
+        const { around, underDate } = otherVersions(id, language);
+        const inTheirs = (versions: typeof around) =>
+          versions.map(({ language }) => {
+            const { tag, name } = languages[language];
+            return `${tag} ${name.slice(0, 12)}`;
+          });
         same(
           `${path} at ${width}px: drawings are silent, and what is in another language says which`,
           [
             drawn.length,
             drawn.includes("›"),
             tree.includes("›"),
-            isGuide(id) || tree.includes("+ geofeed:"),
+            tree.includes("+ geofeed:"),
             tongues,
           ],
           [
-            isGuide(id) ? 0 : 2,
-            !isGuide(id),
+            home ? 2 : 0,
+            home,
             false,
-            true,
-            [`${tag} ${name}`, ...shop, `${tag} ${name}`],
+            // The landing page's last sheet, and the guide's about registries.
+            home || id === "register-geofeed",
+            [
+              ...inTheirs(around),
+              ...(home ? [`${shopBefore.lang} ${shopAddress}`] : []),
+              ...[...inTheirs(underDate), ...inTheirs(around)],
+            ],
           ],
         );
+        const demo = home && wordsIn(language).home.demo;
         same(
-          isGuide(id)
-            ? `${path} at ${width}px: no buttons, and nothing that speaks up while somebody reads`
-            : `${path} at ${width}px: the places are buttons, and the two that come later say they cannot be pressed yet`,
+          demo
+            ? `${path} at ${width}px: the places are buttons, and the two that come later say they cannot be pressed yet`
+            : `${path} at ${width}px: no buttons, and nothing that speaks up while somebody reads`,
           [
             [...tree.matchAll(/^\s*- '?button "([^"]+)"(.*?)'?:?$/gm)].map(
               ([, name, state]) => name + state,
@@ -2556,9 +2770,8 @@ async function main() {
               `document.querySelectorAll('[aria-live], [role="status"], [role="alert"], [role="log"]').length`,
             ),
           ],
-          isGuide(id)
-            ? [[], 0]
-            : [
+          demo
+            ? [
                 [
                   ...placeNames(demo),
                   ...[demo.buttons.publish, demo.buttons.skip].map(
@@ -2566,7 +2779,8 @@ async function main() {
                   ),
                 ],
                 1,
-              ],
+              ]
+            : [[], 0],
         );
         await context.close();
       };
@@ -2576,9 +2790,10 @@ async function main() {
     await step("the keyboard alone", async () => {
       const said = ([name, leads]: Stop) => `${name} → ${leads}`;
       const byTab = async ({ id, path, language, width }: Opened) => {
-        const { page, context } = await (isGuide(id) ? open : openDemo)(path, {
-          ...{ width },
-        });
+        const { page, context } = await (id === "home" ? openDemo : open)(
+          path,
+          { width },
+        );
         const { header, main, footer } = stopsOn(id, language, width);
         const at = () => page.evaluate<string>(focusProbe);
         const stops: string[] = [];
@@ -2618,9 +2833,11 @@ async function main() {
           [landed, await at()],
           ["#main", said(main[0])],
         );
-        if (isGuide(id)) {
-          // From the contents to the last section, and on from there.
-          const { inThisGuide, sources } = words[language].frame.article;
+        if (id !== "home") {
+          // From the contents to the last section, and on from there: to its
+          // first link or, where it has none, to the first of the footer.
+          const last = articleOf(id, language).sections.at(-1)!;
+          const { contents } = aroundOf(id, language);
           const tabTo = async (stop: Stop) => {
             for (let i = 0; i < 20 && (await at()) !== said(stop); i++)
               await page.keyboard.press("Tab");
@@ -2628,19 +2845,18 @@ async function main() {
             await page.keyboard.press("Enter");
             return seen;
           };
-          if (readerAt(width) !== "wide") await tabTo([inThisGuide, "SUMMARY"]);
-          const pressed = await tabTo([sources, "#sources"]);
+          if (readerAt(width) !== "wide") await tabTo([contents, "SUMMARY"]);
+          const pressed = await tabTo([last.heading, `#${last.id}`]);
           const there = await until(() => page.evaluate<boolean>(arrivedProbe));
           await page.keyboard.press("Tab");
-          const [{ name, covers, href }] = articleOf(id, language).sources;
           same(
             `${path} at ${width}px: Enter in the contents goes to the section, and Tab goes on from there`,
             [pressed, page.url(), there, await at()],
             [
-              `${sources}, ring, in sight`,
-              `${origin}${path}#sources`,
+              `${last.heading}, ring, in sight`,
+              `${origin}${path}#${last.id}`,
               true,
-              said([`${name} ${covers}`, href]),
+              said([...linksIn(last.body), ...footer][0]),
             ],
           );
         }
@@ -3168,9 +3384,21 @@ async function main() {
         : width < 768
           ? words.y >= name.bottom && links.y >= words.bottom
           : words.y >= name.bottom && links.x > words.right;
+    /** One row; on a phone two, where there are three languages to choose from. */
+    const headerStands = (
+      { name, links, words, lines }: Ground["header"],
+      id: PublicPageId,
+      language: PublicLanguage,
+      width: number,
+    ) =>
+      lines.every((each) => each === 1) &&
+      (width < 768 && otherVersions(id, language).around.length > 1
+        ? near(links.y, name.bottom) && near(words, 20) && near(name.x, 20)
+        : links.x > name.right &&
+          near(links.y + links.height / 2, name.y + name.height / 2));
     await sideBySide(
       everyLook(landings).map(
-        ({ path, language, width, dark }) =>
+        ({ id, path, language, width, dark }) =>
           () =>
             step(
               `${path} at ${width}px ${dark ? "dark" : "light"}`,
@@ -3288,6 +3516,12 @@ async function main() {
                       (phone ? 1 : 2) &&
                     new Set(m.guides.map((each) => Math.round(each.y))).size ===
                       (phone ? 4 : 2),
+                  "the header: one row, each link on one line": [
+                    m,
+                    other,
+                  ].every(({ header }) =>
+                    headerStands(header, id, language, width),
+                  ),
                   "the footer: three columns, two, or one": footerStands(
                     m.footer,
                     width,
@@ -3382,7 +3616,7 @@ async function main() {
       ),
     );
     await sideBySide(
-      everyLook(guides).map(({ id, path, language, width, dark }) => () => {
+      everyLook(articles).map(({ id, path, language, width, dark }) => () => {
         const label = `${path} at ${width}px ${dark ? "dark" : "light"}`;
         return step(label, async () => {
           const { page, context, release } = await open(path, {
@@ -3393,6 +3627,17 @@ async function main() {
             page.evaluate(
               `void (document.querySelector("main details").open = ${open})`,
             );
+          const { date, sections: entries } = articleOf(id, language);
+          const missing = [
+            ...renderToStaticMarkup(
+              createElement(
+                Fragment,
+                null,
+                date,
+                ...entries.map(({ body }) => body),
+              ),
+            ).matchAll(/border-dashed[^>]*>([^<]+)</g),
+          ].map(([, words]) => `${decoded(words)},1,1px,dashed`);
           const m = await measure();
           await fold(true);
           const unfolded = await measure();
@@ -3407,6 +3652,8 @@ async function main() {
           const left = (width - content) / 2;
           const text = Math.min(680, pc ? content - 300 : content);
           const chinese = language === "zh";
+          const guide = isGuide(id);
+          const [size, gap] = [phone ? 23 : chinese ? 26 : 27, phone ? 44 : 56];
           const everyMeasure = [m, unfolded, other];
           const wrong = Object.entries({
             "no sideways scroll, nothing past the edge": everyMeasure.every(
@@ -3426,8 +3673,8 @@ async function main() {
                 near(m.folded?.width ?? 0, text) &&
                 m.folded?.height === 48,
             "each entry a row of its own, high enough to be pressed":
-              m.rows.length === (pc ? m.headings.length - 1 : 0) &&
-              unfolded.rows.length === m.headings.length - 1 &&
+              m.rows.length === (pc ? entries.length : 0) &&
+              unfolded.rows.length === entries.length &&
               unfolded.rows.every(({ height }) =>
                 pc ? [35, 56].includes(height) : height >= 44,
               ),
@@ -3444,14 +3691,13 @@ async function main() {
               near(m.date.y - m.lead.bottom, 18),
             "the text's size and the headings', with room over each":
               m.text === (phone ? 16 : 17) &&
-              m.headings
-                .slice(0, -1)
-                .every(
-                  ({ size }) => size === (phone ? 23 : chinese ? 26 : 27),
-                ) &&
-              m.gaps.slice(0, -1).every((gap) => near(gap, phone ? 44 : 56)) &&
-              m.headings.at(-1)?.size === 17 &&
-              near(m.gaps.at(-1) ?? 0, 60),
+              m.headings.length === entries.length + (guide ? 1 : 0) &&
+              m.headings.every(
+                (each, i) => each.size === (i < entries.length ? size : 17),
+              ) &&
+              m.gaps.every((each, i) =>
+                near(each, i < entries.length - 1 ? gap : 60),
+              ),
             "no title or heading breaks inside a Chinese word":
               !chinese || everyMeasure.every(({ torn }) => torn.length === 0),
             "every line of a file or a record fits its sheet, and breaks well":
@@ -3463,13 +3709,22 @@ async function main() {
                   : near((more.width / name.width) * 10, 19, 0.1) &&
                     more.x > name.right,
               ),
-            "the sign-up button, across the box on a phone":
-              m.signUp.height === (phone ? 48 : 44) &&
-              (!phone || near(m.signUp.width, text - 40)),
-            "the other guides, one below the other":
-              m.guides.length === guideIds.length - 1 &&
+            "in a guide the sign-up button, across the box on a phone": guide
+              ? m.signUp?.height === (phone ? 48 : 44) &&
+                (!phone || near(m.signUp.width, text - 40))
+              : m.signUp === null,
+            "and the other guides, one below the other":
+              m.guides.length === (guide ? guideIds.length - 1 : 0) &&
               m.guides.every(
                 (each, i) => i === 0 || near(each.y, m.guides[i - 1].bottom),
+              ),
+            "what is still missing says so, on one line and with a line under it":
+              everyMeasure.every(
+                ({ marks }) => marks.join() === missing.join(),
+              ),
+            "the header: one row, or two on a phone with a third language":
+              everyMeasure.every(({ header }) =>
+                headerStands(header, id, language, width),
               ),
             "the footer: three columns, two, or one": footerStands(
               m.footer,
@@ -3483,10 +3738,11 @@ async function main() {
               ),
             "the device's theme": m.dark === dark,
             "every word 4.5:1 on its ground":
-              written.length > 60 && faint.length === 0,
+              written.length > 50 && faint.length === 0,
           })
             .filter(([, ok]) => !ok)
             .map(([name]) => name);
+          paper[String(dark)] ??= m.paper;
           check(
             `${label}: as the design has it`,
             wrong.length === 0 && m.paper === paper[String(dark)],
@@ -3505,7 +3761,6 @@ async function main() {
           );
           const marked = async () =>
             (await page.evaluate<Reading>(contentsProbe)).at;
-          const { sections } = articleOf(id, language);
           if (pc) await until(async () => (await marked()) !== "");
           await rested(page);
           const late = await page.evaluate<string[]>(textsProbe);
@@ -3513,13 +3768,13 @@ async function main() {
             `${label}: when the scripts arrive nothing moves${pc ? ", and the first section is marked" : ""}`,
             [
               alive,
-              early.length > 60,
+              early.length > 50,
               early.filter((each) => !late.includes(each)),
               late.filter((each) => !early.includes(each)),
               await marked(),
               (await paint(page, "main nav")).faint,
             ],
-            [true, true, [], [], pc ? sections[0].id : "", []],
+            [true, true, [], [], pc ? entries[0].id : "", []],
           );
           await context.close();
         });
@@ -3559,6 +3814,15 @@ async function main() {
     });
 
     await step("the theme from the first frame", async () => {
+      // The two papers are known from the looks, unless ONLY has left those out.
+      for (const dark of [true, false])
+        if (!paper[String(dark)]) {
+          const { page, context } = await open("/", { dark });
+          paper[String(dark)] = await page.evaluate<string>(
+            "getComputedStyle(document.body).backgroundColor",
+          );
+          await context.close();
+        }
       const remember = (choice: string) =>
         `try { localStorage.setItem("ledger:theme", "${choice}"); } catch {}`;
       const chosen: [label: string, dark: boolean, before: string][] = [
@@ -3592,26 +3856,29 @@ async function main() {
       };
       const all = (paths: string[]) =>
         Object.fromEntries(chosen.map(([label]) => [label, paths]));
-      const there = ["/", "/zh", guides[0].path, "/no-such-page"];
+      const there = [
+        ...["/", "/zh", "/ms/privacy", guides[0].path, "/no-such-page"],
+      ];
       same(
         "the first frame already has the device's theme, or the one chosen in this browser",
         await looks(there),
         all(there),
       );
       await put(false);
+      const elsewhere = ["/zh", "/ms/privacy"];
       same(
-        "and so has /zh while it is closed, which the browser draws by itself",
-        await looks(["/zh"]),
-        all(["/zh"]),
+        "and so have the other languages while they are closed, which the browser draws by itself",
+        await looks(elsewhere),
+        all(elsewhere),
       );
       await put(true);
     });
 
-    /* ---- The contents of a guide ---- */
+    /* ---- The contents of an article ---- */
 
     const reading = (page: Page) => page.evaluate<Reading>(contentsProbe);
-    /** A guide whose contents have begun to follow whoever reads it. */
-    const openGuide = async (
+    /** An article whose contents have begun to follow whoever reads it. */
+    const openArticle = async (
       path: string,
       options: Parameters<typeof open>[1] = {},
     ) => {
@@ -3660,14 +3927,13 @@ async function main() {
       await until(async () => (await reading(page)).scrolled !== scrolled);
       return atRest(page);
     };
-    const entriesOf = (id: GuideId, language: PublicLanguage) => [
-      ...articleOf(id, language).sections.map((each) => each.id),
-      "sources",
-    ];
+    const entriesOf = (id: ArticleId, language: PublicLanguage) =>
+      articleOf(id, language).sections.map((each) => each.id);
     /*
      * Reads from the top to the end and back up, a few lines at a time: which
      * entries were marked, one after the other, whether the wash was behind each
-     * of them, and where the list stood once it no longer went along.
+     * of them, and where the list stood once it no longer went along, up to where
+     * the text ends beside it.
      */
     const readThrough = (page: Page) =>
       page.evaluate<{ down: string[]; up: string[]; amiss: unknown[] }>(
@@ -3675,21 +3941,34 @@ async function main() {
           const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
           const list = document.querySelector("main nav > ol");
           const nav = list.parentElement;
+          scrollTo(0, 0);
+          await frame();
+          const from = nav.parentElement.getBoundingClientRect().y - 32;
+          const till = document.querySelector("article").getBoundingClientRect().bottom - nav.parentElement.offsetHeight - 32;
           const end = document.documentElement.scrollHeight - innerHeight;
           const ways = { down: [], up: [] };
           const amiss = [];
           const stands = [];
+          const entries = [...list.querySelectorAll("a")];
+          const marked = () => entries.filter((each) => each.hasAttribute("aria-current")).map((each) => each.hash.slice(1)).join();
+          // Where the page stands by the rule: a busy browser may take some frames to mark it.
+          const read = () => {
+            const line = innerHeight / 3 * (1 + 2 * Math.max(0, 1 - (end - scrollY) / Math.min(innerHeight, end)));
+            const at = entries.findLast(({ hash }) => document.getElementById(hash.slice(1)).getBoundingClientRect().y <= line);
+            return (at ?? entries[0]).hash.slice(1);
+          };
           const at = async (y, way) => {
             scrollTo(0, y);
             await frame();
-            const marked = [...list.querySelectorAll("[aria-current]")];
-            const id = marked.map((each) => each.hash.slice(1)).join();
+            for (let i = 0; i < 10 && marked() !== read(); i++) await frame();
+            const id = marked();
             if (id !== way.at(-1)) way.push(id);
             if (location.hash) amiss.push(["the URL", location.hash]);
-            if (y > 200 && y < end - innerHeight) stands.push(Math.round(nav.getBoundingClientRect().y));
+            if (y > from && y < Math.min(till, end)) stands.push(Math.round(nav.getBoundingClientRect().y));
           };
           for (let y = 0; y < end + 45; y += 45) await at(y, ways.down);
-          for (let y = end; y > -90; y -= 90) await at(Math.max(y, 0), ways.up);
+          // No further at a time: the shortest section is a heading and one line.
+          for (let y = end; y > -60; y -= 60) await at(Math.max(y, 0), ways.up);
           if (new Set(stands).size !== 1) amiss.push(["the list", [...new Set(stands)]]);
           return { ...ways, amiss };
         })()`,
@@ -3708,12 +3987,12 @@ async function main() {
       { width: 1024, height: 1366 },
     ];
     await sideBySide([
-      ...guides.flatMap(({ id, path, language }) =>
+      ...articles.flatMap(({ id, path, language }) =>
         wideWindows.map((window) => () => {
           const label = `${path} at ${window.width}px`;
           return step(`${label}, its contents`, async () => {
             const all = entriesOf(id, language);
-            const { page, context } = await openGuide(path, {
+            const { page, context } = await openArticle(path, {
               ...{ ...window, still: true },
             });
             same(
@@ -3745,12 +4024,11 @@ async function main() {
         }),
       ),
 
-      ...publicLanguages.flatMap((language) => {
-        const path = wrongCountry(language);
+      ...pageVersions("ip-wrong-country").flatMap(({ path, language }) => {
         return [
           () =>
             step(`${path}, presses`, async () => {
-              const { page, context } = await openGuide(path);
+              const { page, context } = await openArticle(path);
               await page.evaluate(slideTrace);
               const presses: unknown[] = [];
               for (const id of ["wait", "limits", "who", "sources", "fix"]) {
@@ -3801,7 +4079,7 @@ async function main() {
             }),
           () =>
             step(`${path}, a double click`, async () => {
-              const { page, context } = await openGuide(path);
+              const { page, context } = await openArticle(path);
               // At the top of the page the list goes up a little before it
               // stays, so the second click finds another entry in its place.
               const place = await entry(page, "wait").boundingBox();
@@ -3856,7 +4134,7 @@ async function main() {
               ];
               const seen = [];
               for (const press of presses) {
-                const { page, context } = await openGuide(format(language));
+                const { page, context } = await openArticle(format(language));
                 await page.evaluate(wayTrace);
                 const { at, washed, off, third } = await press(page);
                 const way = await page.evaluate<Way>("window.__way");
@@ -3880,7 +4158,7 @@ async function main() {
               // Now and then WebKit's glide has the last word instead, and the
               // page rests at the section pressed after all: then once more.
               const tabOnTheWay = async () => {
-                const { page, context } = await openGuide(format(language));
+                const { page, context } = await openArticle(format(language));
                 await entry(page, "lines").focus();
                 await page.keyboard.press("Enter");
                 await until(async () => (await reading(page)).scrolled > 150);
@@ -3895,12 +4173,12 @@ async function main() {
               same(
                 `${format(language)}: Tab on the way takes the page to the next link, and the list goes along`,
                 [on.at, on.washed, on.at !== "lines"],
-                [on.third, true, true],
+                [on.read, true, true],
               );
             }),
           () =>
             step(`${path}, Back and Forward`, async () => {
-              const { page, context } = await openGuide(path);
+              const { page, context } = await openArticle(path);
               const shown = ({ at, washed, hash, scrolled, kept }: Reading) => [
                 ...[at, washed, hash, scrolled, kept],
               ];
@@ -3975,7 +4253,7 @@ async function main() {
               );
               await page
                 .getByRole("link", {
-                  name: words[language].home.rows.decide.wait,
+                  name: wordsIn(language).home.rows.decide.wait,
                   exact: true,
                 })
                 .click();
@@ -3991,7 +4269,9 @@ async function main() {
             }),
           () =>
             step(`${path}, translated`, async () => {
-              const { page, context } = await openGuide(path, { still: true });
+              const { page, context } = await openArticle(path, {
+                still: true,
+              });
               await page.evaluate(translated);
               const all = entriesOf("ip-wrong-country", language);
               const read = await readThrough(page);
@@ -4019,9 +4299,9 @@ async function main() {
       () =>
         step("contents in a low window", async () => {
           const seen = [];
-          for (const { path } of guides)
+          for (const { path } of articles)
             for (const height of [619, 620]) {
-              const { page, context } = await openGuide(path, {
+              const { page, context } = await openArticle(path, {
                 ...{ width: 1024, height, still: true },
               });
               await page.evaluate<number>(otherFonts);
@@ -4042,7 +4322,7 @@ async function main() {
           same(
             "a window under 620px high lets the contents scroll away; from there up they stay, and the longest fit",
             seen,
-            guides.flatMap(({ path }) => [
+            articles.flatMap(({ path }) => [
               [path, 619, "goes along"],
               [path, 620, "stays, whole"],
             ]),
@@ -4081,7 +4361,7 @@ async function main() {
         }),
       () =>
         step("contents with less motion", async () => {
-          const { page, context } = await openGuide(wrongCountry("en"), {
+          const { page, context } = await openArticle(wrongCountry("en"), {
             still: true,
           });
           const seen = await page.evaluate<unknown[]>(`(async () => {
@@ -4109,7 +4389,7 @@ async function main() {
         }),
       () =>
         step("contents in a window that changes", async () => {
-          const { page, context } = await openGuide(wrongCountry("en"), {
+          const { page, context } = await openArticle(wrongCountry("en"), {
             still: true,
           });
           await page.setViewportSize({ width: 900, height: 900 });
@@ -4127,7 +4407,7 @@ async function main() {
         }),
       () =>
         step("contents opened elsewhere", async () => {
-          const { page, context } = await openGuide(wrongCountry("en"));
+          const { page, context } = await openArticle(wrongCountry("en"));
           await entry(page, "wait").click({ modifiers: ["ControlOrMeta"] });
           await until(async () => context.pages().length === 2);
           const [, other] = context.pages();
@@ -4140,7 +4420,7 @@ async function main() {
           );
           await context.close();
         }),
-      ...guides.flatMap(({ id, path, language }) =>
+      ...articles.flatMap(({ id, path, language }) =>
         [900, 390].map((width) => () => {
           const label = `${path} at ${width}px, folded contents`;
           return step(label, async () => {
@@ -4193,13 +4473,229 @@ async function main() {
       ),
     ]);
 
-    check(
-      "some of the sections pressed are so short that only the press marks them",
-      held.length > 0,
-      held,
-    );
+    if (!only)
+      check(
+        "some of the sections pressed are so short that only the press marks them",
+        held.length > 0,
+        held,
+      );
 
     /* ---- Beside the application ---- */
+
+    await step("the register page", async () => {
+      const { says, links } = noteWanted(origin);
+      const strange = { host: "somebody-elses.example" };
+      const register = [
+        await read(registerPath),
+        await read(registerPath, strange),
+      ];
+      same(
+        "the register page says what an account accepts, in its first HTML, with links to this site's own pages under any Host",
+        register.map(({ status, body }) => [
+          status,
+          textOf(body).includes(says),
+          linksOf(body),
+        ]),
+        register.map(() => [200, true, links]),
+      );
+      const others = [
+        "/identity/login",
+        "/identity/login?mode=request-reset",
+        "/identity/login?mode=resend-verification",
+        "/identity/login?mode=reset-password",
+        "/identity/login?mode=verify-email",
+        "/identity/mfa",
+      ];
+      same(
+        "no other of these sentences has that line",
+        await Promise.all(
+          others.map(async (path) => {
+            const { status, body } = await read(
+              path,
+              path.endsWith("/mfa") ? cookie(halfway) : {},
+            );
+            return [path, status, textOf(body).includes(says)];
+          }),
+        ),
+        others.map((path) => [path, 200, false]),
+      );
+
+      // Until React has taken a page over, a press does nothing, and a text that
+      // is translated meanwhile makes it draw all of the page again. The two
+      // flags are those of `translated.cjs`: not there yet, not taken over yet.
+      const usable = (page: Page, field: string) =>
+        until(() =>
+          page.evaluate<boolean>(`(() => {
+            const el = document.querySelector("${field}");
+            const mark = Object.keys(el).find((key) => key.startsWith("__reactFiber$"));
+            for (let at = el[mark]; at && !at.alternate; at = at.return)
+              if (at.flags & (2 | 4096)) return false;
+            return Boolean(mark);
+          })()`),
+        );
+      const note = (page: Page) => page.evaluate<Note | null>(noteProbe);
+      const press = (page: Page, name: string) =>
+        page.getByRole("button", { name, exact: true }).click();
+      const newcomer = "somebody.new@example.test";
+      const { page, context } = await open("/identity/login");
+      await usable(page, "#login-email");
+      await page.evaluate("void (window.__document = true)");
+      const atSignIn = await note(page);
+      await press(page, "Create account");
+      await page.locator("#auth-email").fill(newcomer);
+      await page.locator("#auth-password").fill(password);
+      const here = await note(page);
+      same(
+        "from sign-in Create account brings it, too, as the last line of all",
+        [atSignIn, here?.says, here?.links, here?.last],
+        [null, says, links, true],
+      );
+      const opened = [];
+      for (const [name, href] of links) {
+        await page.getByRole("link", { name, exact: true }).click();
+        await until(async () => context.pages().length === 2);
+        const [, beside] = context.pages();
+        await beside.waitForURL(href);
+        opened.push([
+          await beside.locator("h1").innerText(),
+          await page.locator("#auth-email").inputValue(),
+          await page.locator("#auth-password").inputValue(),
+          await page.evaluate("window.__document === true"),
+        ]);
+        await beside.close();
+      }
+      same(
+        "each link opens beside the form, in a new tab, and what has been typed stays",
+        opened,
+        (["terms", "privacy"] as const).map((id) => [
+          pageVersion(id, "en").heading,
+          ...[newcomer, password, true],
+        ]),
+      );
+      await page.locator("#auth-password").focus();
+      await page.keyboard.press("Enter");
+      await until(async () => (await page.locator("main form").count()) === 0);
+      const sent = await note(page);
+      const { rows } = await db.query(
+        "SELECT status FROM users WHERE email = $1",
+        [newcomer],
+      );
+      await press(page, "Back to sign in");
+      await page.locator("#login-email").waitFor();
+      same(
+        "it is still there once the form has been sent, and gone again at sign-in",
+        [rows.length, sent?.says, sent?.last, await note(page)],
+        [1, says, true, null],
+      );
+      await context.close();
+
+      await sideBySide(
+        [1280, 390].map((width) => async () => {
+          const { page, context } = await open(registerPath, { width });
+          await usable(page, "#auth-email");
+          await page
+            .getByRole("button", { name: "Back to sign in", exact: true })
+            .focus();
+          const stops: string[] = [];
+          for (const [name] of links) {
+            await page.keyboard.press("Tab");
+            const wanted = `${name}, ring, in sight`;
+            const stop = () => page.evaluate<string>(stopProbe);
+            await until(async () => (await stop()) === wanted, 600);
+            stops.push(await stop());
+          }
+          same(
+            `the register page at ${width}px by Tab: its links are the last two stops, each with the ring`,
+            stops,
+            links.map(([name]) => `${name}, ring, in sight`),
+          );
+          await context.close();
+        }),
+      );
+      await sideBySide(
+        everyLook([{ path: registerPath }]).map(
+          ({ path, width, dark }) =>
+            async () => {
+              const { page, context } = await open(path, { width, dark });
+              const own = await note(page);
+              const { written, faint } = await paint(page, "main p:has(> a)");
+              assert.equal(await page.evaluate<number>(otherFonts), 1);
+              const wider = await note(page);
+              const phone = width < 768;
+              const wanted = {
+                ...{ says, links, last: true, gap: phone ? 22 : 14, size: 13 },
+                ...{ set: phone ? "start" : "center", torn: 0, sideways: 0 },
+              };
+              same(
+                `the register page at ${width}px ${dark ? "dark" : "light"}: the line as the design has it, in wider letters too`,
+                [own, wider, written.length, faint],
+                [wanted, wanted, 5, []],
+              );
+              await context.close();
+            },
+        ),
+      );
+      await sideBySide(
+        [320, 390, 768, 800].map((width) => async () => {
+          const { page, context } = await open(registerPath, { width });
+          await usable(page, "#auth-password");
+          await page.locator("#auth-password").fill("x".repeat(40));
+          same(
+            `the register page at ${width}px with 40 characters in the password: it does not scroll sideways, and the arrow is inside its margin`,
+            await page.evaluate<unknown[]>(`(() => {
+              window.scrollTo({ left: 9999, behavior: "instant" });
+              const arrow = document.querySelector('main button[type="submit"]');
+              const line = arrow.closest("p").getBoundingClientRect();
+              return [scrollX, arrow.getBoundingClientRect().right <= line.right + 0.5];
+            })()`),
+            [0, true],
+          );
+          await context.close();
+        }),
+      );
+      const phone = await open(registerPath, { width: 767 });
+      const seen = [
+        await phone.page.evaluate<{ lines: number[]; amiss: unknown[] }>(
+          noteOnPhones,
+        ),
+      ];
+      await phone.page.evaluate<number>(otherFonts);
+      seen.push(await phone.page.evaluate(noteOnPhones));
+      check(
+        "in a window of any width from 320 to 767px, in wider letters too, both links are 44px to a finger and neither is in the other's way",
+        seen.every(
+          ({ lines, amiss }) => lines.length > 1 && amiss.length === 0,
+        ),
+        seen,
+      );
+      await phone.context.close();
+
+      const abroad = await open("/identity/login");
+      await usable(abroad.page, "#login-email");
+      await abroad.page.evaluate(translated);
+      await press(abroad.page, "«Create account»");
+      const whole = await until(() =>
+        abroad.page.evaluate<boolean>(`(() => {
+          const pieces = document.createTreeWalker(document.querySelector('${noteLinks}').closest("p"), NodeFilter.SHOW_TEXT);
+          let count = 0;
+          while (pieces.nextNode()) {
+            const { data } = pieces.currentNode;
+            if (!data.trim()) continue;
+            if (!data.startsWith("«")) return false;
+            count += 1;
+          }
+          return count === 7;
+        })()`),
+      );
+      await press(abroad.page, "«Back to sign in»");
+      await abroad.page.locator("#login-email").waitFor();
+      same(
+        "translated by the browser, all of the line is, and it comes and goes as before",
+        [whole, await note(abroad.page)],
+        [true, null],
+      );
+      await abroad.context.close();
+    });
 
     await step("signing in without a new document", async () => {
       const { page, context } = await open("/");
@@ -4241,7 +4737,7 @@ async function main() {
       await context.clearCookies();
       await page.goto(`${origin}/`);
       await page
-        .getByRole("link", { name: words.en.frame.signIn, exact: true })
+        .getByRole("link", { name: frames.en.signIn, exact: true })
         .first()
         .click();
       await page.waitForURL(`${origin}/identity/login`);
@@ -4255,6 +4751,10 @@ async function main() {
       await page.locator("#login-password").fill(password);
       await page.keyboard.press("Enter");
       await page.locator("#login-mfa-code").waitFor();
+      check(
+        "the second step of signing in has nothing to accept either",
+        (await page.locator(noteLinks).count()) === 0,
+      );
       await page.locator("#login-mfa-code").fill(await code(0));
       await page.waitForURL(`${origin}/app`);
       const kept = [await page.evaluate("window.__document === true")];
@@ -4298,9 +4798,10 @@ async function main() {
           body === before[i].replaceAll(origin, moved) &&
           !body.includes(origin),
       );
-      const [robots, sitemap] = [
+      const [robots, sitemap, register] = [
         await read("/robots.txt"),
         await read("/sitemap.xml"),
+        await read(registerPath),
       ];
       same(
         "the same build under another origin writes that one in every URL, and changes nothing else",
@@ -4308,20 +4809,24 @@ async function main() {
           seen,
           robots.body.match(/https:\/\/\S+/g),
           sitemap.body.match(/(?<=<loc>)[^<]+/g),
+          linksOf(register.body),
         ],
         [
           pages.map(() => true),
           [`${moved}/sitemap.xml`],
           pages.map(({ path }) => siteUrl(moved, path)),
+          noteWanted(moved).links,
         ],
       );
     });
 
-    same(
-      "the site logged its faults by their class, and nothing else",
-      [...new Set(logLines())].sort(),
-      ["[public pages settings] request failed (42P01)", unreadableLine],
-    );
+    // Both come from the steps in which the switch cannot be written or read.
+    if (!only)
+      same(
+        "the site logged its faults by their class, and nothing else",
+        [...new Set(logLines())].sort(),
+        ["[public pages settings] request failed (42P01)", unreadableLine],
+      );
     same(
       "no page asked another site for anything, but for the links followed above",
       [...elsewhere].sort(),

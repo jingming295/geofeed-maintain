@@ -66,7 +66,7 @@ export function SentencePassword({
 }: Omit<BlankProps, "type">) {
   const [shown, setShown] = useState(false);
   return (
-    <span className="relative inline-block max-w-full">
+    <span className="relative inline-block min-w-0 max-w-full">
       <Blank
         id={id}
         label={label}
@@ -98,10 +98,15 @@ export function SentenceWords({ children }: { children: ReactNode }) {
   return <Words className="text-muted-foreground">{children}</Words>;
 }
 
-/** Words, blank and arrow that wrap as one, so no word is left behind a line. */
+/**
+ * Words, blank and arrow that wrap as one, so no word is left behind a line. With
+ * a blank among them they are a row, in which the blank alone gives way: it stops
+ * growing once the arrow is at the page's margin. A row draws no plain space
+ * between its pieces, so the one after a word is a no-break space.
+ */
 export function SentenceGroup({ children }: { children: ReactNode }) {
   return (
-    <span className="inline-block max-w-full whitespace-nowrap">
+    <span className="inline-block max-w-full whitespace-nowrap has-[input]:inline-flex has-[input]:items-baseline">
       {children}
     </span>
   );
@@ -119,24 +124,30 @@ export function SentenceSubmit({
   busyLabel: string;
   disabled?: boolean;
 }) {
+  // In a span of its own it keeps its height on the line in a row too.
   return (
-    <IconButton
-      type="submit"
-      disabled={busy || disabled}
-      name={busy ? busyLabel : label}
-      hint={label}
-      aria-busy={busy}
-      className={cn(
-        "ml-2 inline-flex size-9 items-center justify-center rounded-lg bg-primary align-middle text-primary-foreground transition-colors duration-[120ms] hover:bg-primary-hover active:bg-primary-pressed disabled:cursor-default disabled:opacity-60 md:size-11 2xl:size-[52px]",
-        focusRing,
-      )}
-    >
-      {busy ? (
-        <Loader2 aria-hidden="true" className="size-4 animate-spin md:size-5" />
-      ) : (
-        <ArrowRight aria-hidden="true" className="size-4 md:size-5" />
-      )}
-    </IconButton>
+    <span>
+      <IconButton
+        type="submit"
+        disabled={busy || disabled}
+        name={busy ? busyLabel : label}
+        hint={label}
+        aria-busy={busy}
+        className={cn(
+          "ml-2 inline-flex size-9 items-center justify-center rounded-lg bg-primary align-middle text-primary-foreground transition-colors duration-[120ms] hover:bg-primary-hover active:bg-primary-pressed disabled:cursor-default disabled:opacity-60 md:size-11 2xl:size-[52px]",
+          focusRing,
+        )}
+      >
+        {busy ? (
+          <Loader2
+            aria-hidden="true"
+            className="size-4 animate-spin md:size-5"
+          />
+        ) : (
+          <ArrowRight aria-hidden="true" className="size-4 md:size-5" />
+        )}
+      </IconButton>
+    </span>
   );
 }
 

@@ -1,14 +1,15 @@
-import type { ReactNode } from "react";
-import type { Article } from "@/components/public/article";
+import type { ReactElement, ReactNode } from "react";
+import type { Article, Source } from "@/components/public/article";
 import type { City, Country } from "./demo";
-import type { GuideId } from "./public-pages";
+import type { GuideId, LegalId } from "./public-pages";
+import type { OpenFact } from "./site-facts";
 
 /*
  * The words the public pages are made of, slot by slot. Each language fills
  * them in files of its own (`frame.<language>.tsx`, `home.<language>.tsx`,
- * `guides.<language>.tsx`), and the types keep every one of them complete. No
- * word of these pages is written anywhere else, so new wording is a change of
- * `src/content/` alone.
+ * `guides.<language>.tsx`, `privacy.<language>.tsx`, `terms.<language>.tsx`),
+ * and the types keep every one of them complete. No word of these pages is
+ * written anywhere else, so new wording is a change of `src/content/` alone.
  */
 
 /** The header, the footer and the two buttons, on every public page. */
@@ -26,17 +27,34 @@ export type FrameWords = {
   signIn: string;
   /** The guides together: the header's link, and the landing page's section. */
   guides: string;
-  /** What stands around an article's own words. */
-  article: {
-    /** A guide's way back to that section. */
-    allGuides: string;
-    /** What a guide's contents are called. */
-    inThisGuide: string;
-    sources: string;
-    /** Over the other guides, at the end of one. */
-    keepReading: string;
+  footer: {
+    who: ReactNode;
+    issues: ReactNode;
+    mail: ReactNode;
+    /** The links to these pages, which may be in another language. */
+    legal: Record<LegalId, string>;
+    code: string;
   };
-  footer: { who: ReactNode; issues: ReactNode; mail: ReactNode; code: string };
+  /** What stands around a legal page's own words. */
+  legal: {
+    /** Its way back, to the landing page. */
+    home: string;
+    /** What its contents are called. */
+    onThisPage: string;
+    /** In the place of a fact nobody knows yet. */
+    missing: string;
+  };
+};
+
+/** What stands around a guide's own words. */
+export type GuideFrameWords = {
+  /** Its way back, to the landing page's section. */
+  allGuides: string;
+  /** What its contents are called. */
+  inThisGuide: string;
+  sources: string;
+  /** Over the other guides, at the end of one. */
+  keepReading: string;
 };
 
 type Titled = { title: string; text: string };
@@ -113,5 +131,13 @@ export type GuideLinks = {
 export type GuideWords = {
   /** The line under its title wherever the guides are listed. */
   summary: string;
-  article: (links: GuideLinks) => Article;
+  article: (links: GuideLinks) => Article & { sources: readonly Source[] };
 };
+
+/** The privacy notice or the terms. Its H1 is in the list of pages, too. */
+export type LegalWords = (parts: {
+  /** Shows a fact, or that it is still missing. */
+  Fact: (props: { name: OpenFact }) => ReactElement;
+  /** Where the privacy notice is, the whole address in the page's language. */
+  privacy: string;
+}) => Article;

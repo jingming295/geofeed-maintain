@@ -13,8 +13,11 @@ import {
   switchFailed,
   switchUnknown,
 } from "../../src/components/app/public-pages-settings-view";
+import { RegisterNote } from "../../src/components/identity/register-note";
+import type { Article, Source } from "../../src/components/public/article";
 import { GuidePage } from "../../src/components/public/guides";
 import { HomePage } from "../../src/components/public/home";
+import { LegalPage } from "../../src/components/public/legal";
 import {
   announcedBlocks,
   legend,
@@ -22,16 +25,27 @@ import {
   publicFile,
   stripRuns,
 } from "../../src/content/demo";
-import { frame as englishFrame } from "../../src/content/frame.en";
-import { frame as chineseFrame } from "../../src/content/frame.zh";
+import {
+  frame as englishFrame,
+  guideFrame as englishGuideFrame,
+} from "../../src/content/frame.en";
+import { frame as malayFrame } from "../../src/content/frame.ms";
+import {
+  frame as chineseFrame,
+  guideFrame as chineseGuideFrame,
+} from "../../src/content/frame.zh";
 import { guides as englishGuides } from "../../src/content/guides.en";
 import { guides as chineseGuides } from "../../src/content/guides.zh";
 import { home as englishHome } from "../../src/content/home.en";
 import { home as chineseHome } from "../../src/content/home.zh";
+import { privacy as englishPrivacy } from "../../src/content/privacy.en";
+import { privacy as malayPrivacy } from "../../src/content/privacy.ms";
+import { privacy as chinesePrivacy } from "../../src/content/privacy.zh";
 import {
   guideAt,
   guideIds,
   languages,
+  legalIds,
   pageUrl,
   pageVersion,
   pageVersions,
@@ -40,22 +54,37 @@ import {
   siteName,
   siteUrl,
   type GuideId,
+  type LanguageOf,
+  type LegalId,
   type PublicLanguage,
   type PublicPageId,
 } from "../../src/content/public-pages";
-import { siteFacts } from "../../src/content/site-facts";
-import type { GuideWords, HomeWords } from "../../src/content/words";
+import {
+  siteFacts,
+  type OpenFact,
+  type SiteFacts,
+} from "../../src/content/site-facts";
+import { terms as englishTerms } from "../../src/content/terms.en";
+import { terms as chineseTerms } from "../../src/content/terms.zh";
+import type {
+  FrameWords,
+  GuideFrameWords,
+  GuideWords,
+  HomeWords,
+  LegalWords,
+} from "../../src/content/words";
 import { pageMetadata } from "../../src/server/public-metadata";
 
 /*
- * Epic 11, tickets 1 and 3: what holds for every public page before a browser
+ * Epic 11, tickets 1, 3 and 4: what holds for every public page before a browser
  * opens it. The list of pages is exactly the pages there are, all languages of a
  * page are built alike, every link leads to something that is there, and what a
  * page writes about itself comes from the list and the configured origin alone.
  * The sentences themselves are not repeated here: they are `src/content/`, and
  * may change there alone. The demonstration's other states are
- * `public-demo.test.ts`, and which entry of an article's contents is marked is
- * `public-contents.test.ts`.
+ * `public-demo.test.ts`, which entry of an article's contents is marked is
+ * `public-contents.test.ts`, and whether the privacy notice is true is
+ * `privacy-notice.test.ts`.
  */
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -70,68 +99,104 @@ const under = (dir: string) =>
 
 const origin = "https://one.example";
 
-// Every page of the list, drawn as the server draws it. A page added to the
-// list does not compile until it is here in each of its languages; a guide
-// comes by itself, and does not compile until both languages have its words.
-const homeWords: Record<PublicLanguage, HomeWords> = {
+// The words of every page, in each language the list has it in and no other: a
+// page or a language added there does not compile until its words are here.
+const frames: Record<PublicLanguage, FrameWords> = {
+  en: englishFrame,
+  zh: chineseFrame,
+  ms: malayFrame,
+};
+const guideFrames: Record<LanguageOf<GuideId>, GuideFrameWords> = {
+  en: englishGuideFrame,
+  zh: chineseGuideFrame,
+};
+const homeWords: Record<LanguageOf<"home">, HomeWords> = {
   en: englishHome,
   zh: chineseHome,
 };
-type Drawn = Record<PublicLanguage, (from: string) => string>;
-const inEach = (
-  draw: (language: PublicLanguage, origin: string) => ReactElement,
-) =>
+const guideWords: Record<LanguageOf<GuideId>, Record<GuideId, GuideWords>> = {
+  en: englishGuides,
+  zh: chineseGuides,
+};
+const legalWords: { [Id in LegalId]: Record<LanguageOf<Id>, LegalWords> } = {
+  privacy: { en: englishPrivacy, zh: chinesePrivacy, ms: malayPrivacy },
+  terms: { en: englishTerms, zh: chineseTerms },
+};
+const isGuide = (id: PublicPageId): id is GuideId =>
+  guideIds.some((guide) => guide === id);
+const isLegal = (id: PublicPageId): id is LegalId =>
+  legalIds.some((legal) => legal === id);
+
+type Drawn = Partial<Record<PublicLanguage, (from: string) => string>>;
+const inEach = <Language extends PublicLanguage, Words>(
+  words: Record<Language, Words>,
+  page: (language: Language, words: Words, origin: string) => ReactElement,
+): Drawn =>
   Object.fromEntries(
-    publicLanguages.map((language) => [
+    Object.entries<Words>(words).map(([language, each]) => [
       language,
-      (from: string) => renderToStaticMarkup(draw(language, from)),
+      (from: string) =>
+        renderToStaticMarkup(page(language as Language, each, from)),
     ]),
-  ) as Drawn;
+  );
+const legalPage = (
+  id: LegalId,
+  language: PublicLanguage,
+  words: LegalWords,
+  origin: string,
+  facts?: SiteFacts,
+) => React.createElement(LegalPage, { id, language, origin, words, facts });
 const drawn: Record<PublicPageId, Drawn> = {
-  home: inEach((language, origin) =>
-    React.createElement(HomePage, {
-      language,
-      origin,
-      words: homeWords[language],
-    }),
+  home: inEach(homeWords, (language, words, origin) =>
+    React.createElement(HomePage, { language, origin, words }),
   ),
   ...(Object.fromEntries(
     guideIds.map((id) => [
       id,
-      inEach((language, origin) =>
+      inEach(guideWords, (language, _, origin) =>
         React.createElement(GuidePage, { id, language, origin }),
       ),
     ]),
   ) as Record<GuideId, Drawn>),
+  privacy: inEach(legalWords.privacy, (...page) =>
+    legalPage("privacy", ...page),
+  ),
+  terms: inEach(legalWords.terms, (...page) => legalPage("terms", ...page)),
 };
-const isGuide = (id: PublicPageId): id is GuideId =>
-  guideIds.some((guide) => guide === id);
-const guideWords: Record<PublicLanguage, Record<GuideId, GuideWords>> = {
-  en: englishGuides,
-  zh: chineseGuides,
-};
-/** A guide's own words, without the page around them. */
-const articleOf = (id: GuideId, language: PublicLanguage) => {
-  const { sections, sources, ...rest } = guideWords[language][id].article({
-    guide: (to, section) => pageUrl(origin, to, language, section),
-    register: { label: "Create", href: `${origin}/identity/register` },
-  });
-  assert.ok(sources, `${id} in ${language} names no sources`);
+/** A page of the list, drawn as the server draws it. */
+const draw = (id: PublicPageId, language: PublicLanguage, from = origin) =>
+  drawn[id][language]!(from);
+
+/** An article's own words, without the page around them. */
+function articleOf(id: GuideId | LegalId, language: PublicLanguage) {
+  const article: Article & { sources?: readonly Source[] } = isGuide(id)
+    ? guideWords[language as LanguageOf<GuideId>][id].article({
+        guide: (to, section) => pageUrl(origin, to, language, section),
+        register: { label: "Create", href: `${origin}/identity/register` },
+      })
+    : (legalWords[id] as Partial<typeof legalWords.privacy>)[language]!({
+        // A fact by its name, whether anybody knows it yet or not.
+        Fact: ({ name }) => React.createElement("data", { value: name }),
+        privacy: pageUrl(origin, "privacy", language),
+      });
   return {
-    ...rest,
-    sources,
-    sections: sections.map(({ body, ...section }) => ({
+    date: renderToStaticMarkup(article.date),
+    sections: article.sections.map(({ body, ...section }) => ({
       ...section,
       html: renderToStaticMarkup(body),
     })),
+    sources: article.sources ?? [],
   };
-};
+}
 const everyPage = publicPages.flatMap(({ id }) =>
   pageVersions(id).map((version) => ({
     id,
     ...version,
-    html: drawn[id][version.language](origin),
+    html: draw(id, version.language),
   })),
+);
+const everyArticle = everyPage.flatMap(({ id, language, html }) =>
+  id === "home" ? [] : [{ id, language, html, ...articleOf(id, language) }],
 );
 
 const tags = (html: string, name: string) =>
@@ -182,15 +247,20 @@ test("the list is exactly the public pages there are, each under its own languag
   );
   const paths = new Set(everyPage.map(({ path }) => path));
   assert.equal(paths.size, everyPage.length);
-  // A guide's address ends in its name, the same in every language, and only the
-  // name letter for letter finds it.
-  for (const { id, language, path } of everyPage.filter(({ id }) =>
-    isGuide(id),
-  ))
-    assert.equal(
-      path,
-      `${language === "en" ? "" : `/${language}`}/guides/${id}`,
-    );
+  // An article's address ends in its name, the same in every language, and only
+  // the name letter for letter finds it.
+  for (const { id, language, path } of everyPage)
+    if (id !== "home")
+      assert.equal(
+        path,
+        `${language === "en" ? "" : `/${language}`}/${isGuide(id) ? "guides/" : ""}${id}`,
+      );
+  // The notice is there in Malay too, as the law of Malaysia asks; the terms
+  // and everything else are not.
+  assert.deepEqual(
+    everyPage.filter(({ language }) => language === "ms").map(({ id }) => id),
+    ["privacy"],
+  );
   for (const id of guideIds) assert.equal(guideAt(id), id);
   for (const slug of ["", "x", "home", "constructor", "What-Is-A-Geofeed"])
     assert.equal(guideAt(slug), undefined, slug);
@@ -255,7 +325,7 @@ test("a public page asks for the switch and its own head, and nothing makes it l
 test("a page has the same headings in every language: one H1, no level skipped, each section named", () => {
   for (const { id } of publicPages) {
     const outlines = pageVersions(id).map(({ language, heading }) => {
-      const outline = headings(drawn[id][language](origin));
+      const outline = headings(draw(id, language));
       const label = `${id} in ${language}`;
       assert.deepEqual(
         outline.filter(({ level }) => level === 1).map(({ text }) => text),
@@ -285,10 +355,9 @@ test("a page's links: whole addresses on the configured origin, nothing in a new
     const label = `${id} in ${language}`;
     const url = pageUrl(origin, id, language);
     const home = pageUrl(origin, "home", language);
-    // What only this page links to, besides the other guides.
-    const own = isGuide(id)
-      ? articleOf(id, language)
-      : { sections: [], sources: [] };
+    // What only this page links to.
+    const own =
+      id === "home" ? { sections: [], sources: [] } : articleOf(id, language);
     const hrefs = [...new Set(tags(html, "a").map(({ href }) => href))].sort();
     assert.deepEqual(
       hrefs,
@@ -297,15 +366,20 @@ test("a page's links: whole addresses on the configured origin, nothing in a new
         ...pageVersions(id).map(({ path }) => siteUrl(origin, path)),
         home,
         pageUrl(origin, "home", language, "guides"),
-        ...guideIds.map((guide) => pageUrl(origin, guide, language)),
+        ...legalIds.map((legal) => pageUrl(origin, legal, language)),
+        // The landing page lists every guide, and each guide the others.
+        ...(isLegal(id)
+          ? []
+          : guideIds.map((guide) => pageUrl(origin, guide, language))),
         ...inTheApp,
         owner.url,
         issuesUrl,
         sourceUrl,
         `mailto:${email}`,
-        ...(isGuide(id)
-          ? ["#sources"]
-          : [pageUrl(origin, "ip-wrong-country", language, "wait")]),
+        ...(isGuide(id) ? ["#sources"] : []),
+        ...(id === "home"
+          ? [pageUrl(origin, "ip-wrong-country", language, "wait")]
+          : []),
         ...own.sections.flatMap(({ id, html }) => [
           `#${id}`,
           ...tags(html, "a").map(({ href }) => href),
@@ -313,8 +387,8 @@ test("a page's links: whole addresses on the configured origin, nothing in a new
         ...own.sources.map(({ href }) => href),
       ]
         .filter((href, i, all) => all.indexOf(href) === i)
-        // A page does not link to itself, except the home page by its logo.
-        .filter((href) => href !== url || href === home)
+        // A page links to itself only by its logo or in the footer.
+        .filter((href) => href !== url || href === home || isLegal(id))
         .sort(),
       label,
     );
@@ -334,7 +408,7 @@ test("a page's links: whole addresses on the configured origin, nothing in a new
     }
     assert.doesNotMatch(html, /target="_blank"/, label);
     // Under another address every one of its own links is the new one.
-    const moved = drawn[id][language]("https://two.example");
+    const moved = draw(id, language, "https://two.example");
     assert.equal(moved, html.replaceAll(origin, "https://two.example"), label);
     // On a phone a link in a sentence is higher than its line, so two of them
     // in one paragraph, item or cell would take each other's presses.
@@ -345,36 +419,112 @@ test("a page's links: whole addresses on the configured origin, nothing in a new
   }
 });
 
-test("the words are all there: no slot left open, and the other language says its own name in its own tongue", () => {
+test("the words are all there: no slot left open, and every other language says its own name in its own tongue", () => {
   for (const { id, language, html } of everyPage) {
     const label = `${id} in ${language}`;
     assert.doesNotMatch(html, /[{}]|undefined|\[object/, label);
+    const around = html.split(/<main\b|<\/main>/);
+    assert.equal(around.length, 3, label);
     for (const other of pageVersions(id).filter(
       (version) => version.language !== language,
     )) {
       const { tag, name } = languages[other.language];
-      const links = [...html.matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].filter(
-        ([, , text]) => text === name,
+      const links = around.map((part) =>
+        [...part.matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].filter(
+          ([, , text]) => text === name,
+        ),
       );
-      assert.equal(links.length, 2, `${label}: header and footer`);
-      for (const [, attributes] of links) {
+      // In the header and the footer; Malay, which only the notice is in, is
+      // offered under its date.
+      assert.deepEqual(
+        links.map(({ length }) => length),
+        other.language === "ms" ? [0, 1, 0] : [1, 0, 1],
+        `${label}: ${name}`,
+      );
+      for (const [, attributes] of links.flat()) {
         assert.ok(attributes.includes(`lang="${tag}"`), label);
         assert.ok(attributes.includes(`hrefLang="${tag}"`), label);
       }
+      if (other.language === "ms")
+        assert.match(
+          around[1].slice(0, around[1].indexOf("<h2")),
+          /<\/span><br\/><a [^>]*>Bahasa Melayu<\/a><\/p>/,
+          label,
+        );
     }
   }
 });
 
-test("the address is written once, as a link, where Cloudflare leaves it alone", () => {
+test("a link out of the reader's language says which one it leads to", () => {
+  for (const { id, language, html } of everyPage)
+    for (const { href, hrefLang } of tags(html, "a")) {
+      const label = `${id} in ${language}: ${href}`;
+      const to = everyPage.find(
+        ({ path }) => siteUrl(origin, path) === href.split("#")[0],
+      );
+      if (to)
+        assert.equal(
+          hrefLang,
+          to.language === language ? undefined : languages[to.language].tag,
+          label,
+        );
+      // Signing up and in is in English. The Chinese pages say so in words.
+      else if (href.startsWith(`${origin}/`))
+        assert.equal(hrefLang, language === "ms" ? "en" : undefined, label);
+      else assert.equal(hrefLang, undefined, label);
+    }
+});
+
+test("every footer ends with the notice, the terms, the source and the other languages, by the names the pages have", () => {
+  for (const { id, language, html } of everyPage) {
+    const label = `${id} in ${language}`;
+    const { footer } = frames[language];
+    const list = html.slice(html.lastIndexOf("<nav "));
+    assert.deepEqual(
+      [...list.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map(
+        ([, href, text]) => [text, href],
+      ),
+      [
+        ...legalIds.map((legal) => [
+          footer.legal[legal],
+          pageUrl(origin, legal, language),
+        ]),
+        [footer.code, siteFacts().sourceUrl],
+        ...pageVersions(id)
+          .filter((other) => ![language, "ms"].includes(other.language))
+          .map((other) => [
+            languages[other.language].name,
+            siteUrl(origin, other.path),
+          ]),
+      ],
+      label,
+    );
+    for (const legal of legalIds) {
+      const page = pageVersion(legal, language);
+      if (page.language === language)
+        assert.equal(footer.legal[legal], page.heading, label);
+    }
+  }
+});
+
+test("the address is always a link, where Cloudflare leaves it alone: once in the footer, and where a legal page's text gives it", () => {
   const { email } = siteFacts();
   for (const { id, language, html } of everyPage) {
     const label = `${id} in ${language}`;
     const kept = [
       ...html.matchAll(/<!--email_off-->([\s\S]*?)<!--\/email_off-->/g),
     ].map(([, inside]) => inside);
-    assert.equal(kept.length, 1, label);
-    assert.match(kept[0], /^<a href="mailto:[^"]+" class="[^"]+">[^<]+<\/a>$/);
-    assert.equal(kept[0].split(email).length, 3, label);
+    const inText = isLegal(id)
+      ? articleOf(id, language).sections.flatMap(({ html }) =>
+          tags(html, "a").filter(({ href }) => href === `mailto:${email}`),
+        ).length
+      : 0;
+    assert.equal(kept.length, 1 + inText, label);
+    assert.equal(isLegal(id), inText > 0, label);
+    for (const each of kept) {
+      assert.match(each, /^<a href="mailto:[^"]+" class="[^"]+">[^<]+<\/a>$/);
+      assert.equal(each.split(email).length, 3, label);
+    }
     // Nothing else in the page looks like one (`@container` is a class).
     assert.doesNotMatch(
       html.replace(/<!--email_off-->[\s\S]*?<!--\/email_off-->/g, ""),
@@ -385,6 +535,14 @@ test("the address is written once, as a link, where Cloudflare leaves it alone",
 });
 
 test("the head: title, description, address, languages and share data, all on the configured origin", () => {
+  // Under its tag, every language the page exists in; whoever reads none of
+  // them is sent to the English one.
+  const tagged = (id: PublicPageId) => ({
+    en: "en",
+    "zh-Hans": "zh",
+    ...(id === "privacy" ? { ms: "ms" } : {}),
+    "x-default": "en",
+  });
   for (const from of [origin, "https://two.example"])
     for (const { id, language, path, title, description } of everyPage) {
       const url = siteUrl(from, path);
@@ -394,11 +552,12 @@ test("the head: title, description, address, languages and share data, all on th
         description,
         alternates: {
           canonical: url,
-          languages: {
-            en: pageUrl(from, id, "en"),
-            "zh-Hans": pageUrl(from, id, "zh"),
-            "x-default": pageUrl(from, id, "en"),
-          },
+          languages: Object.fromEntries(
+            Object.entries(tagged(id)).map(([tag, to]) => [
+              tag,
+              pageUrl(from, id, to as PublicLanguage),
+            ]),
+          ),
         },
         openGraph: {
           type: "website",
@@ -424,6 +583,9 @@ test("the head: title, description, address, languages and share data, all on th
     pageUrl(origin, "ip-wrong-country", "zh", "wait"),
     `${origin}/zh/guides/ip-wrong-country#wait`,
   );
+  // In English where there is no such page in the reader's language.
+  assert.equal(pageUrl(origin, "privacy", "ms"), `${origin}/ms/privacy`);
+  assert.equal(pageUrl(origin, "terms", "ms"), `${origin}/terms`);
   for (const each of ["title", "description", "heading"] as const) {
     const said = everyPage.map((page) => page[each]);
     assert.equal(new Set(said).size, said.length, each);
@@ -469,8 +631,8 @@ test("the demonstration adds up: its strip, its legend, its file and the counts 
   // Five columns, as RFC 8805 has them, and the last one empty.
   for (const line of publicFile.lines)
     assert.match(line, /^[\da-f.:]+\/\d+,[A-Z]{2},[A-Z]{2}-[A-Z\d]+,[^,]+,$/);
-  for (const language of publicLanguages) {
-    const { count, rest } = homeWords[language].steps.first;
+  for (const [language, { steps }] of Object.entries(homeWords)) {
+    const { count, rest } = steps.first;
     assert.equal(/\d+/.exec(count)?.[0], String(blocks), language);
     assert.equal(
       /\d+/.exec(rest)?.[0],
@@ -481,8 +643,8 @@ test("the demonstration adds up: its strip, its legend, its file and the counts 
 });
 
 test("without scripts the demonstration only tells: nothing to press, and a sentence where each button will be", () => {
-  for (const language of publicLanguages) {
-    const html = drawn.home[language](origin);
+  for (const [language, { demo }] of Object.entries(homeWords)) {
+    const html = draw("home", language as PublicLanguage);
     const band = /<section aria-labelledby="try"[\s\S]*?<\/section>/.exec(html);
     assert.ok(band, language);
     assert.doesNotMatch(
@@ -490,8 +652,7 @@ test("without scripts the demonstration only tells: nothing to press, and a sent
       /<(a|button|input|select)\b|\brole=|tabindex|aria-(pressed|disabled|live)=/i,
       language,
     );
-    const { cities, step2, step3, publish, wait, buttons } =
-      homeWords[language].demo;
+    const { cities, step2, step3, publish, wait, buttons } = demo;
     const told = band[0].split(/<[^>]*>/);
     for (const each of [
       ...Object.values(cities),
@@ -506,7 +667,7 @@ test("without scripts the demonstration only tells: nothing to press, and a sent
   }
 });
 
-test("a guide is built alike in every language: its parts, its examples, its links and its sources", () => {
+test("an article is built alike in every language: its parts, its examples, its links, its facts and its sources", () => {
   // Some of the pages it links to have a version in each language.
   const target = (href: string) => {
     const page = everyPage.find(
@@ -518,46 +679,62 @@ test("a guide is built alike in every language: its parts, its examples, its lin
   };
   const partsOf = (html: string) => [
     ...tags(html, "a").map(({ href }) => target(href)),
-    ...[...html.matchAll(/<(p|ul|ol|li|dl|dt|dd)\b/g)].map(([, name]) => name),
+    // Each block of text, and in its place each fact about the site.
+    ...[
+      ...html.matchAll(/<(p|ul|ol|li|dl|dt|dd|data value="\w+")(?=[\s>])/g),
+    ].map(([, name]) => name),
     // The lines of a file or a record, sign and all.
     ...[...html.matchAll(/<li class="grid [^>]*>[\s\S]*?<\/li>/g)].map(
       ([line]) => textOf(line),
     ),
+    // A cookie's name, a file's or a line's is the same word everywhere.
+    ...[...html.matchAll(/<dt [^>]*>(<[\s\S]*?)<\/dt>/g)].map(([, name]) =>
+      textOf(name),
+    ),
   ];
-  for (const id of guideIds) {
-    const [first, ...others] = publicLanguages.map((language) => {
-      const { sections, sources } = articleOf(id, language);
-      return {
+  for (const id of [...guideIds, ...legalIds]) {
+    const [first, ...others] = everyArticle
+      .filter((article) => article.id === id)
+      .map(({ date, sections, sources }) => ({
+        date: partsOf(date),
         sections: sections.map(({ id, html }) => [id, ...partsOf(html)]),
         sources: sources.map(({ href }) => target(href)),
-      };
-    });
-    assert.ok(first.sections.length > 4 && first.sources.length > 4, id);
+      }));
+    assert.ok(first.sections.length > 4 && others.length, id);
+    assert.equal(first.sources.length > 4, isGuide(id), id);
     for (const other of others) assert.deepEqual(other, first, id);
   }
 });
 
-test("a guide's contents name every section and the sources, beside the text and folded up", () => {
-  const frames = { en: englishFrame, zh: chineseFrame };
-  for (const { id, language, html } of everyPage.filter(({ id }) =>
-    isGuide(id),
-  )) {
+test("an article's contents name every section, beside the text and folded up", () => {
+  for (const { id, language, html, sections } of everyArticle) {
     const label = `${id} in ${language}`;
-    const { inThisGuide } = frames[language].article;
-    const sections = headings(html).filter(
-      ({ level, id }) => level === 2 && id !== "next",
+    const name = isGuide(id)
+      ? guideFrames[language as LanguageOf<GuideId>].inThisGuide
+      : frames[language].legal.onThisPage;
+    // A guide ends with its sources and the other guides; the notice and the
+    // terms end with their own last section.
+    const under = headings(html).filter(({ level }) => level === 2);
+    assert.deepEqual(
+      under.map(({ id }) => id),
+      [
+        ...sections.map(({ id }) => id),
+        ...(isGuide(id) ? ["sources", "next"] : []),
+      ],
+      label,
     );
-    assert.equal(sections.at(-1)?.id, "sources", label);
     const contents = [
       ...html.matchAll(/<nav aria-label="([^"]*)"[^>]*>([\s\S]*?)<\/nav>/g),
-    ].filter(([, name]) => name === inThisGuide);
+    ].filter(([, called]) => called === name);
     assert.equal(contents.length, 2, label);
     for (const [, , list] of contents)
       assert.deepEqual(
         [...list.matchAll(/<a href="#([^"]*)"[^>]*>([^<]*)<\/a>/g)].map(
           ([, id, text]) => [id, text],
         ),
-        sections.map(({ id, text }) => [id, text]),
+        under
+          .filter(({ id }) => id !== "next")
+          .map(({ id, text }) => [id, text]),
         label,
       );
     assert.match(html, /<details class/, `${label}: folded until pressed`);
@@ -567,28 +744,28 @@ test("a guide's contents name every section and the sources, beside the text and
 });
 
 test("a guide has one way to sign up, after its first section, and in Chinese it says that comes in English", () => {
-  for (const id of guideIds)
-    for (const language of publicLanguages) {
-      const label = `${id} in ${language}`;
-      const { sections } = articleOf(id, language);
-      const boxes = sections.map(({ html }) =>
-        [
-          ...html.matchAll(
-            /<p\b[^>]*>([^<]*)<\/p><a href="[^"]*\/identity\/register"/g,
-          ),
-        ].map(([, words]) => words),
-      );
-      assert.equal(boxes.flat().length, 1, label);
-      assert.equal(boxes[0].length, 0, label);
-      if (language === "zh") assert.match(boxes.flat()[0], /注册.*英文/, label);
-    }
+  for (const { id, language, sections } of everyArticle) {
+    const label = `${id} in ${language}`;
+    const boxes = sections.map(({ html }) =>
+      [
+        ...html.matchAll(
+          /<p\b[^>]*>([^<]*)<\/p><a href="[^"]*\/identity\/register"/g,
+        ),
+      ].map(([, words]) => words),
+    );
+    // The notice and the terms are read before signing up, not to get there.
+    assert.equal(boxes.flat().length, isGuide(id) ? 1 : 0, label);
+    assert.equal(boxes[0].length, 0, label);
+    if (isGuide(id) && language === "zh")
+      assert.match(boxes.flat()[0], /注册.*英文/, label);
+  }
 });
 
 test("a guide's facts: from the organizations themselves, and compared with them on one day", () => {
   // Whoever adds a source from anywhere else has to say here why it counts.
   const official =
     /(^|\.)(rfc-editor\.org|iana\.org|ripe\.net|apnic\.net|arin\.net|lacnic\.net|registro\.br|afrinic\.net|cloudflare\.com|google\.com|maxmind\.com|ipinfo\.io|shopify\.com|netflix\.com|stripe\.com|gov\.uk)$/;
-  const day: Record<PublicLanguage, (date: string) => string> = {
+  const day: Record<LanguageOf<GuideId>, (date: string) => string> = {
     en: (date) => /\d+ [A-Z][a-z]+ \d{4}/.exec(date)?.[0] ?? date,
     zh: (date) => {
       const [, year, month, day] =
@@ -600,9 +777,9 @@ test("a guide's facts: from the organizations themselves, and compared with them
     },
   };
   for (const id of guideIds) {
-    const days = publicLanguages.map((language) => {
+    const versions = everyArticle.filter((article) => article.id === id);
+    const days = versions.map(({ language, date, sections, sources }) => {
       const label = `${id} in ${language}`;
-      const { date, sections, sources } = articleOf(id, language);
       assert.equal(
         new Set(sources.map(({ href }) => href)).size,
         sources.length,
@@ -619,8 +796,7 @@ test("a guide's facts: from the organizations themselves, and compared with them
         assert.equal(protocol, "https:", `${label}: ${href}`);
         assert.match(host, official, label);
       }
-      assert.equal(typeof date, "string", label);
-      return day[language](date as string);
+      return day[language as LanguageOf<GuideId>](date);
     });
     assert.match(days[0], /^\d+ [A-Z][a-z]+ \d{4}$/, id);
     assert.equal(new Set(days).size, 1, `${id}: ${days.join(", ")}`);
@@ -645,7 +821,7 @@ test("examples use only the numbers, blocks and names kept for examples", () => 
     assert.match(host, /^(geofeed|shop)\.example$/);
 });
 
-test("who runs the site: every fact is known, so no page shows one as missing", () => {
+test("who runs the site: what nobody knows yet is marked as missing, once in every language, until it is filled in", () => {
   const missing = (value: unknown, name: string): string[] =>
     value === null
       ? [name]
@@ -654,8 +830,100 @@ test("who runs the site: every fact is known, so no page shows one as missing", 
             missing(each, name ? `${name}.${key}` : key),
           )
         : [];
-  // A fact that is `null` is named here until somebody fills it in.
-  assert.deepEqual(missing(siteFacts(), ""), []);
+  // A fact that is `null` is named here until somebody fills it in: what is
+  // still to find out before anybody else may sign up (docs/public-pages.md).
+  const unknown = missing(siteFacts(), "");
+  assert.deepEqual(unknown, [
+    "noticeFrom",
+    "termsFrom",
+    "mailCompany",
+    "serverCompany",
+    "serverCountry",
+    "leavesMalaysia",
+    "proxyLogs",
+    "proxyKeeps",
+  ]);
+
+  // Where each page tells them. Every fact there may be has its page.
+  const told: Record<LegalId, OpenFact[]> = {
+    privacy: [
+      "leavesMalaysia",
+      "mailCompany",
+      "noticeFrom",
+      "proxyKeeps",
+      "proxyLogs",
+      "serverCompany",
+      "serverCountry",
+    ],
+    terms: ["termsFrom"],
+  };
+  const filled = {
+    ...siteFacts(),
+    ...Object.fromEntries(
+      Object.values(told)
+        .flat()
+        .map((name) => [
+          name,
+          Object.fromEntries(
+            publicLanguages.map((each) => [each, `${name} in ${each}`]),
+          ),
+        ]),
+    ),
+  };
+  for (const { id, language, html, date, sections } of everyArticle) {
+    const label = `${id} in ${language}`;
+    const mark = `<span class="[^"]*border-dashed[^"]*">${frames[language].legal.missing}</span>`;
+    const marks = [...html.matchAll(new RegExp(mark, "g"))];
+    const names = [date, ...sections.map(({ html }) => html)].flatMap((part) =>
+      tags(part, "data").map(({ value }) => value),
+    );
+    if (!isLegal(id)) {
+      assert.deepEqual([marks, names], [[], []], label);
+      continue;
+    }
+    assert.deepEqual(names.sort(), told[id], label);
+    assert.equal(
+      marks.length,
+      names.filter((name) => unknown.includes(name)).length,
+      label,
+    );
+    // With every one filled in no mark is left, and nothing else is different.
+    const words: Partial<Record<PublicLanguage, LegalWords>> = legalWords[id];
+    const known = renderToStaticMarkup(
+      legalPage(id, language, words[language]!, origin, filled),
+    );
+    assert.doesNotMatch(known, /border-dashed/, label);
+    const facts = new RegExp(`<span>(\\w+) in ${language}</span>`, "g");
+    assert.deepEqual(
+      [...known.matchAll(facts)].map(([, name]) => name).sort(),
+      told[id],
+      label,
+    );
+    assert.equal(
+      known.replace(facts, "•"),
+      html.replace(new RegExp(mark, "g"), "•"),
+      label,
+    );
+  }
+});
+
+test("the register page's line: the terms and the notice, whole addresses, each heard to open a new tab", () => {
+  const to = {
+    terms: pageUrl(origin, "terms", "en"),
+    privacy: pageUrl(origin, "privacy", "en"),
+  };
+  const html = renderToStaticMarkup(React.createElement(RegisterNote, to));
+  assert.equal(
+    textOf(html),
+    "By creating an account you accept the Terms of use (opens in a new tab). The Privacy notice (opens in a new tab) says what we store and why.",
+  );
+  assert.deepEqual(
+    tags(html, "a").map(({ href, target }) => [href, target]),
+    [
+      [to.terms, "_blank"],
+      [to.privacy, "_blank"],
+    ],
+  );
 });
 
 test("Settings: the row, what the switch does each way, and what became of a click", () => {
@@ -663,7 +931,7 @@ test("Settings: the row, what the switch does each way, and what became of a cli
     [publicPagesName, publicPagesRow, publicPagesNote(false)],
     [
       "Public pages",
-      "Show the home page and guides to everyone.",
+      "Show the home page, guides, privacy notice and terms to everyone.",
       "Visitors to the home page go straight to sign in.",
     ],
   );

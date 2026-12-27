@@ -1,3 +1,5 @@
+import { head as malayNotice } from "./privacy-head.ms";
+
 /*
  * The public pages (epic 11): every page anybody can read without signing in,
  * and nothing else. Titles, language links, the sitemap, the header and the
@@ -9,10 +11,15 @@
  * configured origin, and `siteUrl` puts the two together.
  */
 
-export const publicLanguages = ["en", "zh"] as const;
+export const publicLanguages = ["en", "zh", "ms"] as const;
 export type PublicLanguage = (typeof publicLanguages)[number];
 
 export const siteName = "Geofeed Maintain";
+
+const englishPreview = {
+  path: "/preview/en.png",
+  alt: "“Put every address block in the right place.” above a row of address blocks in three grays on a paper-colored background.",
+};
 
 /** What each language is called in HTML, and what it calls itself. */
 export const languages = {
@@ -20,10 +27,7 @@ export const languages = {
     tag: "en",
     name: "English",
     /** The picture a shared link shows, 1200 × 630, and its words. */
-    preview: {
-      path: "/preview/en.png",
-      alt: "“Put every address block in the right place.” above a row of address blocks in three grays on a paper-colored background.",
-    },
+    preview: englishPreview,
   },
   zh: {
     tag: "zh-Hans",
@@ -33,6 +37,8 @@ export const languages = {
       alt: "纸色背景上，大标题“把每一段 IP，标到对的地方。”下方是一排三种灰度的地址段。",
     },
   },
+  // The picture shows the landing page's heading, and there is none in Malay.
+  ms: { tag: "ms", name: "Bahasa Melayu", preview: englishPreview },
 } as const satisfies Record<
   PublicLanguage,
   { tag: string; name: string; preview: { path: string; alt: string } }
@@ -49,8 +55,11 @@ export type PublicPageVersion = {
 
 type PublicPage = {
   id: string;
-  /** How it is drawn. The landing page lists the guides, in this list's order. */
-  kind: "home" | "guide";
+  /**
+   * How it is drawn. The landing page lists the guides and every footer the
+   * legal pages, both in this list's order.
+   */
+  kind: "home" | "guide" | "legal";
   /** English always; another language where the page exists in it. */
   versions: { en: PublicPageVersion } & Partial<
     Record<PublicLanguage, PublicPageVersion>
@@ -158,17 +167,68 @@ export const publicPages = [
       },
     },
   },
+  {
+    id: "privacy",
+    kind: "legal",
+    versions: {
+      en: {
+        path: "/privacy",
+        title: "Privacy notice · Geofeed Maintain",
+        description:
+          "What Geofeed Maintain stores about you and why, how long it keeps it, who can see it and what you can ask for.",
+        heading: "Privacy notice",
+      },
+      zh: {
+        path: "/zh/privacy",
+        title: "隐私说明 · Geofeed Maintain",
+        description:
+          "Geofeed Maintain 保存你的哪些资料、用来做什么、留多久、谁看得到，还有你可以要求什么。",
+        heading: "隐私说明",
+      },
+      ms: { path: "/ms/privacy", ...malayNotice },
+    },
+  },
+  {
+    id: "terms",
+    kind: "legal",
+    versions: {
+      en: {
+        path: "/terms",
+        title: "Terms of use · Geofeed Maintain",
+        description:
+          "What you accept when you create an account, what the site does for you, and what it doesn’t promise.",
+        heading: "Terms of use",
+      },
+      zh: {
+        path: "/zh/terms",
+        title: "使用条款 · Geofeed Maintain",
+        description:
+          "注册账号就是同意这些：你要做到什么，网站替你做什么，不保证什么。",
+        heading: "使用条款",
+      },
+    },
+  },
 ] as const satisfies readonly PublicPage[];
 
-export type PublicPageId = (typeof publicPages)[number]["id"];
-export type GuideId = Extract<
-  (typeof publicPages)[number],
-  { kind: "guide" }
->["id"];
+type Listed = (typeof publicPages)[number];
+export type PublicPageId = Listed["id"];
+export type GuideId = Extract<Listed, { kind: "guide" }>["id"];
+export type LegalId = Extract<Listed, { kind: "legal" }>["id"];
+
+/** The languages this page exists in; of several pages, those they all do. */
+export type LanguageOf<Id extends PublicPageId> = keyof Extract<
+  Listed,
+  { id: Id }
+>["versions"];
 
 /** The guides, in the order they are listed in. */
 export const guideIds: readonly GuideId[] = publicPages.flatMap((page) =>
   page.kind === "guide" ? [page.id] : [],
+);
+
+/** The privacy notice and the terms, in the order they are listed in. */
+export const legalIds: readonly LegalId[] = publicPages.flatMap((page) =>
+  page.kind === "legal" ? [page.id] : [],
 );
 
 /** The guide an address asks for, letter for letter; none for any other. */
@@ -184,6 +244,26 @@ export function pageVersions(
     const version = versions[language];
     return version ? [{ language, ...version }] : [];
   });
+}
+
+/** The languages every page exists in. */
+const common: readonly PublicLanguage[] = publicLanguages.filter((language) =>
+  publicPages.every(({ versions }) => language in versions),
+);
+
+/**
+ * A page's other versions, by the place that offers them: the header and the
+ * footer in the languages every page exists in, and the line under the date in
+ * a language only some pages have.
+ */
+export function otherVersions(id: PublicPageId, language: PublicLanguage) {
+  const others = pageVersions(id).filter(
+    (version) => version.language !== language,
+  );
+  return {
+    around: others.filter((version) => common.includes(version.language)),
+    underDate: others.filter((version) => !common.includes(version.language)),
+  };
 }
 
 /** The page in this language, or in English where it has no such version. */

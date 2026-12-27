@@ -21,7 +21,7 @@ import { stripRuns } from "../src/content/demo.ts";
 import {
   languages,
   pageVersion,
-  publicLanguages,
+  pageVersions,
 } from "../src/content/public-pages.ts";
 
 const width = 1200;
@@ -101,7 +101,7 @@ try {
       : route.fulfill({ contentType: "text/html", body: html });
   });
   mkdirSync(path.join(root, "public/preview"), { recursive: true });
-  for (const language of publicLanguages) {
+  for (const { language } of pageVersions("home")) {
     html = picture(language);
     await page.goto("http://preview.invalid/");
     // Without its fonts the picture would still come out, only wrong.

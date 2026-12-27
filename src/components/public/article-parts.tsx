@@ -56,7 +56,8 @@ export function Pair({
   name,
   children,
 }: {
-  name: string;
+  /** Words, or a piece of data in the data font. */
+  name: ReactNode;
   children: ReactNode;
 }) {
   return (

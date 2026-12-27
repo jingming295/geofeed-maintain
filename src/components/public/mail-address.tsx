@@ -1,4 +1,5 @@
 import { sentenceLink } from "@/components/public/footer-link";
+import { textLink } from "@/components/public/text-link";
 import { siteFacts } from "@/content/site-facts";
 
 /*
@@ -8,12 +9,18 @@ import { siteFacts } from "@/content/site-facts";
  * between these two comments. React leaves comments out, so the HTML is written
  * here by hand; everything in it is this site's own.
  */
-export function MailAddress() {
+export function MailAddress({
+  inText = false,
+}: {
+  /** In a page's text, where it looks like the other links there. */
+  inText?: boolean;
+}) {
   const { email } = siteFacts();
+  const look = inText ? textLink : sentenceLink;
   return (
     <span
       dangerouslySetInnerHTML={{
-        __html: `<!--email_off--><a href="mailto:${email}" class="${sentenceLink}">${email}</a><!--/email_off-->`,
+        __html: `<!--email_off--><a href="mailto:${email}" class="${look}">${email}</a><!--/email_off-->`,
       }}
     />
   );

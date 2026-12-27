@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
  * finger: padding on a link inside a line moves neither its text nor the line,
  * and `relative` puts it in front of the next line, which would take the press.
  * Two of them never stand in one paragraph, item or cell, or they would share
- * that room.
+ * that room; `article.tsx` keeps two paragraphs with a link each apart.
  */
 export const textLink = cn(
   inlineLink,

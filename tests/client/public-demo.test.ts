@@ -19,10 +19,7 @@ import {
 } from "../../src/content/demo";
 import { home as englishHome } from "../../src/content/home.en";
 import { home as chineseHome } from "../../src/content/home.zh";
-import {
-  publicLanguages,
-  type PublicLanguage,
-} from "../../src/content/public-pages";
+import type { LanguageOf } from "../../src/content/public-pages";
 import type { HomeWords } from "../../src/content/words";
 
 /*
@@ -34,7 +31,8 @@ import type { HomeWords } from "../../src/content/words";
  * alone. How it all looks, moves and sounds is `tests/browser/public-pages.ts`.
  */
 
-const wordsOf: Record<PublicLanguage, HomeWords["demo"]> = {
+// In the languages the landing page exists in, as the list has them.
+const wordsOf: Record<LanguageOf<"home">, HomeWords["demo"]> = {
   en: englishHome.demo,
   zh: chineseHome.demo,
 };
@@ -152,9 +150,8 @@ test("a walk goes through all six states and ends where it began, whichever plac
 
 test("every state lights, writes, draws and lets one press what the tables say", () => {
   assert.deepEqual(cities, Object.keys(expected));
-  for (const language of publicLanguages)
+  for (const [language, words] of Object.entries(wordsOf))
     for (const state of everyState) {
-      const words = wordsOf[language];
       const label = `${language} ${JSON.stringify(state)}`;
       const now = scene(state, words);
       const row = rows[state.phase];
@@ -232,9 +229,8 @@ test("every state lights, writes, draws and lets one press what the tables say",
 });
 
 test("each step says its sentence, over the file, over the shop and out loud, with every name filled in", () => {
-  for (const language of publicLanguages)
+  for (const [language, words] of Object.entries(wordsOf))
     for (const { city, country } of places) {
-      const words = wordsOf[language];
       const told = phases.map((phase) => scene(stateOf(phase, city), words));
       const { step2, step3, spoken } = words;
       const land = words.countries[country];
@@ -295,9 +291,9 @@ test("the sentences have the same open slots in every language, and none is left
       slots(each, path ? `${path}.${key}` : key),
     );
   };
-  for (const language of publicLanguages) {
+  for (const [language, words] of Object.entries(wordsOf)) {
     assert.deepEqual(
-      Object.fromEntries(slots(wordsOf[language])),
+      Object.fromEntries(slots(words)),
       {
         "step3.read": ["country"],
         "spoken.picked": ["block", "place"],
@@ -307,7 +303,7 @@ test("the sentences have the same open slots in every language, and none is left
     );
     for (const state of everyState) {
       const label = `${language} ${JSON.stringify(state)}`;
-      for (const text of texts(scene(state, wordsOf[language]))) {
+      for (const text of texts(scene(state, words))) {
         assert.doesNotMatch(text, /[{}]|undefined|\[object/, label);
         if (text !== "") assert.equal(text, text.trim(), label);
       }
@@ -322,8 +318,8 @@ test("what the demonstration writes is made of numbers, blocks and names kept fo
     shopAddress,
     ...announcedBlocks,
     ...registryEntry.map(({ value }) => value),
-    ...publicLanguages.flatMap((language) =>
-      everyState.flatMap((state) => texts(scene(state, wordsOf[language]))),
+    ...Object.values(wordsOf).flatMap((words) =>
+      everyState.flatMap((state) => texts(scene(state, words))),
     ),
   ];
   // RFC 5398, RFC 5737, RFC 3849 and RFC 2606.

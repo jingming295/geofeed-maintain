@@ -1,5 +1,7 @@
 import { LoginScreen } from "@/components/identity/login-screen";
 import type { AuthMode } from "@/components/identity/auth-panel";
+import { pageUrl } from "@/content/public-pages";
+import { loadPublicSite } from "@/server/public-site";
 
 const modes: AuthMode[] = [
   "register",
@@ -23,5 +25,20 @@ export default async function Page({
   const initialMode = modes.includes(value as AuthMode)
     ? (value as AuthMode)
     : undefined;
-  return <LoginScreen initialMode={initialMode} deleted={deleted === "1"} />;
+  // Handed down whatever is asked for: signing up is one press away from signing
+  // in, in the browser alone.
+  const site = await loadPublicSite();
+  const legal = site.open
+    ? {
+        terms: pageUrl(site.origin, "terms", "en"),
+        privacy: pageUrl(site.origin, "privacy", "en"),
+      }
+    : undefined;
+  return (
+    <LoginScreen
+      initialMode={initialMode}
+      deleted={deleted === "1"}
+      legal={legal}
+    />
+  );
 }

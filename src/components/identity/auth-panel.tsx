@@ -2,6 +2,10 @@
 
 import { useState, type FormEvent } from "react";
 import {
+  RegisterNote,
+  type LegalUrls,
+} from "@/components/identity/register-note";
+import {
   SentenceError,
   SentenceGroup,
   SentenceInput,
@@ -93,9 +97,11 @@ const meta: Record<
 export function AuthPanel({
   mode,
   onBack,
+  legal,
 }: {
   mode: AuthMode;
   onBack: () => void;
+  legal?: LegalUrls;
 }) {
   const config = meta[mode];
   const [busy, setBusy] = useState(false);
@@ -198,8 +204,11 @@ export function AuthPanel({
             ) : null}{" "}
             <SentenceGroup>
               {config.join ? (
-                <SentenceWords>{config.join}</SentenceWords>
-              ) : null}{" "}
+                <>
+                  <SentenceWords>{config.join}</SentenceWords>
+                  {"\u00a0"}
+                </>
+              ) : null}
               {config.password ? (
                 <SentencePassword
                   id="auth-password"
@@ -237,6 +246,7 @@ export function AuthPanel({
           Back to sign in
         </Button>
       </div>
+      {mode === "register" && legal ? <RegisterNote {...legal} /> : null}
     </div>
   );
 }

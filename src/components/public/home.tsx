@@ -10,11 +10,7 @@ import { TextLink } from "@/components/public/text-link";
 import { wide } from "@/components/public/wide";
 import { Words, type Blocks } from "@/components/ui/words";
 import { announcedBlocks, demoNetwork, registryEntry } from "@/content/demo";
-import {
-  pageUrl,
-  pageVersion,
-  type PublicLanguage,
-} from "@/content/public-pages";
+import { pageUrl, pageVersion, type LanguageOf } from "@/content/public-pages";
 import type { HomeWords } from "@/content/words";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +25,7 @@ export function HomePage({
   origin,
   words,
 }: {
-  language: PublicLanguage;
+  language: LanguageOf<"home">;
   origin: string;
   words: HomeWords;
 }) {
@@ -175,7 +171,7 @@ function Doors({
   language,
   origin,
 }: {
-  language: PublicLanguage;
+  language: LanguageOf<"home">;
   origin: string;
 }) {
   const { register, signIn } = doors(language, origin);
