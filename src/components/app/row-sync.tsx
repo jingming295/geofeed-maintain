@@ -142,6 +142,7 @@ export function RowSync({
       () => null,
     ) !== null;
   const busyRef = useRef<Busy>("idle");
+  const syncButton = useRef<HTMLButtonElement>(null);
   // Mount-read vs sync race: every mutating flow (sync, confirm, cancel)
   // bumps this sequence at its start, and the mount read commits only if the
   // sequence it captured still stands — a candidate the record has already
@@ -358,6 +359,7 @@ export function RowSync({
     <div className="mt-1.5">
       <div className="flex items-start gap-1.5">
         <IconButton
+          ref={syncButton}
           onClick={() => void sync()}
           disabled={disabled}
           aria-busy={syncing}
@@ -372,7 +374,7 @@ export function RowSync({
           className={cn(
             // The negative margin lines the 14px glyph up with the name above
             // it while the 28px hit area stays whole.
-            "-ml-[7px] flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-hover-wash hover:text-foreground disabled:cursor-default disabled:text-ink-tertiary disabled:hover:bg-transparent",
+            "-ml-[7px] flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-hover-wash hover:text-foreground data-disabled:cursor-default disabled:text-ink-tertiary data-disabled:hover:bg-transparent",
             focusRing,
           )}
         >
@@ -398,6 +400,8 @@ export function RowSync({
               variant="bare"
               onClick={() => void confirm()}
               disabled={candidateExpired || busy !== "idle" || actionBusy}
+              heir={() => [syncButton.current]}
+              task={candidateExpired}
               className={cn(confirmButton, focusRing)}
             >
               Confirm
@@ -406,6 +410,7 @@ export function RowSync({
               variant="bare"
               onClick={() => void cancel()}
               disabled={busy !== "idle" || actionBusy}
+              heir={() => [syncButton.current]}
               className={cn(cancelButton, focusRing)}
             >
               Cancel

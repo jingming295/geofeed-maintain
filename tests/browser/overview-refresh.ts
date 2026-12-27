@@ -10,17 +10,19 @@
 // waits a quarter of a second for its data and then goes ahead with "Loading
 // overview…", so there are two ways it can come. Opened either way, with a sync's
 // unanswered Confirm and Cancel, the older log entries opened and the page
-// scrolled, everything that ends in a refresh is done for real: Sync, Restore,
-// Publish, Cancel, Confirm. The refresh comes in time or late, and the page is the
-// same after all four: what the action said, the question that waits, the focus,
-// the place on the page and the opened log, in the same elements; while a late one
-// is on its way, all of that is there, undimmed, and answers. The arrows to the next
-// draft, by pointer, and to the one before, by key: a late answer leaves the old
-// card, dimmed once a quarter of a second has passed since the press and never
-// sooner, reduced motion or not, and the arrow's focus ring as strong as it was;
-// what a sync has said stays too. A first arrival, by address and by link, is whole
-// in time and behind the loading line when late, also when the view was open
-// before. A read that fails says so, and the next good one brings the body back.
+// scrolled, everything that ends in a refresh is done for real and by key: Sync,
+// Restore, Publish, Cancel, Confirm. The refresh comes in time or late, and the page
+// is the same after all four: what the action said, the question that waits, the
+// focus, the place on the page and the opened log, in the same elements; while a
+// late one is on its way, all of that is there, undimmed, and answers. The arrows
+// to the next draft, by pointer, and to the one before, by key: a late answer
+// leaves the old card, dimmed once a quarter of a second has passed since the press
+// and never sooner, reduced motion or not, and the arrow's focus ring as strong as
+// it was; what a sync has said stays too. A first arrival, by address and by link,
+// is whole in time and behind the loading line when late, also when the view was
+// open before; a late one takes a click from the first frame it rises in, in the
+// sidebar and in the body (ticket 18). A read that fails says so, and the next good
+// one brings the body back.
 // The walk makes a database of its own and drops it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -169,6 +171,8 @@ type Page = {
   getByRole(role: string, options?: object): Locator;
   getByText(text: string, options?: object): Locator;
   keyboard: { press(key: string): Promise<void> };
+  mouse: { click(x: number, y: number): Promise<void> };
+  addInitScript(script: string): Promise<void>;
   // A string is evaluated as it stands: page code that needs named helpers
   // goes in as a string, because a function compiled here reaches the page
   // wrapped in the build's __name, which the page does not have.
@@ -195,6 +199,11 @@ type Browser = {
 
 const button = (page: Page, name: string | RegExp) =>
   page.getByRole("button", { name, exact: true }).first();
+/** Pressed by key, it keeps the focus, or hands it on once it goes. */
+const enters = async (page: Page, name: string | RegExp) => {
+  await button(page, name).focus();
+  await page.keyboard.press("Enter");
+};
 /** The fold under the log's first entries, which the walk opens. */
 const fold = (page: Page) => page.locator("details summary");
 /** The pointer goes on to the next draft, the key back to the one before. */
@@ -245,6 +254,8 @@ type Look = {
   line: boolean;
   /** One of the arrows has not had its answer yet. */
   pending: boolean;
+  /** A browser that translates the page (translated.cjs) is through with it. */
+  worded: boolean;
   /** The card's opacity since the last press: [ms, opacity]. */
   strength: [number, number][];
   /** The opacity of what has the focus, with all that is around it. */
@@ -267,7 +278,8 @@ const look = `(() => {
       scroll: Math.round(scrollY),
     },
     gone: Object.keys(window.kept ?? {}).filter((name) => !window.kept[name]?.isConnected),
-    line: window.line, pending: !!document.querySelector("[data-waiting]"), strength: window.strength, focused,
+    line: window.line, pending: !!document.querySelector("[data-waiting]"),
+    worded: window.__translation?.atRest !== false, strength: window.strength, focused,
   };
 })()`;
 const seen = (page: Page) => page.evaluate<Look>(look);
@@ -282,15 +294,19 @@ const changes = (strength: Look["strength"]) =>
 /** A refresh never dims the card. */
 const undimmed = ({ strength }: Look) =>
   strength.length > 0 && strength.every(([, each]) => each === 1);
-/** The same once nothing moves: WebKit scrolls to what has the focus later. */
-const rested = async (page: Page) => {
+/**
+ * The same once nothing moves: WebKit scrolls to what has the focus later. When the
+ * words of a translated page come in after that, its scroll anchoring may move the
+ * page by itself; `worded` waits for them too.
+ */
+const rested = async (page: Page, worded = false) => {
   let last = await seen(page);
   await until(async () => {
     await settle(150);
     const before = last;
     last = await seen(page);
-    return same(last.has, before.has);
-  }, 2000);
+    return same(last.has, before.has) && (last.worded || !worded);
+  }, 5000);
   return last;
 };
 
@@ -512,10 +528,6 @@ async function main() {
       patience = patient;
       // The card has asked for both of its buttons by then.
       await button(page, /^Restore v\d+$/).waitFor();
-      // Chromium and WebKit let no click through while a late body rises in.
-      await until(() =>
-        page.evaluate<boolean>("!document.activeViewTransition"),
-      );
     };
     /** The Overview, opened in time or late, its older log entries unfolded. */
     const open = async (owner: Owner, opened: Timing, more?: object) => {
@@ -558,6 +570,8 @@ async function main() {
     const actions: {
       name: string;
       press(page: Page): Promise<unknown>;
+      /** What has the focus until the refresh is over, if not the same as then. */
+      meanwhile?: string;
       /** What has to be there once the refresh is over. */
       then: Partial<Look["has"]>;
       /** Networks that are not announced any more afterwards. */
@@ -565,8 +579,9 @@ async function main() {
     }[] = [
       {
         name: "Sync",
-        press: (page) => button(page, "Sync AS64510 from the registry").click(),
+        press: (page) => enters(page, "Sync AS64510 from the registry"),
         then: {
+          focus: "Sync AS64510 from the registry",
           said: [
             "Synced AS64510 — no prefix changes.",
             "Registry reports 0 active prefixes. Confirm to deactivate 9 prefixes.",
@@ -576,8 +591,9 @@ async function main() {
       },
       {
         name: "Restore",
-        press: (page) => button(page, "Restore v2").click(),
+        press: (page) => enters(page, "Restore v2"),
         then: {
+          focus: "Copy the public link",
           said: [
             "Synced AS64510 — no prefix changes.",
             "Registry reports 0 active prefixes. Confirm to deactivate 9 prefixes.",
@@ -590,10 +606,13 @@ async function main() {
       {
         name: "Publish",
         press: async (page) => {
-          await button(page, /^Publish v\d+$/).click();
+          await enters(page, /^Publish v\d+$/);
           assert.ok(await until(work), "nothing was there to publish");
         },
+        // It cannot be used until the page shows what it has done.
+        meanwhile: "Publish v3",
         then: {
+          focus: "Copy the public link",
           said: [
             "Synced AS64510 — no prefix changes.",
             "Registry reports 0 active prefixes. Confirm to deactivate 9 prefixes.",
@@ -604,8 +623,9 @@ async function main() {
       },
       {
         name: "Cancel",
-        press: (page) => button(page, "Cancel").click(),
+        press: (page) => enters(page, "Cancel"),
         then: {
+          focus: "Sync AS64512 from the registry",
           said: [
             "Synced AS64510 — no prefix changes.",
             "Cancelled — 9 prefixes stay active.",
@@ -616,10 +636,11 @@ async function main() {
       {
         name: "Confirm",
         press: async (page) => {
-          await button(page, "Sync AS64512 from the registry").click();
-          await button(page, "Confirm").click();
+          await enters(page, "Sync AS64512 from the registry");
+          await enters(page, "Confirm");
         },
         then: {
+          focus: "Sync AS64512 from the registry",
           said: [
             "Synced AS64510 — no prefix changes.",
             "9 prefixes deactivated.",
@@ -641,15 +662,15 @@ async function main() {
           await button(page, "Sync AS64512 from the registry").click();
           await button(page, "Confirm").waitFor();
           await page.evaluate(watch);
-          for (const { name, press, then, fewer = 0 } of actions) {
+          for (const { name, press, meanwhile, then, fewer = 0 } of actions) {
             // Something new for the refresh to show.
             await network(owner, 1, owner.networks);
             owner.networks -= fewer;
             const before: Look[] = [];
             await answer(page, refreshed, async () => {
-              // A button that was pressed gives up the focus while it works.
-              await fold(page).focus();
-              before.push(await rested(page));
+              const at = meanwhile ?? then.focus;
+              await until(async () => (await seen(page)).has.focus === at);
+              before.push(await rested(page, refreshed === "late"));
             });
             await press(page);
             if (refreshed === "late") {
@@ -686,8 +707,7 @@ async function main() {
               reference.set(name, after.has);
               check(
                 `${way}: ${name} leaves what it said, the question, the focus and the opened log`,
-                after.has.focus === "Show fewer" &&
-                  after.has.log &&
+                after.has.log &&
                   after.has.scroll > 0 &&
                   Object.entries(then).every(([part, value]) =>
                     same(after.has[part as keyof Look["has"]], value),
@@ -904,6 +924,85 @@ async function main() {
             { waits, shown, ever },
           );
           await page.context().close();
+        }
+        await page.context().close();
+      });
+    release();
+
+    /* ---- a late body, pressed from its first frame on ---- */
+
+    // What the pointer meets in the middle of a link of the sidebar and of a button
+    // of the body, in each of the first frames that have the body.
+    const meet = `(() => {
+      const link = () => document.querySelector('aside a[href="/manage/asns"]');
+      const sync = () => document.querySelector("main button[aria-labelledby]");
+      const middle = (one) => {
+        const { left, top, width, height } = one.getBoundingClientRect();
+        return [left + width / 2, top + height / 2];
+      };
+      const meets = (one) => one.contains(document.elementFromPoint(...middle(one)));
+      window.places = () => ({ link: middle(link()), sync: middle(sync()) });
+      window.met = [];
+      const look = () => {
+        if (sync()) window.met.push([meets(link()), meets(sync())]);
+        if (window.met.length < 20) requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    })()`;
+    // The same rise, drawn out until a click has surely come in time.
+    const slowly = `new MutationObserver((changes, seen) => {
+      if (!document.head) return;
+      seen.disconnect();
+      document.head.append(Object.assign(document.createElement("style"), {
+        textContent: ".ledger-arrive, ::view-transition-new(.ledger-reveal) { animation-duration: 4s !important }",
+      }));
+    }).observe(document, { childList: true, subtree: true })`;
+    for (const press of ["link", "sync", null] as const)
+      await step(`a late body, ${press ?? "each frame"}`, async () => {
+        const page = await visit(drafts);
+        await page.addInitScript(meet);
+        if (press) await page.addInitScript(slowly);
+        patience = impatient;
+        ahead = false;
+        hold();
+        // It is over once the last of the page has come.
+        const opening = page.goto(`${origin}/app`);
+        const waits = await held();
+        patience = patient;
+        await page.getByText("Loading overview…", { exact: true }).waitFor();
+        release();
+        await until(() => page.evaluate<boolean>("window.met.length > 0"));
+        if (press) {
+          const places =
+            await page.evaluate<Record<typeof press, [number, number]>>(
+              "window.places()",
+            );
+          await page.mouse.click(...places[press]);
+          const rises = await page.evaluate<boolean>(
+            'document.getAnimations().some((each) => each.animationName === "ledger-turn-in")',
+          );
+          await opening;
+          const lands = await until(() =>
+            page.evaluate<boolean>(
+              press === "link"
+                ? 'location.pathname === "/manage/asns"'
+                : `[...document.querySelectorAll("main [role=status]")].some((each) => each.textContent.includes("${synced}"))`,
+            ),
+          );
+          check(
+            `while a late body rises in, ${press === "link" ? "a link of the sidebar" : "a button of the body"} takes a click`,
+            waits && rises && lands,
+            { waits, rises, lands },
+          );
+        } else {
+          await opening;
+          await until(() => page.evaluate<boolean>("window.met.length >= 20"));
+          const met = await page.evaluate<[boolean, boolean][]>("window.met");
+          check(
+            "from the first frame of a late body on, the pointer meets the sidebar's link and the body's button",
+            waits && met.every(([link, sync]) => link && sync),
+            met.map((each) => each.map(Number).join("")).join(" "),
+          );
         }
         await page.context().close();
       });

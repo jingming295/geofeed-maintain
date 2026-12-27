@@ -5,6 +5,7 @@ import { Button as ButtonPrimitive } from "@ui-sdk/react/button";
 import type { VariantProps } from "class-variance-authority";
 
 import { buttonVariants } from "@/components/ui/button-variants";
+import { useHeirs, useHeldFocus, type Heirs } from "@/components/ui/held-focus";
 import { Name, Words } from "@/components/ui/words";
 import { cn } from "@/lib/utils";
 
@@ -22,12 +23,25 @@ import { cn } from "@/lib/utils";
  *
  * An icon that comes and goes is written in front of the words, `{busy ?
  * <Spinner /> : null}`: the button gives the words an element of their own.
+ *
+ * An unavailable one that has the focus from the keyboard keeps it, and does not
+ * pale (`held-focus.ts`). `disabled:` in a class means the ones without it,
+ * `data-disabled:` every one. A button that goes once it has done its work, or
+ * does another thing from then on, names its `heir`, who gets the focus then, and
+ * for the second the `task` that a press does now.
  */
 function Button({
   className,
   variant,
   size,
+  disabled,
+  heir,
+  task,
   onClick,
+  onFocus,
+  onBlur,
+  onKeyDown,
+  onPointerDown,
   children,
   ...props
 }: Omit<
@@ -37,12 +51,27 @@ function Button({
   Omit<VariantProps<typeof buttonVariants>, "variant"> & {
     className?: string;
     variant?: VariantProps<typeof buttonVariants>["variant"] | "bare";
+    heir?: Heirs;
+    task?: string | number | boolean | null;
     onClick?: (event: React.MouseEvent<HTMLElement>) => void;
     children?: React.ReactNode;
   }) {
+  const [held, handlers] = useHeldFocus<HTMLButtonElement>(
+    // A click leaves all as it was, and on one that stands down it does nothing.
+    // Such a one is given the focus only as somebody's heir.
+    (element, by) =>
+      disabled ||
+      by === "key" ||
+      (by === "focus" && element.matches(":focus-visible")),
+    { onFocus, onBlur, onKeyDown, onPointerDown },
+  );
+  useHeirs(held, heir, task);
   return (
     <ButtonPrimitive
       data-slot="button"
+      disabled={disabled}
+      focusableWhenDisabled={held !== null}
+      {...handlers}
       className={
         variant === "bare"
           ? className

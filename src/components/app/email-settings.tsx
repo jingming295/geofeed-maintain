@@ -357,9 +357,9 @@ export function EmailSettingsPage({
     update(step === "read" ? opened(loaded) : { saved: loaded });
   }
 
-  // A disabled control drops the focus, and the button that was pressed may be
-  // gone: once the card stands again, the focus goes where the next step is.
-  // A value to fix is selected, ready to be typed over.
+  // The button that was pressed may be gone, and one that was clicked loses the
+  // focus while it waits: once the card stands again, the focus goes where the
+  // next step is. A value to fix is selected, ready to be typed over.
   useEffect(() => {
     const wanted = focusNext.current;
     if (!wanted || state.busy !== null) return;

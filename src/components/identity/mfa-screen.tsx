@@ -484,6 +484,7 @@ export function MfaScreen() {
                 }
                 required={!recoveryEvidence}
                 disabled={recoveryEvidence}
+                waiting={busy}
                 autoFocus={!recoveryEvidence && pending.action !== "recovery"}
                 onChange={(event) => {
                   // A six-digit authenticator code is complete on its own; asking

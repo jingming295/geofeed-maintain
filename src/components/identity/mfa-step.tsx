@@ -352,6 +352,7 @@ export function MfaStep({
                   : "000000"
               }
               className="font-mono tracking-normal"
+              waiting={mfa.busy}
               onChange={(event) => {
                 if (
                   mfa.pending?.action !== "recovery" &&

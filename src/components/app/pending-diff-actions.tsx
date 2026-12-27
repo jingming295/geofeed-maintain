@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  useTransition,
 } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -126,9 +127,20 @@ async function fetchVersions(asnId: string): Promise<VersionRow[] | null> {
 // turns grey while disabled, publishing included, so it plainly can't be
 // pressed; the quiet button is white with a hairline and may fade.
 const publishButton =
-  "inline-flex h-8 min-w-[104px] items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 text-[12.5px] font-medium text-primary-foreground transition-colors duration-[120ms] enabled:hover:bg-primary-hover enabled:active:bg-primary-pressed disabled:cursor-not-allowed disabled:bg-ink-tertiary/25 disabled:text-muted-foreground";
+  "inline-flex h-8 min-w-[104px] items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 text-[12.5px] font-medium text-primary-foreground transition-colors duration-[120ms] not-data-disabled:hover:bg-primary-hover not-data-disabled:active:bg-primary-pressed data-disabled:cursor-not-allowed data-disabled:bg-ink-tertiary/25 data-disabled:text-muted-foreground";
 const quietButton =
   "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[12.5px] font-medium text-foreground transition-colors duration-[120ms] hover:bg-hover-wash disabled:cursor-default disabled:opacity-60";
+
+/*
+ * Both buttons go once they have done their work, or come to do it to another
+ * version or record. The focus then goes to the copy control of the public link
+ * under them, where another Enter changes nothing, or to the card while the
+ * record has no link yet (`pending-diff-card.tsx`).
+ */
+const heir = () => [
+  document.getElementById("copy-public-link"),
+  document.getElementById("pending"),
+];
 
 type Busy = "idle" | "publishing" | "restoring";
 
@@ -173,6 +185,12 @@ export function PendingDiffActions({
   // invoked long after the render that created it, and double-clicks need a
   // guard that no re-render can race.
   const busyRef = useRef<Busy>("idle");
+  // From a publish to the page that shows it, the card still offers to publish
+  // what has just been published: Publish stands down until then.
+  const [refreshing, startRefresh] = useTransition();
+  // From a restore to the list that follows it, the button still names the
+  // version just restored: another press on it does nothing.
+  const restored = useRef<string | null>(null);
   // Until the server says whether this record already has a publish in
   // flight, neither button can be pressed: a reload mid-publish must not
   // offer a Publish that the answer then takes back. A tab that already
@@ -215,6 +233,7 @@ export function PendingDiffActions({
           },
         );
         if (status === 200 && result?.code === 0) {
+          restored.current = versionId;
           const title = `The public link now serves v${version}.`;
           show({ title, note: "Your annotations are unchanged." });
           setMessage(`${title} Your annotations are unchanged.`);
@@ -233,8 +252,12 @@ export function PendingDiffActions({
         busyRef.current = "idle";
         setBusy("idle");
         // The retained list moved (or the target was just evicted): re-read
-        // what the next restore would target.
+        // what the next restore would target. A list asked for before a later
+        // restore still names what that one has restored.
+        const asked = restored.current;
         void fetchVersions(asnId).then((rows) => {
+          if (asked !== restored.current) return;
+          restored.current = null;
           setRestorable(restorableFrom(rows));
         });
       }
@@ -277,7 +300,7 @@ export function PendingDiffActions({
         setMessage(`${title}. ${note}`);
         // The line count is not in the job's answer (Design Notes): the
         // refreshed card carries it, and the sidebar's mark goes quiet with it.
-        router.refresh();
+        startRefresh(() => router.refresh());
       } else {
         setMessage(outcome.message);
         show({
@@ -416,8 +439,13 @@ export function PendingDiffActions({
           {restorable ? (
             <Button
               variant="bare"
-              onClick={() => void runRestore(restorable.id, restorable.version)}
+              onClick={() => {
+                if (restored.current === restorable.id) return;
+                void runRestore(restorable.id, restorable.version);
+              }}
               disabled={disabled}
+              heir={heir}
+              task={restorable.id}
               className={cn(quietButton, focusRing)}
             >
               {restoring ? (
@@ -430,7 +458,9 @@ export function PendingDiffActions({
             <Button
               variant="bare"
               onClick={() => void runPublish()}
-              disabled={disabled}
+              disabled={disabled || refreshing}
+              heir={heir}
+              task={nextVersion}
               className={cn(publishButton, focusRing)}
             >
               {publishing ? (

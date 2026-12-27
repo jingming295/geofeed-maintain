@@ -284,6 +284,13 @@ export function FeedVersions({ asnId }: { asnId: string }) {
                         variant="outline"
                         type="button"
                         disabled={busyId !== null}
+                        // The version that serves now has no button: the focus
+                        // goes to this page's tab above the list.
+                        heir={() => [
+                          document.querySelector<HTMLElement>(
+                            '#tab-versions[aria-current="page"]',
+                          ),
+                        ]}
                         onClick={() => void restore(version)}
                       >
                         {busyId === version.id ? <Spinner /> : null}

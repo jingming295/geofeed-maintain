@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState, ViewTransition, type ReactNode } from "react";
+import { Suspense, useState, type ReactNode } from "react";
 
 /*
  * How the Overview's body comes onto the page: together with it, or after it,
@@ -15,6 +15,11 @@ import { Suspense, useState, ViewTransition, type ReactNode } from "react";
  *
  * In time, the body stands outside any Suspense boundary, because a new boundary
  * always commits its fallback first, however ready its content is.
+ *
+ * Late, it rises in by an animation of its own (`ledger-arrive`), not by React's
+ * `ViewTransition`: on a page opened by its address that one takes a picture of
+ * the whole page, and Chrome, Edge and Safari let no press through to what is in
+ * the picture, the sidebar's links included.
  */
 export function OverviewArrival({
   late,
@@ -33,9 +38,7 @@ export function OverviewArrival({
         </p>
       }
     >
-      <ViewTransition enter="ledger-reveal" default="none">
-        {children}
-      </ViewTransition>
+      <div className="ledger-arrive">{children}</div>
     </Suspense>
   );
 }

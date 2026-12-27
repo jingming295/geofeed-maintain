@@ -22,6 +22,7 @@ import {
 import { retiredHint } from "@/components/app/record-hints";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import type { Heirs } from "@/components/ui/held-focus";
 import {
   cidrMaxLength,
   defaultPrefixSort,
@@ -70,6 +71,7 @@ import {
   LocationFields,
   call,
   describeLocation,
+  editOf,
   emptyLocation,
   listed,
   useSubdivisions,
@@ -360,6 +362,7 @@ function RetiredSubdivisionForm({
   busy,
   disabled,
   saveButtonRef,
+  heir,
   onSave,
   children,
 }: {
@@ -371,6 +374,8 @@ function RetiredSubdivisionForm({
   disabled: boolean;
   /** Handle to restore keyboard focus onto this form's Save on failure. */
   saveButtonRef?: (el: HTMLButtonElement | null) => void;
+  /** Where focus waits once the panel has closed and the list is read again. */
+  heir?: Heirs;
   /** `to` is the new code, `null` for none; `target` names it for the result. */
   onSave: (to: string | null, target: string | null) => void;
   /** Beside Save: the panel's Cancel, when this is its only form. */
@@ -433,6 +438,7 @@ function RetiredSubdivisionForm({
           ref={saveButtonRef}
           type="submit"
           disabled={disabled || !ready || unchanged}
+          heir={heir}
         >
           {busy ? <Spinner /> : null}
           {busy ? "Saving…" : "Save"}
@@ -560,6 +566,11 @@ export function PrefixManager({
   const refocusAfterMove = useRef<
     { kind: "after_success" } | { kind: "retry"; key: string } | null
   >(null);
+  // Refresh from registry gets the focus of the buttons that go before or after
+  // it does its work, and a row's Edit that of the row's other buttons; the last
+  // Load more gives it to the row that came first with it.
+  const refreshButton = useRef<HTMLButtonElement | null>(null);
+  const cameWithMore = useRef<string | undefined>(undefined);
   const replacePanelId = useId();
   const refreshNoteId = useId();
   // A move completes and re-enables controls (or closes the panel on success):
@@ -1011,10 +1022,9 @@ export function PrefixManager({
       // Keyset pages are disjoint by construction; a repeat would indicate a
       // broken cursor, so it is filtered instead of rendered twice.
       const seen = new Set(prefixes?.map((row) => row.id) ?? []);
-      setPrefixes((current) => [
-        ...(current ?? []),
-        ...page.prefixes.filter((row) => !seen.has(row.id)),
-      ]);
+      const more = page.prefixes.filter((row) => !seen.has(row.id));
+      cameWithMore.current = (more[0] ?? prefixes?.at(-1))?.id;
+      setPrefixes((current) => [...(current ?? []), ...more]);
       // The rows already on screen keep the entries they name.
       if ("fresh" in names)
         install(keptEntries(names.fresh, named.current), false);
@@ -1606,6 +1616,7 @@ export function PrefixManager({
         <div className="flex flex-wrap items-center gap-3">
           <Name id={refreshNoteId}>{refreshNote}</Name>
           <Button
+            ref={refreshButton}
             type="button"
             variant="outline"
             disabled={replaceBlocked}
@@ -1666,6 +1677,7 @@ export function PrefixManager({
             variant="outline"
             size="sm"
             disabled={replaceBlocked}
+            heir={() => [refreshButton.current]}
             onClick={() => void refresh()}
           >
             {syncing ? <Spinner /> : null}
@@ -1698,6 +1710,8 @@ export function PrefixManager({
             <Button
               type="button"
               disabled={replaceBlocked || candidateExpired}
+              heir={() => [refreshButton.current]}
+              task={candidateExpired}
               onClick={() => void confirmCandidate()}
             >
               {candidateBusy ? <Spinner /> : null}
@@ -1707,6 +1721,7 @@ export function PrefixManager({
               type="button"
               variant="outline"
               disabled={replaceBlocked}
+              heir={() => [refreshButton.current]}
               onClick={() => void cancelCandidate()}
             >
               Cancel
@@ -1786,6 +1801,7 @@ export function PrefixManager({
                           if (el) replaceSaveButtons.current.set(key, el);
                           else replaceSaveButtons.current.delete(key);
                         }}
+                        heir={() => [replaceToggle.current]}
                         onSave={(to, target) =>
                           void replaceRetired(entry, to, target)
                         }
@@ -1912,6 +1928,7 @@ export function PrefixManager({
                     <TableCell className="text-right">
                       <div className="flex flex-col items-end gap-1 @min-[24rem]:flex-row @min-[24rem]:justify-end">
                         <Button
+                          id={`edit-${prefix.id}`}
                           size="sm"
                           variant="ghost"
                           className="text-muted-foreground hover:text-foreground"
@@ -1930,6 +1947,7 @@ export function PrefixManager({
                             type="button"
                             aria-label={`Clear location of ${prefix.cidr}`}
                             disabled={replaceBlocked}
+                            heir={() => editOf(prefix.id)}
                             onClick={() => void writeLocation(prefix, {})}
                           >
                             Clear
@@ -1964,6 +1982,7 @@ export function PrefixManager({
                             <Button
                               type="submit"
                               disabled={replaceBlocked || !dictionariesReady}
+                              heir={() => editOf(prefix.id)}
                             >
                               {locationBusyId === prefix.id ? (
                                 <Spinner />
@@ -1976,6 +1995,7 @@ export function PrefixManager({
                               type="button"
                               variant="outline"
                               disabled={replaceBlocked}
+                              heir={() => editOf(prefix.id)}
                               onClick={() => setEditingId(null)}
                             >
                               Cancel
@@ -1997,7 +2017,12 @@ export function PrefixManager({
       </p>
 
       {nextAfter === null ? null : (
-        <Button variant="outline" onClick={loadMore} disabled={replaceBlocked}>
+        <Button
+          variant="outline"
+          onClick={loadMore}
+          disabled={replaceBlocked}
+          heir={() => editOf(cameWithMore.current)}
+        >
           {loadingMore ? <Spinner /> : null}
           {loadingMore ? "Loading…" : "Load more"}
         </Button>

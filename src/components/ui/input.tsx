@@ -3,21 +3,39 @@
 import * as React from "react";
 import { Input as InputPrimitive } from "@ui-sdk/react/input";
 
+import { useHeldFocus } from "@/components/ui/held-focus";
 import { cn } from "@/lib/utils";
 
 /*
  * `variant="bare"` is the behaviour alone, for the account screens' sentence,
  * whose blanks are a line in the text and no box: `className` is the whole look.
+ *
+ * An unavailable one with the cursor in it keeps it, does not pale and takes no
+ * typing (`held-focus.ts`). Not on a phone or a tablet: there the browser's own
+ * `disabled` is what puts the keyboard away once a form is sent. `waiting` is for
+ * the sentence, whose blanks are never `disabled`: the one with the cursor takes no
+ * typing while the form is on its way.
  */
 function Input({
   className,
   variant,
   type,
+  disabled,
+  waiting,
+  onFocus,
+  onBlur,
+  onKeyDown,
+  onPointerDown,
   ...props
 }: Omit<React.ComponentProps<typeof InputPrimitive>, "className"> & {
   className?: string;
   variant?: "bare";
+  waiting?: boolean;
 }) {
+  const [held, handlers] = useHeldFocus<HTMLInputElement>(
+    () => !window.matchMedia("(pointer: coarse)").matches,
+    { onFocus, onBlur, onKeyDown, onPointerDown },
+  );
   return (
     <InputPrimitive
       type={type}
@@ -33,6 +51,10 @@ function Input({
             )
       }
       {...props}
+      {...((disabled || waiting) && held
+        ? { readOnly: true, "aria-disabled": true }
+        : { disabled })}
+      {...handlers}
     />
   );
 }

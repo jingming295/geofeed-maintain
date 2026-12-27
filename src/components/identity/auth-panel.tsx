@@ -193,6 +193,7 @@ export function AuthPanel({
                 maxLength={254}
                 autoComplete="email"
                 placeholder="you@example.net"
+                waiting={busy}
               />
             ) : null}{" "}
             <SentenceGroup>
@@ -210,6 +211,7 @@ export function AuthPanel({
                   maxLength={128}
                   autoComplete="new-password"
                   placeholder="password"
+                  waiting={busy}
                 />
               ) : null}
               <SentenceSubmit

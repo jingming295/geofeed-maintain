@@ -195,10 +195,10 @@ export function AdminDictionary() {
   const checkButton = useRef<HTMLButtonElement>(null);
   const applyButton = useRef<HTMLButtonElement>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
-  // The buttons stand down while the server answers, which drops keyboard
-  // focus. Once they stand up again, focus goes where the next step is: the
-  // preview after a check that found changes, Apply after a failed apply that
-  // left the preview, and Check for updates otherwise.
+  // The buttons stand down while the server answers. Once they stand up again,
+  // focus goes where the next step is: the preview after a check that found
+  // changes, Apply after a failed apply that left the preview, and Check for
+  // updates otherwise.
   const refocus = useRef<"preview" | "apply" | "check" | null>(null);
 
   useEffect(() => {

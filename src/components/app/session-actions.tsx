@@ -75,9 +75,9 @@ export function SessionActions({
   // two-step step (Sign out all other sessions ends those too).
   const others = sessions.some((session) => !session.current) || waiting > 0;
 
-  // The buttons stand down while the server answers, which drops keyboard
-  // focus. When they stand up again, focus goes back to the button after a
-  // failure, or to the card after a success (that row is about to go).
+  // The buttons stand down while the server answers. When they stand up again,
+  // focus goes back to the button after a failure, or to the card after a
+  // success (that row is about to go).
   useEffect(() => {
     if (busy !== null || !refocus.current) return;
     const target = refocus.current;

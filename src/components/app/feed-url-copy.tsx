@@ -20,9 +20,11 @@ const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-[6px] focus-visible:ring-accent-soft";
 
 export function FeedUrlCopy({
+  id,
   url,
   disabled = false,
 }: {
+  id?: string;
   url: string;
   disabled?: boolean;
 }) {
@@ -55,6 +57,7 @@ export function FeedUrlCopy({
 
   return (
     <IconButton
+      id={id}
       onClick={disabled ? undefined : copy}
       aria-disabled={disabled}
       hint={disabled ? "Unavailable while blocked" : undefined}

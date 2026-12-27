@@ -96,6 +96,14 @@ export function ToastProvider({ children }: { children: Blocks }) {
   const remainingRef = useRef(0);
   const idRef = useRef(0);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  // Where the focus was before it came into the card. It goes back there when the
+  // button that has it goes with the card, closed or replaced by the next one;
+  // without a way back, to the page's own link in the navigation.
+  const cameFrom = useRef<HTMLElement | null>(null);
+  const heir = () => [
+    cameFrom.current,
+    ...document.querySelectorAll<HTMLElement>('[aria-current="page"]'),
+  ];
 
   const clearTick = useCallback(() => {
     if (tickRef.current) {
@@ -186,7 +194,15 @@ export function ToastProvider({ children }: { children: Blocks }) {
             ref={cardRef}
             onPointerEnter={() => setPaused(true)}
             onPointerLeave={() => setPaused(false)}
-            onFocus={() => setFocused(true)}
+            onFocus={(event) => {
+              setFocused(true);
+              const last = event.relatedTarget;
+              if (
+                last instanceof HTMLElement &&
+                !event.currentTarget.contains(last)
+              )
+                cameFrom.current = last;
+            }}
             onBlur={(event) => {
               // Focus may merely be moving between the toast's own controls.
               const next = event.relatedTarget;
@@ -195,6 +211,9 @@ export function ToastProvider({ children }: { children: Blocks }) {
                 !event.currentTarget.contains(next)
               )
                 setFocused(false);
+              // Nor has it left when another window comes to the front.
+              if (!event.currentTarget.contains(next ?? document.activeElement))
+                cameFrom.current = null;
             }}
             className={cn(
               "pointer-events-auto flex max-w-[440px] items-start gap-3 rounded-xl bg-popover py-2.5 pl-3 pr-2 shadow-popover",
@@ -223,6 +242,7 @@ export function ToastProvider({ children }: { children: Blocks }) {
             {spec.action ? (
               <Button
                 variant="bare"
+                heir={heir}
                 onClick={() => spec.action?.onClick()}
                 className={cn(
                   "mt-0.5 h-7 shrink-0 rounded-md px-2 text-[12px] font-medium text-primary transition-colors duration-[120ms] hover:bg-accent-soft",
@@ -235,6 +255,7 @@ export function ToastProvider({ children }: { children: Blocks }) {
             <Button
               variant="bare"
               aria-label="Dismiss notification"
+              heir={heir}
               onClick={close}
               className={cn(
                 "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-hover-wash hover:text-foreground",

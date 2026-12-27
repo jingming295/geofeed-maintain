@@ -90,9 +90,9 @@ const motionCss = `
 }
 html[data-turn="forward"]::view-transition-old(.turn), html[data-turn="back"]::view-transition-new(.turn) { --turn-y: -6px }
 html[data-turn="back"]::view-transition-old(.turn), html[data-turn="forward"]::view-transition-new(.turn) { --turn-y: 6px }
-::view-transition-new(.ledger-reveal) { animation: ledger-turn-in 120ms ${EASE} both }
 .ledger[data-turning="sheet"] .ledger-sheet, .ledger[data-turning="panel"] .ledger-panel { opacity: 0.6; transition: opacity 80ms ${EASE} }
 .ledger-sheet { animation: ledger-rise 120ms ${EASE} backwards }
+.ledger-arrive { animation: ledger-turn-in 120ms ${EASE} backwards }
 .ledger-settle { animation: ledger-fade 120ms ${EASE} backwards }
 :active-view-transition .ledger-sheet, :active-view-transition .ledger-settle { animation-duration: 0s }
 @media (prefers-reduced-motion: reduce) {

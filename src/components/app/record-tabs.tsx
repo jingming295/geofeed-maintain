@@ -30,6 +30,7 @@ export function RecordTabs({
         return (
           <IntentLink
             key={tab.key}
+            id={`tab-${tab.key}`}
             href={tab.href}
             aria-current={tab.key === current ? "page" : undefined}
             data-label={tab.label}

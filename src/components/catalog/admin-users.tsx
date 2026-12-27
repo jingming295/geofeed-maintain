@@ -53,6 +53,7 @@ import {
   LocationFields,
   call,
   describeLocation,
+  editOf,
   emptyLocation,
   listed,
   type ApiResult,
@@ -209,6 +210,9 @@ export function AdminUsers() {
   // overwrite the newer one.
   const inspectRequest = useRef(0);
   const usersRequest = useRef(0);
+  // The account that came first with the last Load more, whose Inspect gets the
+  // focus once that button has nothing more to load and goes.
+  const cameWithMore = useRef<string | undefined>(undefined);
   const [users, setUsers] = useState<UserView[] | null>(null);
   const [nextAfter, setNextAfter] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -380,10 +384,9 @@ export function AdminUsers() {
       // Keyset pages are disjoint by construction; a repeat would indicate a
       // broken cursor, so it is filtered instead of rendered twice.
       const seen = new Set(users?.map((row) => row.id) ?? []);
-      setUsers((current) => [
-        ...(current ?? []),
-        ...data.users!.filter((row) => !seen.has(row.id)),
-      ]);
+      const more = data.users.filter((row) => !seen.has(row.id));
+      cameWithMore.current = (more[0] ?? users?.at(-1))?.id;
+      setUsers((current) => [...(current ?? []), ...more]);
       setNextAfter(data.nextAfter);
       setMessage(
         "Select an account to inspect its ASNs, prefixes and annotations.",
@@ -1114,6 +1117,7 @@ export function AdminUsers() {
                 </TableCell>
                 <TableCell className="text-right">
                   <Button
+                    id={`inspect-${user.id}`}
                     size="sm"
                     variant={selected?.id === user.id ? "default" : "outline"}
                     type="button"
@@ -1133,6 +1137,9 @@ export function AdminUsers() {
           variant="outline"
           onClick={() => void loadMore()}
           disabled={loadingMore}
+          heir={() => [
+            document.getElementById(`inspect-${cameWithMore.current}`),
+          ]}
         >
           {loadingMore ? <Spinner /> : null}
           {loadingMore ? "Loading…" : "Load more"}
@@ -1397,6 +1404,7 @@ export function AdminUsers() {
                                 <TableCell className="text-right">
                                   <div className="flex flex-col items-end gap-1 @min-[24rem]:flex-row @min-[24rem]:justify-end">
                                     <Button
+                                      id={`edit-${prefix.id}`}
                                       size="sm"
                                       variant="ghost"
                                       className="text-muted-foreground hover:text-foreground"
@@ -1425,6 +1433,7 @@ export function AdminUsers() {
                                           locationBusyId !== null ||
                                           selected.status === "disabled"
                                         }
+                                        heir={() => editOf(prefix.id)}
                                         onClick={() =>
                                           void writeLocation(prefix, {})
                                         }
@@ -1472,6 +1481,7 @@ export function AdminUsers() {
                                             locationBusyId !== null ||
                                             !dictionariesReady
                                           }
+                                          heir={() => editOf(prefix.id)}
                                         >
                                           {locationBusyId === prefix.id ? (
                                             <Spinner />
@@ -1484,6 +1494,7 @@ export function AdminUsers() {
                                           type="button"
                                           variant="outline"
                                           disabled={locationBusyId !== null}
+                                          heir={() => editOf(prefix.id)}
                                           onClick={() => setEditingId(null)}
                                         >
                                           Cancel

@@ -55,6 +55,14 @@ export type ZipcodeView = {
 // version — one call shape, one place.
 export { call, type ApiCall, type ApiResult };
 
+/**
+ * A row's Edit, `edit-<prefix id>` in both lists of prefixes: it gets the focus
+ * of what goes from the row once pressed (Clear, the editor's Save and Cancel).
+ */
+export const editOf = (prefixId: string | undefined) => [
+  document.getElementById(`edit-${prefixId}`),
+];
+
 // A 200 with the expected array is the only success shape; anything else is
 // treated as unavailable data instead of being rendered as an empty list.
 export function listed<T>(

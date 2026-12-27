@@ -73,9 +73,9 @@ export function useRowForm({
     setFading(false);
   }
 
-  // The fields and buttons stand down while the device and the server answer,
-  // which drops keyboard focus. When they stand up again, focus goes where the
-  // submit pointed, once this render has put its fields in place.
+  // The fields and buttons stand down while the device and the server answer.
+  // When they stand up again, focus goes where the submit pointed, once this
+  // render has put its fields in place.
   useEffect(() => {
     if (busy || !refocus.current) return;
     const { target } = refocus.current;

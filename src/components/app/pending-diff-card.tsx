@@ -411,7 +411,11 @@ export function PendingDiffCard({
             >
               {publicUrl}
             </span>
-            <FeedUrlCopy url={publicUrl} disabled={publicUrlDisabled} />
+            <FeedUrlCopy
+              id="copy-public-link"
+              url={publicUrl}
+              disabled={publicUrlDisabled}
+            />
           </div>
         ) : null}
       </div>

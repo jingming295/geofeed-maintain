@@ -89,6 +89,7 @@ export function LoginScreen({
                 maxLength={254}
                 autoComplete="email"
                 placeholder="you@example.net"
+                waiting={login.busy}
               />{" "}
               <SentenceGroup>
                 <SentenceWords>with</SentenceWords>{" "}
@@ -100,6 +101,7 @@ export function LoginScreen({
                   required
                   autoComplete="current-password"
                   placeholder="password"
+                  waiting={login.busy}
                   aria-describedby={capsLock ? "login-caps-lock" : undefined}
                   onKeyDown={(event) =>
                     setCapsLock(event.getModifierState("CapsLock"))
