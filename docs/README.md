@@ -31,7 +31,7 @@
 - [管理员 MFA 重置](admin-mfa-reset.md) — 人工核验后重置两步验证
 - [ISO 3166 地理字典同步](admin-dictionary.md) — 跟随 Debian iso-codes 正式版同步国家与地区
 - [Settings 页](admin-settings.md) — 在网页上填写、测试并保存网站的发信设置（SMTP），打开或关掉公开页
-- [公开页（落地页、说明文章、隐私说明与使用条款）](public-pages.md) — 不登录也能看的 `/`、`/guides/…`、`/privacy`、`/terms` 与别的语言：开着和关着各是什么样，怎么改字、改一篇文章、重新核对来源、加一页、重画预览图；隐私说明还缺哪几件事，**数据库加了一列要做什么**
+- [公开页（落地页、说明文章、隐私说明与使用条款）](public-pages.md) — 不登录也能看的 `/`、`/guides/…`、`/privacy`、`/terms` 与别的语言：开着和关着各是什么样，怎么改字、改一篇文章、重新核对来源、加一页、重画预览图；**换了公司、国家或期限改哪里，数据库加了一列要做什么**
 - [备份、版本回收与恢复演练](feed-backup.md) — 屏障备份、过期版本清理与恢复校验
 - [负载测试说明](load-test.md) — 本地压测脚本说明
 - [旧库迁移预检](migration-preflight.md) / [导入](migration-import.md) / [切流检查](cutover.md) — 从旧版 SQLite 迁移的只读预检与导入工具

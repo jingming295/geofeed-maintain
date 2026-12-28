@@ -15,7 +15,7 @@ import type { LegalWords } from "./words";
 const { issuesUrl } = siteFacts();
 
 export const privacy: LegalWords = ({ Fact }) => ({
-  lead: "We collect only what the site needs to run your account, write and publish your geofeed file, and stop abuse. There are no ads and no visitor statistics. We don’t sell your data.",
+  lead: "We collect what the site needs to run your account, write and publish your geofeed file, and stop abuse. There are no ads, and we don’t sell your data.",
   date: (
     <>
       Effective date: <Fact name="noticeFrom" />
@@ -89,15 +89,21 @@ export const privacy: LegalWords = ({ Fact }) => ({
               you.
             </li>
             <li>Emails between you and us, whoever writes first.</li>
+            <li>
+              What the service in front of the site logs and counts when someone
+              visits, with an account or without one. That is listed under “Who
+              can see it”.
+            </li>
           </Points>
           <p>
             To stop abuse, the site counts attempts such as signing in or
             opening a published file, whether or not someone has an account. It
             counts them under hashes worked out from the IP address, the email
-            address typed in, the account or the sign-in. The IP address itself
-            isn’t kept, but someone with its hash could still find it by trying
-            addresses out. When a limit is reached, the server’s own logs may
-            note the first 8 characters of the IP address’s hash.
+            address typed in, the account or the sign-in. The site itself
+            doesn’t keep the IP address, but someone with its hash could still
+            find it by trying addresses out. When a limit is reached, the
+            server’s own logs may note the first 8 characters of the IP
+            address’s hash.
           </p>
         </>
       ),
@@ -113,7 +119,8 @@ export const privacy: LegalWords = ({ Fact }) => ({
           </li>
           <li>
             From your browser: its name and your system when you sign in, plus
-            the IP address sent with every request.
+            the IP address sent with every request. What the service in front of
+            the site logs and counts comes from your browser too.
           </li>
           <li>
             From RIPEstat, a public data service for internet addresses: the
@@ -141,9 +148,10 @@ export const privacy: LegalWords = ({ Fact }) => ({
             this privacy notice or the terms of use.
           </p>
           <p>
-            We don’t use your data for ads or visitor statistics, and we don’t
-            sell it.
+            The service in front of the site delivers its pages. “Who can see
+            it” explains what it logs and counts, and why.
           </p>
+          <p>We don’t use your data for ads, and we don’t sell it.</p>
         </>
       ),
     },
@@ -196,8 +204,8 @@ export const privacy: LegalWords = ({ Fact }) => ({
             <Fact name="serverCountry" />.
           </Pair>
           <Pair name="Service in front of the site">
-            Every request to the site passes through it. What it logs:{" "}
-            <Fact name="proxyLogs" />.
+            Every request to the site passes through it. Company, and what it
+            logs: <Fact name="proxyLogs" />.
           </Pair>
           <Pair name="Google">
             Emails between you and us, whoever writes first, because our address
@@ -283,12 +291,11 @@ export const privacy: LegalWords = ({ Fact }) => ({
             was.
           </Pair>
           <Pair name="The server’s own logs">
-            The site’s log has no fixed number of days: the oldest lines go
-            first. The log of the site’s database keeps each line for about 11
-            weeks. Neither has email addresses, passwords or IP addresses. They
-            may include the 8 characters mentioned above, a city or postal code
-            you entered twice, and the site’s internal numbers for accounts, AS
-            numbers and files.
+            The site’s log keeps each line for about 5 weeks, and the log of the
+            site’s database for about 11 weeks. Neither has email addresses,
+            passwords or IP addresses. They may include the 8 characters
+            mentioned above, a city or postal code you entered twice, and the
+            site’s internal numbers for accounts, AS numbers and files.
           </Pair>
           <Pair name="Logs of the service in front of the site">
             <Fact name="proxyKeeps" />.
@@ -386,7 +393,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
             whether the sidebar is folded and, until you close the tab, the
             newest entry you have seen in the log shown on the Overview page.
             That stays on your device, even after you sign out. On pages you can
-            read without signing in, the site sets no cookies.
+            read without signing in, the site sets no cookies. The service in
+            front of the site may set a cookie of its own, and “Who can see it”
+            says when.
           </p>
         </>
       ),

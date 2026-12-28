@@ -76,7 +76,7 @@ import type {
 import { pageMetadata } from "../../src/server/public-metadata";
 
 /*
- * Epic 11, tickets 1, 3 and 4: what holds for every public page before a browser
+ * Epic 11, tickets 1, 3, 4, 5: what holds for every public page before a browser
  * opens it. The list of pages is exactly the pages there are, all languages of a
  * page are built alike, every link leads to something that is there, and what a
  * page writes about itself comes from the list and the configured origin alone.
@@ -821,90 +821,129 @@ test("examples use only the numbers, blocks and names kept for examples", () => 
     assert.match(host, /^(geofeed|shop)\.example$/);
 });
 
-test("who runs the site: what nobody knows yet is marked as missing, once in every language, until it is filled in", () => {
-  const missing = (value: unknown, name: string): string[] =>
-    value === null
-      ? [name]
-      : typeof value === "object"
-        ? Object.entries(value as object).flatMap(([key, each]) =>
-            missing(each, name ? `${name}.${key}` : key),
-          )
-        : [];
-  // A fact that is `null` is named here until somebody fills it in: what is
-  // still to find out before anybody else may sign up (docs/public-pages.md).
-  const unknown = missing(siteFacts(), "");
-  assert.deepEqual(unknown, [
-    "noticeFrom",
-    "termsFrom",
-    "mailCompany",
-    "serverCompany",
-    "serverCountry",
-    "leavesMalaysia",
-    "proxyLogs",
-    "proxyKeeps",
-  ]);
-
-  // Where each page tells them. Every fact there may be has its page.
-  const told: Record<LegalId, OpenFact[]> = {
-    privacy: [
-      "leavesMalaysia",
-      "mailCompany",
-      "noticeFrom",
-      "proxyKeeps",
-      "proxyLogs",
-      "serverCompany",
-      "serverCountry",
-    ],
-    terms: ["termsFrom"],
-  };
-  const filled = {
-    ...siteFacts(),
-    ...Object.fromEntries(
-      Object.values(told)
-        .flat()
-        .map((name) => [
-          name,
-          Object.fromEntries(
-            publicLanguages.map((each) => [each, `${name} in ${each}`]),
-          ),
-        ]),
-    ),
-  };
-  for (const { id, language, html, date, sections } of everyArticle) {
-    const label = `${id} in ${language}`;
-    const mark = `<span class="[^"]*border-dashed[^"]*">${frames[language].legal.missing}</span>`;
-    const marks = [...html.matchAll(new RegExp(mark, "g"))];
-    const names = [date, ...sections.map(({ html }) => html)].flatMap((part) =>
-      tags(part, "data").map(({ value }) => value),
-    );
-    if (!isLegal(id)) {
-      assert.deepEqual([marks, names], [[], []], label);
-      continue;
-    }
-    assert.deepEqual(names.sort(), told[id], label);
-    assert.equal(
-      marks.length,
-      names.filter((name) => unknown.includes(name)).length,
-      label,
-    );
-    // With every one filled in no mark is left, and nothing else is different.
+// Which page tells each fact that may be unknown: one more of them does not
+// compile until it has its page here.
+const pageOf: Record<OpenFact, LegalId> = {
+  noticeFrom: "privacy",
+  termsFrom: "terms",
+  mailCompany: "privacy",
+  serverCompany: "privacy",
+  serverCountry: "privacy",
+  leavesMalaysia: "privacy",
+  proxyLogs: "privacy",
+  proxyKeeps: "privacy",
+};
+const openFacts = Object.keys(pageOf) as OpenFact[];
+/** The site's facts where nobody knows any of those. */
+const nobodyKnows: SiteFacts = {
+  ...siteFacts(),
+  ...Object.fromEntries(openFacts.map((name) => [name, null])),
+};
+/** The names of what is `null` in there. */
+const missing = (value: unknown, name = ""): string[] =>
+  value === null
+    ? [name]
+    : typeof value === "object"
+      ? Object.entries(value as object).flatMap(([key, each]) =>
+          missing(each, name ? `${name}.${key}` : key),
+        )
+      : [];
+// Every legal page with the site's own facts, the names of the facts it tells in
+// the order it tells them, and the same page with other facts.
+const legalPages = everyArticle.flatMap(
+  ({ id, language, html, date, sections }) => {
+    if (!isLegal(id)) return [];
     const words: Partial<Record<PublicLanguage, LegalWords>> = legalWords[id];
-    const known = renderToStaticMarkup(
-      legalPage(id, language, words[language]!, origin, filled),
-    );
-    assert.doesNotMatch(known, /border-dashed/, label);
-    const facts = new RegExp(`<span>(\\w+) in ${language}</span>`, "g");
+    return [
+      {
+        label: `${id} in ${language}`,
+        id,
+        language,
+        html,
+        told: [date, ...sections.map(({ html }) => html)].flatMap((part) =>
+          tags(part, "data").map(({ value }) => value as OpenFact),
+        ),
+        page: (facts: SiteFacts) =>
+          renderToStaticMarkup(
+            legalPage(id, language, words[language]!, origin, facts),
+          ),
+      },
+    ];
+  },
+);
+/** A fact as its page shows it, or nothing while the page has to mark it. */
+const shown = (name: OpenFact, language: PublicLanguage) => {
+  const known: Partial<Record<PublicLanguage, string>> | null =
+    siteFacts()[name];
+  return known
+    ? renderToStaticMarkup(React.createElement("span", null, known[language]))
+    : null;
+};
+
+test("who runs the site: every fact is known, and its page says it once in each of its languages", () => {
+  // A fact that is `null` is named here until somebody fills it in: what is
+  // still to find out before strangers may read the pages (docs/public-pages.md).
+  const unknown: string[] = [];
+  assert.deepEqual(missing(siteFacts()), unknown);
+  for (const { label, id, language, html, told } of legalPages) {
     assert.deepEqual(
-      [...known.matchAll(facts)].map(([, name]) => name).sort(),
-      told[id],
+      [...told].sort(),
+      openFacts.filter((name) => pageOf[name] === id).sort(),
       label,
     );
+    for (const name of told)
+      assert.ok(
+        unknown.includes(name) || html.includes(shown(name, language)!),
+        `${label}: ${name}`,
+      );
     assert.equal(
-      known.replace(facts, "•"),
-      html.replace(new RegExp(mark, "g"), "•"),
+      [...html.matchAll(/border-dashed/g)].length,
+      told.filter((name) => unknown.includes(name)).length,
+      label,
+    );
+    // The sentence around a fact ends it, so the fact itself has no last stop.
+    assert.deepEqual(textOf(html).match(/.{0,40}[.。]{2}/g), null, label);
+  }
+  // Nothing else has facts of this kind to tell.
+  for (const { id, language, html } of everyPage)
+    if (!isLegal(id))
+      assert.doesNotMatch(html, /border-dashed/, `${id} in ${language}`);
+});
+
+test("a fact nobody knows again: every language of its page marks it, and nothing else on the page is different", () => {
+  // The list above would have to name each of them.
+  assert.deepEqual(missing(nobodyKnows).sort(), [...openFacts].sort());
+  for (const { label, language, html, told, page } of legalPages) {
+    const mark = new RegExp(
+      `<span class="[^"]*border-dashed[^"]*">${frames[language].legal.missing}</span>`,
+      "g",
+    );
+    const bare = page(nobodyKnows);
+    assert.equal([...bare.matchAll(mark)].length, told.length, label);
+    // With what is known put in place of its mark, it is the page there is.
+    const names = told.values();
+    assert.equal(
+      bare.replace(mark, (gap) => shown(names.next().value!, language) ?? gap),
+      html,
       label,
     );
   }
+});
+
+test("a fact with a language left out does not compile, and that language would mark it", () => {
+  const half: SiteFacts = {
+    ...nobodyKnows,
+    // @ts-expect-error -- the notice is there in Malay too
+    mailCompany: { en: "One", zh: "One" },
+    // @ts-expect-error -- and the terms in Chinese
+    termsFrom: { en: "One" },
+  };
+  assert.deepEqual(
+    legalPages
+      .filter(({ page }) => page(half) === page(nobodyKnows))
+      .map(({ label }) => label),
+    ["privacy in ms", "terms in zh"],
+  );
 });
 
 test("the register page's line: the terms and the notice, whole addresses, each heard to open a new tab", () => {

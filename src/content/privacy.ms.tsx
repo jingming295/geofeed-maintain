@@ -15,7 +15,7 @@ import type { LegalWords } from "./words";
 const { issuesUrl } = siteFacts();
 
 export const privacy: LegalWords = ({ Fact }) => ({
-  lead: "Kami hanya mengumpul maklumat yang diperlukan oleh laman web ini untuk mengendalikan akaun anda, menulis dan menerbitkan fail geofeed anda, serta menghalang penyalahgunaan. Tiada iklan dan tiada statistik pelawat. Kami tidak menjual data anda.",
+  lead: "Kami mengumpul maklumat yang diperlukan oleh laman web ini untuk mengendalikan akaun anda, menulis dan menerbitkan fail geofeed anda, serta menghalang penyalahgunaan. Tiada iklan, dan kami tidak menjual data anda.",
   date: (
     <>
       Tarikh kuat kuasa: <Fact name="noticeFrom" />. Jika terdapat perbezaan
@@ -102,17 +102,23 @@ export const privacy: LegalWords = ({ Fact }) => ({
               E-mel antara anda dengan kami, tidak kira siapa yang menghantarnya
               dahulu.
             </li>
+            <li>
+              Maklumat yang direkodkan dan dikira oleh perkhidmatan di hadapan
+              laman web apabila seseorang melawatnya, sama ada mempunyai akaun
+              atau tidak. Perkara itu disenaraikan di bawah “Siapa yang dapat
+              melihatnya”.
+            </li>
           </Points>
           <p>
             Bagi menghalang penyalahgunaan, laman web ini mengira percubaan
             seperti log masuk atau membuka fail yang diterbitkan, sama ada
             seseorang itu mempunyai akaun atau tidak. Kiraan ini menggunakan
             cincangan yang dikira daripada alamat IP, alamat e-mel yang ditaip,
-            akaun atau log masuk. Alamat IP itu sendiri tidak disimpan, tetapi
-            sesiapa yang memiliki cincangannya masih boleh menemuinya dengan
-            mencuba alamat satu demi satu. Apabila had dicapai, log pelayan
-            mungkin mencatat 8 aksara pertama daripada cincangan alamat IP
-            tersebut.
+            akaun atau log masuk. Laman web ini sendiri tidak menyimpan alamat
+            IP, tetapi sesiapa yang memiliki cincangannya masih boleh menemuinya
+            dengan mencuba alamat satu demi satu. Apabila had dicapai, log
+            pelayan mungkin mencatat 8 aksara pertama daripada cincangan alamat
+            IP tersebut.
           </p>
         </>
       ),
@@ -130,6 +136,8 @@ export const privacy: LegalWords = ({ Fact }) => ({
           <li>
             Daripada pelayar anda: nama pelayar dan sistem anda semasa log
             masuk, serta alamat IP yang disertakan dalam setiap permintaan.
+            Maklumat yang direkodkan dan dikira oleh perkhidmatan di hadapan
+            laman web juga datang daripada pelayar anda.
           </li>
           <li>
             Daripada RIPEstat, iaitu perkhidmatan data awam tentang alamat
@@ -160,8 +168,13 @@ export const privacy: LegalWords = ({ Fact }) => ({
             notis privasi ini atau terma penggunaan.
           </p>
           <p>
-            Kami tidak menggunakan data anda untuk iklan atau statistik pelawat,
-            dan kami tidak menjualnya.
+            Perkhidmatan di hadapan laman web menyampaikan halamannya. Bahagian
+            “Siapa yang dapat melihatnya” menerangkan perkara yang direkodkan
+            dan dikiranya, serta tujuannya.
+          </p>
+          <p>
+            Kami tidak menggunakan data anda untuk iklan, dan kami tidak
+            menjualnya.
           </p>
         </>
       ),
@@ -217,7 +230,7 @@ export const privacy: LegalWords = ({ Fact }) => ({
           </Pair>
           <Pair name="Perkhidmatan di hadapan laman web">
             Setiap permintaan ke laman web ini akan melalui perkhidmatan ini.
-            Catatan log: <Fact name="proxyLogs" />.
+            Syarikat dan catatan log: <Fact name="proxyLogs" />.
           </Pair>
           <Pair name="Google">
             E-mel antara anda dengan kami, tidak kira siapa yang menghantarnya
@@ -311,13 +324,12 @@ export const privacy: LegalWords = ({ Fact }) => ({
             pemilik akaun itu.
           </Pair>
           <Pair name="Log pelayan">
-            Tiada bilangan hari yang tetap bagi log laman web ini: baris paling
-            lama dibuang dahulu. Log pangkalan data laman web ini menyimpan
-            setiap baris selama kira-kira 11 minggu. Kedua-dua log ini tidak
-            mengandungi alamat e-mel, kata laluan atau alamat IP. Log tersebut
-            mungkin mencatat 8 aksara yang disebut di atas, bandar atau poskod
-            yang anda masukkan dua kali, serta nombor dalaman laman web ini bagi
-            akaun, nombor AS dan fail.
+            Log laman web ini menyimpan setiap baris selama kira-kira 5 minggu,
+            manakala log pangkalan datanya selama kira-kira 11 minggu. Kedua-dua
+            log ini tidak mengandungi alamat e-mel, kata laluan atau alamat IP.
+            Log tersebut mungkin mencatat 8 aksara yang disebut di atas, bandar
+            atau poskod yang anda masukkan dua kali, serta nombor dalaman laman
+            web ini bagi akaun, nombor AS dan fail.
           </Pair>
           <Pair name="Log perkhidmatan di hadapan laman web">
             <Fact name="proxyKeeps" />.
@@ -423,6 +435,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
             yang dipaparkan di halaman Overview. Maklumat ini kekal pada peranti
             anda, walaupun selepas anda log keluar. Pada halaman yang boleh
             dibaca tanpa log masuk, laman web ini tidak menetapkan kuki.
+            Perkhidmatan di hadapan laman web mungkin menetapkan kukinya
+            sendiri, dan “Siapa yang dapat melihatnya” menyatakan bila hal itu
+            berlaku.
           </p>
         </>
       ),

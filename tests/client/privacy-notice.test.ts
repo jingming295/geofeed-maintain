@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -19,17 +19,20 @@ import { defaultSessionLifetimes } from "../../src/modules/identity/application/
 import { feedHistoryLimit } from "../../src/modules/publication/domain/feed";
 
 /*
- * Epic 11, ticket 4: the privacy notice stays true. `stored` below says of every
- * column of the database which words of the English notice tell it, or why it is
- * nothing to tell. So this fails, and says where, when
+ * Epic 11, tickets 4 and 5: the privacy notice stays true. `stored` below says
+ * of every column of the database which words of the English notice tell it, or
+ * why it is nothing to tell. So this fails, and says where, when
  *   - a column is added that nobody has decided about,
  *   - the notice no longer has the words a column needs,
  *   - the notice tells of something the site does not keep,
  *   - the site writes to the browser at one place more or fewer,
- *   - our address moves away from Gmail, or to it, and the notice does not, or
- *   - a period changes in the code and not in the notice, or in the terms.
+ *   - our address moves away from Gmail, or to it, and the notice does not,
+ *   - a period changes in the code and not in the notice, or in the terms, or
+ *   - the server no longer does every day what the notice says it does.
  * What to do then is in docs/public-pages.md "数据库加了一列". That the other
- * languages say the same, part by part, is `public-pages.test.ts`.
+ * languages say the same, part by part, is `public-pages.test.ts`. What the
+ * notice says of the companies is not read here: it stands in the facts, and no
+ * test can tell whether it is true.
  */
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -455,6 +458,9 @@ const elsewhere: Record<string, Said[]> = {
     kept("The server’s own logs"),
   ],
   "the service in front of the site": [
+    what(
+      "What the service in front of the site logs and counts when someone visits",
+    ),
     kept("Logs of the service in front of the site"),
   ],
   "the daily backups": [kept("Backups")],
@@ -648,8 +654,6 @@ test("every number in the notice and in the terms is the one the code keeps to",
         ),
       ),
     );
-  const daily = (timer: string) =>
-    setIn(`deploy/${timer}.timer`, /^OnCalendar=(\*-\*-\*) /gm);
 
   const signIn = defaultSessionLifetimes.fullSeconds / day;
   const cleanUp =
@@ -669,10 +673,9 @@ test("every number in the notice and in the terms is the one the code keeps to",
     ) <=
       day * 1000,
   );
-  // Files go once a day, and only an hour after they were put out of service.
-  assert.equal(daily("geofeed-feed-gc"), "*-*-*");
+  // Files go once a day, as the next test has it, and only an hour after they
+  // were put out of service.
   const file = Math.ceil((day + defaultGraceSeconds) / day);
-  assert.equal(daily("geofeed-backup"), "*-*-*");
   assert.equal(swept("sessions"), swept("mfa_challenges"));
   assert.equal(swept("mail_outbox"), swept("identity_tokens"));
 
@@ -685,9 +688,10 @@ test("every number in the notice and in the terms is the one the code keeps to",
 
   const expected: [Said, number[]][] = [
     [what("the server’s own logs may note"), [characters]],
-    // The weeks until a line of the database's log is gone are the server's rule,
-    // not the code's: /etc/logrotate.d/postgresql-common, weekly, 10 old files.
-    [kept("The server’s own logs"), [characters, 11]],
+    // The weeks until a line is gone are the server's rule, not the code's: it
+    // begins a new file every week, and keeps 4 old ones of the site's log and 10
+    // of the database's.
+    [kept("The server’s own logs"), [characters, 5, 11]],
     [kept(unverified), [cleanUp, link]],
     [kept(removed), [cleanUp]],
     [says("ask", "Your account is suspended"), [cleanUp]],
@@ -740,3 +744,20 @@ test("every number in the notice and in the terms is the one the code keeps to",
     ],
   );
 });
+
+// How often the server does something is in its timers and not in the code. They
+// are this site's own: copies are kept beside the code but not in git, so a clone
+// from GitHub has none and leaves this test out.
+const timers = "deploy/server";
+test(
+  "the server clears old files away and makes a backup every day, as the notice has it",
+  { skip: !existsSync(join(root, timers)) && `there is no ${timers}/ here` },
+  () => {
+    for (const timer of ["geofeed-feed-gc", "geofeed-backup"])
+      assert.equal(
+        setIn(`${timers}/${timer}.timer`, /^OnCalendar=(\S+) /gm),
+        "*-*-*",
+        `${timer} no longer runs every day, so “Published files” or “Backups” in the notice is not true`,
+      );
+  },
+);

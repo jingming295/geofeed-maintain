@@ -24,7 +24,7 @@ export function LegalPage({
   language: PublicLanguage;
   origin: string;
   words: LegalWords;
-  /** The site's own, but for the tests that draw a page with none missing. */
+  /** The site's own, but for the tests that draw a page without some of them. */
   facts?: SiteFacts;
 }) {
   return (
