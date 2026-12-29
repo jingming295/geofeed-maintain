@@ -1175,7 +1175,12 @@ test("legal pages and site facts keep effective dates and numbers in lockstep ac
     () =>
       checkSiteFactParity({
         ...live,
-        noticeFrom: { ...live.noticeFrom!, ms: "29 Disember 2026" },
+        noticeFrom: {
+          ...live.noticeFrom!,
+          ms: live.noticeFrom!.ms.replace(/^\d+/, (d) =>
+            d === "1" ? "2" : "1",
+          ),
+        },
       }),
     /noticeFrom\.ms/,
   );
@@ -1183,7 +1188,12 @@ test("legal pages and site facts keep effective dates and numbers in lockstep ac
     () =>
       checkSiteFactParity({
         ...live,
-        termsFrom: { ...live.termsFrom!, zh: "2026 年 12 月 29 日" },
+        termsFrom: {
+          ...live.termsFrom!,
+          zh: live.termsFrom!.zh.replace(/\d+(?= 日)/, (d) =>
+            d === "1" ? "2" : "1",
+          ),
+        },
       }),
     /termsFrom\.zh/,
   );

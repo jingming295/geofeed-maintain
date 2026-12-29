@@ -76,9 +76,9 @@ export function siteFacts(): SiteFacts {
     email: "jingming295@gmail.com",
     sourceUrl: "https://github.com/jingming295/geofeed-maintain",
     noticeFrom: {
-      en: "28 December 2026",
-      zh: "2026 年 12 月 28 日",
-      ms: "28 Disember 2026",
+      en: "29 December 2026",
+      zh: "2026 年 12 月 29 日",
+      ms: "29 Disember 2026",
     },
     termsFrom: { en: "28 December 2026", zh: "2026 年 12 月 28 日" },
     mailCompany: {
