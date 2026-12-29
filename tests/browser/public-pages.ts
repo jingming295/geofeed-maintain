@@ -37,9 +37,9 @@
 // goes where it is pressed and stays there until the reader goes on, comes back
 // with Back, and folds up where there is no margin for it; without scripts and
 // with less motion, too. The privacy notice and the terms are read and measured
-// the same way: what nobody knows yet stands there marked, the notice in Malay is
-// offered under the date alone, and has the only header that takes two rows on a
-// phone. The register page: one more line while the pages are open, on that page
+// the same way: every public page has no missing-fact marks or placeholder text,
+// the notice in Malay is offered under the date alone, and has the only header
+// that takes two rows on a phone. The register page: one more line while the pages are open, on that page
 // and no other, with two links that open beside what has been typed and never
 // share a place under a finger. Signing in moves into the application without a
 // new document. A restart keeps the switch, and another configured origin is in every
@@ -791,6 +791,10 @@ const focusProbe = `(() => {
   return (at.getAttribute("aria-label") || at.innerText).replace(/\\s+/g, " ").trim() + " → " + (at.getAttribute("href") ?? at.tagName);
 })()`;
 
+const missingPlaceholders = [
+  ...new Set(Object.values(frames).map(({ legal }) => legal.missing)),
+];
+
 /*
  * What the probes below measure with, in pixels from the page's top left corner.
  * `fingers` finds what is hard to press: what a finger hits on less than 44px,
@@ -841,14 +845,20 @@ const measuring = `
     words.selectNodeContents(links[0]);
     return { name: box(name), links: box(nav), words: words.getBoundingClientRect().x, lines: links.map(linesOf) };
   };
-  const ground = () => ({
-    header: header(),
-    sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    beyond: all("body *").filter((el) => inUse(el) && !el.closest('[aria-hidden="true"]') && box(el).right > innerWidth + 0.5 && !el.closest(".overflow-x-auto")).length,
-    dark: document.documentElement.classList.contains("dark"),
-    paper: getComputedStyle(document.body).backgroundColor,
-    footer: [...document.querySelector("footer > div").children].map(box),
-  });
+  const missingPlaceholders = ${JSON.stringify(missingPlaceholders)};
+  const ground = () => {
+    const bodyText = document.body.innerText.toLowerCase();
+    return {
+      header: header(),
+      sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      beyond: all("body *").filter((el) => inUse(el) && !el.closest('[aria-hidden="true"]') && box(el).right > innerWidth + 0.5 && !el.closest(".overflow-x-auto")).length,
+      dark: document.documentElement.classList.contains("dark"),
+      paper: getComputedStyle(document.body).backgroundColor,
+      footer: [...document.querySelector("footer > div").children].map(box),
+      missingMarks: all("[data-missing-fact]").map((el) => el.getAttribute("data-missing-fact") + ":" + el.textContent.trim()),
+      placeholders: missingPlaceholders.filter((word) => bodyText.includes(word.toLowerCase())),
+    };
+  };
 `;
 /** What they say of every page. */
 type Ground = {
@@ -859,6 +869,8 @@ type Ground = {
   dark: boolean;
   paper: string;
   footer: Box[];
+  missingMarks: string[];
+  placeholders: string[];
   small: string[];
   crowded: string[];
 };
@@ -958,8 +970,8 @@ type Measures = Ground & {
 
 /*
  * An article's measures: the way back, the title, the opening, the date, the
- * contents in the margin or folded up, the headings, each pair of a table, what
- * is still missing, and what does not fit where it is.
+ * contents in the margin or folded up, the headings, each pair of a table, and
+ * what does not fit where it is.
  */
 const articleProbe = `(() => {
   ${measuring}
@@ -1011,10 +1023,6 @@ const articleProbe = `(() => {
     pairs: all("dl > div", article).map((row) => [...row.children].map(box)),
     signUp: signUp && box(signUp),
     guides: all('[aria-labelledby="next"] li', article).map(box),
-    marks: all(".border-dashed", article).map((el) => {
-      const { borderBottomWidth, borderBottomStyle } = getComputedStyle(el);
-      return [el.textContent, linesOf(el), borderBottomWidth, borderBottomStyle].join();
-    }),
     torn: torn.map((el) => el.textContent),
     cut: [...cut, ...alone].map((el) => el.textContent),
   };
@@ -1035,8 +1043,6 @@ type ArticleMeasures = Ground & {
   pairs: Box[][];
   signUp: Box | null;
   guides: Box[];
-  /** What says that a fact is missing, on how many lines, and the line under it. */
-  marks: string[];
   torn: string[];
   cut: string[];
 };
@@ -3528,6 +3534,10 @@ async function main() {
                   ),
                   "44px to press on a phone, and no two links share a place":
                     !phone || (m.small.length === 0 && m.crowded.length === 0),
+                  "no missing-fact marks or placeholder text": [m, other].every(
+                    ({ missingMarks, placeholders }) =>
+                      missingMarks.length === 0 && placeholders.length === 0,
+                  ),
                   "the device's theme": m.dark === dark,
                   "every word 4.5:1 on its ground, every block's edge 3:1":
                     written.length > 80 &&
@@ -3627,17 +3637,7 @@ async function main() {
             page.evaluate(
               `void (document.querySelector("main details").open = ${open})`,
             );
-          const { date, sections: entries } = articleOf(id, language);
-          const missing = [
-            ...renderToStaticMarkup(
-              createElement(
-                Fragment,
-                null,
-                date,
-                ...entries.map(({ body }) => body),
-              ),
-            ).matchAll(/border-dashed[^>]*>([^<]+)</g),
-          ].map(([, words]) => `${decoded(words)},1,1px,dashed`);
+          const { sections: entries } = articleOf(id, language);
           const m = await measure();
           await fold(true);
           const unfolded = await measure();
@@ -3718,10 +3718,10 @@ async function main() {
               m.guides.every(
                 (each, i) => i === 0 || near(each.y, m.guides[i - 1].bottom),
               ),
-            "what is still missing says so, on one line and with a line under it":
-              everyMeasure.every(
-                ({ marks }) => marks.join() === missing.join(),
-              ),
+            "no missing-fact marks or placeholder text": everyMeasure.every(
+              ({ missingMarks, placeholders }) =>
+                missingMarks.length === 0 && placeholders.length === 0,
+            ),
             "the header: one row, or two on a phone with a third language":
               everyMeasure.every(({ header }) =>
                 headerStands(header, id, language, width),

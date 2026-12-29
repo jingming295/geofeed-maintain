@@ -11,10 +11,13 @@ export const factIn = (facts: SiteFacts, language: PublicLanguage) =>
   function Fact({ name }: { name: OpenFact }) {
     const known: Partial<Record<PublicLanguage, string>> | null = facts[name];
     const fact = known?.[language];
-    return fact ? (
+    return fact?.trim() ? (
       <span>{fact}</span>
     ) : (
-      <span className="whitespace-nowrap border-b border-dashed border-muted-foreground text-muted-foreground">
+      <span
+        data-missing-fact={name}
+        className="whitespace-nowrap border-b border-dashed border-muted-foreground text-muted-foreground"
+      >
         {frames[language].legal.missing}
       </span>
     );

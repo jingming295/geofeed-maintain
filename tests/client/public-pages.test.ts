@@ -15,6 +15,7 @@ import {
 } from "../../src/components/app/public-pages-settings-view";
 import { RegisterNote } from "../../src/components/identity/register-note";
 import type { Article, Source } from "../../src/components/public/article";
+import { factIn } from "../../src/components/public/fact";
 import { GuidePage } from "../../src/components/public/guides";
 import { HomePage } from "../../src/components/public/home";
 import { LegalPage } from "../../src/components/public/legal";
@@ -209,6 +210,115 @@ const tags = (html: string, name: string) =>
       ),
   );
 const textOf = (html: string) => html.replace(/<[^>]+>/g, "");
+const decodeEntities = (text: string) =>
+  text
+    .replace(/&#x([\da-f]+);/gi, (_, hex: string) =>
+      String.fromCodePoint(parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(
+      /&(quot|apos|lt|gt|amp);/g,
+      (_, name: string) =>
+        ({ quot: '"', apos: "'", lt: "<", gt: ">", amp: "&" })[name]!,
+    );
+const plain = (html: string) => decodeEntities(textOf(html));
+const numberSet = (text: string) =>
+  [
+    ...new Set(
+      [...text.matchAll(/(?<![A-Za-z0-9_])\d+(?![A-Za-z0-9_])/g)].map(([n]) =>
+        Number(n),
+      ),
+    ),
+  ].sort((a, b) => a - b);
+
+const monthsByLanguage: Record<"en" | "ms", readonly string[]> = {
+  en: [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ],
+  ms: [
+    "Januari",
+    "Februari",
+    "Mac",
+    "April",
+    "Mei",
+    "Jun",
+    "Julai",
+    "Ogos",
+    "September",
+    "Oktober",
+    "November",
+    "Disember",
+  ],
+};
+
+/**
+ * Extracts and validates a real calendar day in `en`, `zh`, or `ms`, returning
+ * `YYYY-MM-DD`. Rejects invalid dates (such as 31 February) and wrong-language
+ * month names.
+ */
+function parseDay(language: PublicLanguage, text: string): string {
+  let year: number;
+  let month: number;
+  let day: number;
+  if (language === "zh") {
+    const match = /(\d{4}) 年 (\d{1,2}) 月 (\d{1,2}) 日/.exec(text);
+    assert.ok(match, `unrecognized zh calendar date: ${text}`);
+    [, year, month, day] = [match[0], +match[1], +match[2], +match[3]];
+  } else {
+    const match = /\b(\d{1,2}) ([A-Z][a-z]+) (\d{4})\b/.exec(text);
+    assert.ok(match, `unrecognized ${language} calendar date: ${text}`);
+    const index = monthsByLanguage[language].indexOf(match[2]);
+    assert.ok(
+      index !== -1,
+      `unknown ${language} month "${match[2]}" in: ${text}`,
+    );
+    day = +match[1];
+    month = index + 1;
+    year = +match[3];
+  }
+  assert.ok(
+    month >= 1 && month <= 12 && day >= 1 && day <= 31,
+    `out-of-range ${language} calendar date: ${text}`,
+  );
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  assert.ok(
+    parsed.getUTCFullYear() === year &&
+      parsed.getUTCMonth() === month - 1 &&
+      parsed.getUTCDate() === day,
+    `invalid ${language} calendar date: ${text}`,
+  );
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function sectionBlocks(label: string, html: string) {
+  const blocks = [
+    ...html.matchAll(
+      /<(p|li)\b[^>]*>([\s\S]*?)<\/\1>|<dt\b[^>]*>([\s\S]*?)<\/dt><dd\b[^>]*>([\s\S]*?)<\/dd>/g,
+    ),
+  ].map(([, tag, alone, term, desc]) =>
+    term === undefined
+      ? { kind: tag, name: "", text: plain(alone) }
+      : { kind: "dt+dd", name: plain(term), text: plain(desc) },
+  );
+  // No words in the section sit outside p, li, or dt+dd blocks.
+  assert.equal(
+    blocks.map(({ name, text }) => name + text).join(""),
+    plain(html),
+    label,
+  );
+  return blocks;
+}
 const headings = (html: string) =>
   [...html.matchAll(/<h([1-6])\b([^>]*)>([\s\S]*?)<\/h\1>/g)].map(
     ([, level, attributes, inside]) => ({
@@ -765,17 +875,6 @@ test("a guide's facts: from the organizations themselves, and compared with them
   // Whoever adds a source from anywhere else has to say here why it counts.
   const official =
     /(^|\.)(rfc-editor\.org|iana\.org|ripe\.net|apnic\.net|arin\.net|lacnic\.net|registro\.br|afrinic\.net|cloudflare\.com|google\.com|maxmind\.com|ipinfo\.io|shopify\.com|netflix\.com|stripe\.com|gov\.uk)$/;
-  const day: Record<LanguageOf<GuideId>, (date: string) => string> = {
-    en: (date) => /\d+ [A-Z][a-z]+ \d{4}/.exec(date)?.[0] ?? date,
-    zh: (date) => {
-      const [, year, month, day] =
-        /(\d+) 年 (\d+) 月 (\d+) 日/.exec(date) ?? [];
-      return new Date(Date.UTC(+year, +month - 1, +day)).toLocaleDateString(
-        "en-GB",
-        { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" },
-      );
-    },
-  };
   for (const id of guideIds) {
     const versions = everyArticle.filter((article) => article.id === id);
     const days = versions.map(({ language, date, sections, sources }) => {
@@ -796,11 +895,30 @@ test("a guide's facts: from the organizations themselves, and compared with them
         assert.equal(protocol, "https:", `${label}: ${href}`);
         assert.match(host, official, label);
       }
-      return day[language as LanguageOf<GuideId>](date);
+      return parseDay(language, plain(date));
     });
-    assert.match(days[0], /^\d+ [A-Z][a-z]+ \d{4}$/, id);
+    assert.match(days[0], /^\d{4}-\d{2}-\d{2}$/, id);
     assert.equal(new Set(days).size, 1, `${id}: ${days.join(", ")}`);
   }
+
+  // Parser validation: leap days work; impossible dates and wrong-language
+  // month names are rejected.
+  assert.equal(parseDay("en", "29 February 2028"), "2028-02-29");
+  assert.equal(parseDay("zh", "2028 年 2 月 29 日"), "2028-02-29");
+  assert.equal(parseDay("ms", "29 Februari 2028"), "2028-02-29");
+  for (const [language, bad] of [
+    ["en", "29 February 2026"],
+    ["en", "31 April 2026"],
+    ["en", "28 Disember 2026"],
+    ["zh", "2026 年 2 月 31 日"],
+    ["zh", "2026 年 13 月 1 日"],
+    ["ms", "28 December 2026"],
+    ["ms", "30 Februari 2026"],
+  ] as const)
+    assert.throws(
+      () => parseDay(language, bad),
+      `expected parseDay(${language}, "${bad}") to fail`,
+    );
 });
 
 test("examples use only the numbers, blocks and names kept for examples", () => {
@@ -834,20 +952,182 @@ const pageOf: Record<OpenFact, LegalId> = {
   proxyKeeps: "privacy",
 };
 const openFacts = Object.keys(pageOf) as OpenFact[];
+const dateFacts = new Set<OpenFact>(["noticeFrom", "termsFrom"]);
 /** The site's facts where nobody knows any of those. */
 const nobodyKnows: SiteFacts = {
   ...siteFacts(),
   ...Object.fromEntries(openFacts.map((name) => [name, null])),
 };
-/** The names of what is `null` in there. */
+/** A synthetic fixture where every open fact is filled in every language of its page. */
+const allKnown: SiteFacts = {
+  ...siteFacts(),
+  ...(Object.fromEntries(
+    openFacts.map((name) => [
+      name,
+      Object.fromEntries(
+        pageVersions(pageOf[name]).map(({ language }) => [
+          language,
+          `${name} in ${language}`,
+        ]),
+      ),
+    ]),
+  ) as Pick<SiteFacts, OpenFact>),
+};
+/** The names of what is `null`, `undefined`, or blank whitespace in there. */
 const missing = (value: unknown, name = ""): string[] =>
-  value === null
+  value === null ||
+  value === undefined ||
+  (typeof value === "string" && value.trim() === "")
     ? [name]
     : typeof value === "object"
       ? Object.entries(value as object).flatMap(([key, each]) =>
           missing(each, name ? `${name}.${key}` : key),
         )
       : [];
+const sameMissingList = (
+  actual: readonly string[],
+  expected: readonly string[],
+) => assert.deepEqual([...actual].sort(), [...expected].sort());
+const escapeRegExp = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const missingMarkPattern = (missingText: string) =>
+  new RegExp(
+    `<span\\b(?=[^>]*\\bdata-missing-fact="([^"]+)")(?=[^>]*\\bborder-dashed\\b)[^>]*>${escapeRegExp(missingText)}</span>`,
+    "g",
+  );
+const spacedDoublePeriod = /.{0,40}[.。]\s*[.。]/g;
+
+function factPunctuationIssues(facts: SiteFacts): string[] {
+  const issues: string[] = [];
+  for (const name of openFacts) {
+    const known: Partial<Record<PublicLanguage, string>> | null = facts[name];
+    if (!known) continue;
+    for (const [language, value] of Object.entries(known)) {
+      if (value === undefined || value.trim() === "") continue;
+      const where = `${name}.${language}`;
+      if (value !== value.trim())
+        issues.push(`${where}: has leading or trailing whitespace`);
+      const trimmed = value.trim();
+      if (name === "leavesMalaysia") {
+        const stop = language === "zh" ? "。" : ".";
+        if (!trimmed.endsWith(stop))
+          issues.push(`${where}: whole paragraph must end with "${stop}"`);
+        else if (/[.。]\s*[.。]$/.test(trimmed))
+          issues.push(`${where}: ends with a double period`);
+      } else if (/[.。]$/.test(trimmed)) {
+        issues.push(
+          `${where}: must not end with a period (the surrounding sentence ends it)`,
+        );
+      }
+    }
+  }
+  return issues;
+}
+
+function checkLegalCrossLanguageParity(
+  id: LegalId,
+  wordsByLang: Partial<Record<PublicLanguage, LegalWords>>,
+  facts: SiteFacts,
+) {
+  const rendered = pageVersions(id).map(({ language }) => {
+    const article = wordsByLang[language]!({
+      Fact: factIn(facts, language),
+      privacy: pageUrl(origin, "privacy", language),
+    });
+    return {
+      language,
+      lead: article.lead,
+      date: plain(renderToStaticMarkup(article.date)),
+      sections: article.sections.map(({ id: sectionId, heading, body }) => ({
+        id: sectionId,
+        heading,
+        blocks: sectionBlocks(
+          `${id}.${sectionId} (${language})`,
+          renderToStaticMarkup(body),
+        ),
+      })),
+    };
+  });
+  const base = rendered[0];
+  const dateFact = id === "privacy" ? "noticeFrom" : "termsFrom";
+  const dateKnown =
+    facts[dateFact] !== null && missing(facts[dateFact]).length === 0;
+  const baseDay = dateKnown ? parseDay(base.language, base.date) : null;
+
+  for (const other of rendered.slice(1)) {
+    if (baseDay !== null) {
+      const otherDay = parseDay(other.language, other.date);
+      assert.equal(
+        otherDay,
+        baseDay,
+        `${id}: effective date in ${other.language} (${otherDay}) differs from ${base.language} (${baseDay})`,
+      );
+    }
+    assert.deepEqual(
+      numberSet(other.lead),
+      numberSet(base.lead),
+      `${id}.lead: numbers in ${other.language} differ from ${base.language}`,
+    );
+    assert.equal(
+      other.sections.length,
+      base.sections.length,
+      `${id}: section count in ${other.language} differs from ${base.language}`,
+    );
+    other.sections.forEach((section, s) => {
+      const baseSection = base.sections[s];
+      assert.equal(section.id, baseSection.id, `${id} (${other.language})`);
+      assert.deepEqual(
+        numberSet(section.heading),
+        numberSet(baseSection.heading),
+        `${id}.${section.id} heading: numbers in ${other.language} differ from ${base.language}`,
+      );
+      assert.equal(
+        section.blocks.length,
+        baseSection.blocks.length,
+        `${id}.${section.id}: block count in ${other.language} differs from ${base.language}`,
+      );
+      section.blocks.forEach((block, b) => {
+        const baseBlock = baseSection.blocks[b];
+        assert.deepEqual(
+          numberSet(`${block.name} ${block.text}`),
+          numberSet(`${baseBlock.name} ${baseBlock.text}`),
+          `${id}.${section.id} block #${b + 1} (${block.kind}, ${other.language}): numbers differ from ${base.language}`,
+        );
+      });
+    });
+  }
+}
+
+function checkSiteFactParity(facts: SiteFacts) {
+  for (const name of openFacts) {
+    const known: Partial<Record<PublicLanguage, string>> | null = facts[name];
+    if (!known || missing(known).length > 0) continue;
+    const versions = pageVersions(pageOf[name]).map(({ language }) => ({
+      language,
+      value: known[language]!,
+    }));
+    const base = versions[0];
+    if (dateFacts.has(name)) {
+      const baseDay = parseDay(base.language, base.value);
+      for (const other of versions.slice(1)) {
+        const otherDay = parseDay(other.language, other.value);
+        assert.equal(
+          otherDay,
+          baseDay,
+          `${name}.${other.language}: date (${otherDay}) differs from ${name}.${base.language} (${baseDay})`,
+        );
+      }
+    } else {
+      const baseNumbers = numberSet(base.value);
+      for (const other of versions.slice(1))
+        assert.deepEqual(
+          numberSet(other.value),
+          baseNumbers,
+          `${name}.${other.language}: numbers differ from ${name}.${base.language}`,
+        );
+    }
+  }
+}
 // Every legal page with the site's own facts, the names of the facts it tells in
 // the order it tells them, and the same page with other facts.
 const legalPages = everyArticle.flatMap(
@@ -875,16 +1155,195 @@ const legalPages = everyArticle.flatMap(
 const shown = (name: OpenFact, language: PublicLanguage) => {
   const known: Partial<Record<PublicLanguage, string>> | null =
     siteFacts()[name];
-  return known
-    ? renderToStaticMarkup(React.createElement("span", null, known[language]))
+  const fact = known?.[language];
+  return fact?.trim()
+    ? renderToStaticMarkup(React.createElement("span", null, fact))
     : null;
 };
 
-test("who runs the site: every fact is known, and its page says it once in each of its languages", () => {
+test("legal pages and site facts keep effective dates and numbers in lockstep across every language", () => {
+  const live = siteFacts();
+  checkSiteFactParity(live);
+  for (const id of legalIds)
+    checkLegalCrossLanguageParity(id, legalWords[id], live);
+
+  // Verify parity guards catch single-language date drift, third-party
+  // retention drift, and same-section block number swaps.
+  assert.throws(
+    () =>
+      checkSiteFactParity({
+        ...live,
+        noticeFrom: { ...live.noticeFrom!, ms: "29 Disember 2026" },
+      }),
+    /noticeFrom\.ms/,
+  );
+  assert.throws(
+    () =>
+      checkSiteFactParity({
+        ...live,
+        termsFrom: { ...live.termsFrom!, zh: "2026 年 12 月 29 日" },
+      }),
+    /termsFrom\.zh/,
+  );
+  assert.throws(
+    () =>
+      checkSiteFactParity({
+        ...live,
+        proxyKeeps: {
+          ...live.proxyKeeps!,
+          ms: live.proxyKeeps!.ms.replace("31", "30"),
+        },
+      }),
+    /proxyKeeps\.ms/,
+  );
+  const replaceFirstText = (
+    node: React.ReactNode,
+    pattern: RegExp,
+    replacement: string,
+    done = { hit: false },
+  ): React.ReactNode => {
+    if (done.hit) return node;
+    if (typeof node === "string") {
+      if (!pattern.test(node)) return node;
+      done.hit = true;
+      return node.replace(pattern, replacement);
+    }
+    if (Array.isArray(node))
+      return node.map((child) =>
+        replaceFirstText(child, pattern, replacement, done),
+      );
+    if (
+      React.isValidElement<{ children?: React.ReactNode }>(node) &&
+      node.props.children !== undefined
+    ) {
+      return React.cloneElement(
+        node,
+        undefined,
+        replaceFirstText(node.props.children, pattern, replacement, done),
+      );
+    }
+    return node;
+  };
+  const replaceFirstInElement = (
+    element: ReactElement,
+    pattern: RegExp,
+    replacement: string,
+    done = { hit: false },
+  ): ReactElement =>
+    replaceFirstText(element, pattern, replacement, done) as ReactElement;
+  // Same-section number swap (30 -> 14 inside `keep`, where 14 already appears
+  // in Backups) keeps block counts identical and must still fail per-block.
+  assert.throws(
+    () =>
+      checkLegalCrossLanguageParity(
+        "privacy",
+        {
+          ...legalWords.privacy,
+          zh: (props) => {
+            const article = chinesePrivacy(props);
+            const done = { hit: false };
+            const sections = article.sections.map((section) =>
+              section.id === "keep"
+                ? {
+                    ...section,
+                    body: replaceFirstInElement(
+                      section.body as ReactElement,
+                      /注册满 30/,
+                      "注册满 14",
+                      done,
+                    ),
+                  }
+                : section,
+            );
+            assert.ok(
+              done.hit,
+              "expected test fixture to mutate zh keep 30->14",
+            );
+            return { ...article, sections };
+          },
+        },
+        live,
+      ),
+    /privacy\.keep block #\d+ \(dt\+dd, zh\): numbers differ/,
+  );
+  // Single-language server-log week drift (5 -> 6 in zh) fails per-block.
+  assert.throws(
+    () =>
+      checkLegalCrossLanguageParity(
+        "privacy",
+        {
+          ...legalWords.privacy,
+          zh: (props) => {
+            const article = chinesePrivacy(props);
+            const done = { hit: false };
+            const sections = article.sections.map((section) =>
+              section.id === "keep"
+                ? {
+                    ...section,
+                    body: replaceFirstInElement(
+                      section.body as ReactElement,
+                      /大约留 5 周/,
+                      "大约留 6 周",
+                      done,
+                    ),
+                  }
+                : section,
+            );
+            assert.ok(done.hit, "expected test fixture to mutate zh log 5->6");
+            return { ...article, sections };
+          },
+        },
+        live,
+      ),
+    /privacy\.keep block #\d+ \(dt\+dd, zh\): numbers differ/,
+  );
+  // Heading and lead number drift fail with clear labels.
+  assert.throws(
+    () =>
+      checkLegalCrossLanguageParity(
+        "privacy",
+        {
+          ...legalWords.privacy,
+          ms: (props) => {
+            const article = malayPrivacy(props);
+            return {
+              ...article,
+              sections: article.sections.map((section) =>
+                section.id === "age"
+                  ? { ...section, heading: section.heading.replace("18", "21") }
+                  : section,
+              ),
+            };
+          },
+        },
+        live,
+      ),
+    /privacy\.age heading: numbers in ms differ/,
+  );
+  assert.throws(
+    () =>
+      checkLegalCrossLanguageParity(
+        "terms",
+        {
+          ...legalWords.terms,
+          zh: (props) => ({
+            ...chineseTerms(props),
+            lead: `${chineseTerms(props).lead}（99）`,
+          }),
+        },
+        live,
+      ),
+    /terms\.lead: numbers in zh differ/,
+  );
+});
+
+test("who runs the site: every fact is known, well-punctuated, and its page says it once in each of its languages", () => {
   // A fact that is `null` is named here until somebody fills it in: what is
   // still to find out before strangers may read the pages (docs/public-pages.md).
   const unknown: string[] = [];
-  assert.deepEqual(missing(siteFacts()), unknown);
+  const live = siteFacts();
+  sameMissingList(missing(live), unknown);
+  assert.deepEqual(factPunctuationIssues(live), []);
   for (const { label, id, language, html, told } of legalPages) {
     assert.deepEqual(
       [...told].sort(),
@@ -896,53 +1355,207 @@ test("who runs the site: every fact is known, and its page says it once in each 
         unknown.includes(name) || html.includes(shown(name, language)!),
         `${label}: ${name}`,
       );
+    const mark = missingMarkPattern(frames[language].legal.missing);
     assert.equal(
-      [...html.matchAll(/border-dashed/g)].length,
+      [...html.matchAll(mark)].length,
       told.filter((name) => unknown.includes(name)).length,
       label,
     );
-    // The sentence around a fact ends it, so the fact itself has no last stop.
-    assert.deepEqual(textOf(html).match(/.{0,40}[.。]{2}/g), null, label);
+    if (unknown.length === 0)
+      assert.doesNotMatch(html, /\bdata-missing-fact=/, label);
+    // The sentence around a fact ends it, so no adjacent or spaced double stop appears.
+    assert.deepEqual(plain(html).match(spacedDoublePeriod), null, label);
   }
-  // Nothing else has facts of this kind to tell.
+  // Nothing else has missing-fact marks (decorative border-dashed is ignored).
   for (const { id, language, html } of everyPage)
     if (!isLegal(id))
-      assert.doesNotMatch(html, /border-dashed/, `${id} in ${language}`);
+      assert.doesNotMatch(html, /\bdata-missing-fact=/, `${id} in ${language}`);
 });
 
-test("a fact nobody knows again: every language of its page marks it, and nothing else on the page is different", () => {
-  // The list above would have to name each of them.
-  assert.deepEqual(missing(nobodyKnows).sort(), [...openFacts].sort());
-  for (const { label, language, html, told, page } of legalPages) {
-    const mark = new RegExp(
-      `<span class="[^"]*border-dashed[^"]*">${frames[language].legal.missing}</span>`,
-      "g",
+test("blank facts, punctuation mistakes, decorative dashed borders, regex metacharacters and reordered unknown lists are handled safely", () => {
+  const live = siteFacts();
+  // Whitespace-only strings are flagged by missing() and rendered as marked gaps.
+  for (const blank of ["", "   ", "\t\n"]) {
+    const withBlank: SiteFacts = {
+      ...live,
+      serverCompany: { en: blank, zh: "UpCloud", ms: "UpCloud" },
+    };
+    assert.deepEqual(missing(withBlank), ["serverCompany.en"]);
+    const rendered = renderToStaticMarkup(
+      React.createElement(factIn(withBlank, "en"), { name: "serverCompany" }),
     );
+    const mark = missingMarkPattern(frames.en.legal.missing);
+    assert.deepEqual(
+      [...rendered.matchAll(mark)].map(([, name]) => name),
+      ["serverCompany"],
+    );
+  }
+  // Non-blank text with outer whitespace renders verbatim and is caught by trim/punctuation rules.
+  const padded: SiteFacts = {
+    ...live,
+    serverCompany: { en: "UpCloud. ", zh: "UpCloud", ms: "UpCloud" },
+  };
+  assert.equal(
+    renderToStaticMarkup(
+      React.createElement(factIn(padded, "en"), { name: "serverCompany" }),
+    ),
+    "<span>UpCloud. </span>",
+  );
+  assert.ok(
+    factPunctuationIssues(padded).some((msg) =>
+      msg.startsWith("serverCompany.en: has leading or trailing whitespace"),
+    ),
+  );
+  assert.ok(
+    factPunctuationIssues(padded).some((msg) =>
+      msg.startsWith("serverCompany.en: must not end with a period"),
+    ),
+  );
+  const paddedPrivacy = legalPages
+    .find(({ label }) => label === "privacy in en")!
+    .page(padded);
+  assert.notEqual(plain(paddedPrivacy).match(spacedDoublePeriod), null);
+
+  // Missing trailing period on leavesMalaysia or extra period on non-paragraph facts are caught.
+  assert.equal(
+    factPunctuationIssues({
+      ...live,
+      leavesMalaysia: { en: "Yes", zh: "会", ms: "Ya" },
+    }).length,
+    3,
+  );
+  assert.equal(
+    factPunctuationIssues({
+      ...live,
+      serverCountry: { en: "Singapore.", zh: "新加坡。", ms: "Singapura." },
+    }).length,
+    3,
+  );
+
+  // Order-independent comparison of unknown lists.
+  const partial: SiteFacts = { ...live, proxyKeeps: null, mailCompany: null };
+  assert.doesNotThrow(() =>
+    sameMissingList(missing(partial), ["mailCompany", "proxyKeeps"]),
+  );
+  assert.doesNotThrow(() =>
+    sameMissingList(missing(partial), ["proxyKeeps", "mailCompany"]),
+  );
+
+  // Decorative border-dashed elements without data-missing-fact are never matched.
+  const decorative =
+    '<div class="border border-dashed">box</div><span class="border-dashed">To be added</span>';
+  assert.deepEqual(
+    [...decorative.matchAll(missingMarkPattern("To be added"))],
+    [],
+  );
+
+  // Placeholder text containing regex metacharacters is matched literally.
+  const meta = "[TBD] (pending) $1.00 + ?*";
+  const metaPattern = missingMarkPattern(meta);
+  assert.deepEqual(
+    [
+      ...`<span data-missing-fact="proxyLogs" class="border-dashed">${meta}</span>`.matchAll(
+        metaPattern,
+      ),
+    ].map(([, name]) => name),
+    ["proxyLogs"],
+  );
+  assert.deepEqual(
+    [
+      ...'<span data-missing-fact="proxyLogs" class="border-dashed">T pending 100</span>'.matchAll(
+        metaPattern,
+      ),
+    ],
+    [],
+  );
+});
+
+test("every legal page renders identically slot-for-slot across all-unknown, all-known and live facts", () => {
+  // The list above would have to name each of them; allKnown leaves none missing.
+  sameMissingList(missing(nobodyKnows), openFacts);
+  assert.deepEqual(missing(allKnown), []);
+  for (const { label, language, html, told, page } of legalPages) {
+    const mark = missingMarkPattern(frames[language].legal.missing);
     const bare = page(nobodyKnows);
-    assert.equal([...bare.matchAll(mark)].length, told.length, label);
-    // With what is known put in place of its mark, it is the page there is.
-    const names = told.values();
+    assert.deepEqual(
+      [...bare.matchAll(mark)].map(([, name]) => name),
+      told,
+      label,
+    );
+    // Synthetic allKnown fixture verifies every slot is replaced with zero marks left.
+    const known = page(allKnown);
+    assert.doesNotMatch(known, /\bdata-missing-fact=/, label);
     assert.equal(
-      bare.replace(mark, (gap) => shown(names.next().value!, language) ?? gap),
+      bare.replace(
+        mark,
+        (_, name: string) => `<span>${name} in ${language}</span>`,
+      ),
+      known,
+      label,
+    );
+    // With live facts put in place of each mark, it matches the page there is.
+    assert.equal(
+      bare.replace(
+        mark,
+        (gap, name: string) => shown(name as OpenFact, language) ?? gap,
+      ),
       html,
       label,
     );
   }
 });
 
-test("a fact with a language left out does not compile, and that language would mark it", () => {
+test("every open fact with a language left out does not compile, and that language marks it", () => {
   const half: SiteFacts = {
     ...nobodyKnows,
-    // @ts-expect-error -- the notice is there in Malay too
-    mailCompany: { en: "One", zh: "One" },
-    // @ts-expect-error -- and the terms in Chinese
+    // @ts-expect-error -- noticeFrom is also shown on the Malay notice
+    noticeFrom: { en: "One", zh: "One" },
+    // @ts-expect-error -- termsFrom is also shown on the Chinese terms
     termsFrom: { en: "One" },
+    // @ts-expect-error -- mailCompany is also shown on the Malay notice
+    mailCompany: { en: "One", zh: "One" },
+    // @ts-expect-error -- serverCompany is also shown on the Malay notice
+    serverCompany: { en: "One", zh: "One" },
+    // @ts-expect-error -- serverCountry is also shown on the Malay notice
+    serverCountry: { en: "One", zh: "One" },
+    // @ts-expect-error -- leavesMalaysia is also shown on the Malay notice
+    leavesMalaysia: { en: "One", zh: "One" },
+    // @ts-expect-error -- proxyLogs is also shown on the Malay notice
+    proxyLogs: { en: "One", zh: "One" },
+    // @ts-expect-error -- proxyKeeps is also shown on the Malay notice
+    proxyKeeps: { en: "One", zh: "One" },
   };
   assert.deepEqual(
     legalPages
       .filter(({ page }) => page(half) === page(nobodyKnows))
       .map(({ label }) => label),
     ["privacy in ms", "terms in zh"],
+  );
+  // Missing English or Chinese is also rejected by the type checker.
+  const otherMissing: SiteFacts = {
+    ...nobodyKnows,
+    // @ts-expect-error -- privacy facts require English too
+    noticeFrom: { zh: "One", ms: "One" },
+    // @ts-expect-error -- privacy facts require Chinese too
+    mailCompany: { en: "One", ms: "One" },
+    // @ts-expect-error -- termsFrom requires English too
+    termsFrom: { zh: "One" },
+  };
+  assert.match(
+    legalPages
+      .find(({ label }) => label === "privacy in en")!
+      .page(otherMissing),
+    /\bdata-missing-fact="noticeFrom"/,
+  );
+  assert.match(
+    legalPages
+      .find(({ label }) => label === "privacy in zh")!
+      .page(otherMissing),
+    /\bdata-missing-fact="mailCompany"/,
+  );
+  assert.match(
+    legalPages.find(({ label }) => label === "terms in en")!.page(otherMissing),
+    /\bdata-missing-fact="termsFrom"/,
   );
 });
 

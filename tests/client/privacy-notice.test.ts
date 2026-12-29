@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -7,9 +15,14 @@ import { is } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { factIn } from "../../src/components/public/fact";
 import { privacy } from "../../src/content/privacy.en";
+import { privacy as malayPrivacy } from "../../src/content/privacy.ms";
+import { privacy as chinesePrivacy } from "../../src/content/privacy.zh";
+import type { LanguageOf } from "../../src/content/public-pages";
 import { siteFacts } from "../../src/content/site-facts";
 import { terms } from "../../src/content/terms.en";
+import type { LegalWords } from "../../src/content/words";
 import { defaultGraceSeconds } from "../../src/infra/backup/collect";
 import { defaultBackupKeep } from "../../src/infra/backup/prune";
 import * as schema from "../../src/infra/db/schema";
@@ -461,7 +474,16 @@ const elsewhere: Record<string, Said[]> = {
     what(
       "What the service in front of the site logs and counts when someone visits",
     ),
+    says(
+      "from",
+      "What the service in front of the site logs and counts comes from your browser too",
+    ),
+    says("for", "The service in front of the site delivers its pages"),
     kept("Logs of the service in front of the site"),
+    says(
+      "cookie",
+      "The service in front of the site may set a cookie of its own",
+    ),
   ],
   "the daily backups": [kept("Backups")],
 };
@@ -745,6 +767,514 @@ test("every number in the notice and in the terms is the one the code keeps to",
   );
 });
 
+type PrivacyLanguage = LanguageOf<"privacy">;
+const privacyByLanguage: Record<PrivacyLanguage, LegalWords> = {
+  en: privacy,
+  zh: chinesePrivacy,
+  ms: malayPrivacy,
+};
+const compact = (text: string) => text.replace(/\s+/g, " ").trim();
+const spacedPlain = (html: string) =>
+  compact(
+    plain(
+      html.replace(/<\/(?:p|li|dt|dd|div|ul|ol|dl|section)\b[^>]*>/gi, "$& "),
+    ),
+  );
+const renderPrivacyText = (
+  language: PrivacyLanguage,
+  facts = siteFacts(),
+  words: LegalWords = privacyByLanguage[language],
+) => {
+  const article = words({
+    Fact: factIn(facts, language),
+    privacy: "",
+  });
+  return {
+    lead: compact(article.lead),
+    sections: Object.fromEntries(
+      article.sections.map(({ id, heading, body }) => [
+        id,
+        compact(`${heading} ${spacedPlain(renderToStaticMarkup(body))}`),
+      ]),
+    ),
+  };
+};
+
+const proxyDisclosures: Record<
+  PrivacyLanguage,
+  Record<"what" | "from" | "for" | "cookie", RegExp[]>
+> = {
+  en: {
+    what: [/service in front of the site logs and counts when someone visits/i],
+    from: [
+      /service in front of the site logs and counts comes from your browser/i,
+    ],
+    for: [/service in front of the site delivers its pages/i],
+    cookie: [/service in front of the site may set a cookie of its own/i],
+  },
+  zh: {
+    what: [/网站前面的服务记录和统计的内容/],
+    from: [/网站前面的服务记录和统计的内容也来自你的浏览器/],
+    for: [/网站前面的服务负责传送页面/],
+    cookie: [/网站前面的服务可能会设置一个自己的\s*Cookie/],
+  },
+  ms: {
+    what: [/direkodkan dan dikira oleh perkhidmatan di hadapan laman web/i],
+    from: [
+      /direkodkan dan dikira oleh perkhidmatan di hadapan laman web juga datang daripada pelayar anda/i,
+    ],
+    for: [/perkhidmatan di hadapan laman web menyampaikan halamannya/i],
+    cookie: [
+      /perkhidmatan di hadapan laman web mungkin menetapkan kukinya sendiri/i,
+    ],
+  },
+};
+
+/**
+ * Matches negative claims saying the site has no visitor statistics / analytics
+ * or does not count visits, without false-positiving on cookie negation such as
+ * "Cloudflare sets no cookie to count visits".
+ */
+const noAnalyticsPatterns: Record<PrivacyLanguage, readonly RegExp[]> = {
+  en: [
+    /\b(?:no|without)\s+(?:ads?\s+(?:and|or)\s+)?(?:visitor\s+statistics|visit\s+counts?|web\s+analytics|analytics)\b/i,
+    /\b(?:don['’]t|do\s+not|doesn['’]t|does\s+not|never|no\s+longer)\s+(?:use\b[^.!?]{0,60}\b(?:visitor\s+statistics|visit\s+counts?|analytics)|counts?\s+visits?|collects?\s+(?:visitor\s+statistics|analytics))\b/i,
+  ],
+  zh: [
+    /(?:没有|无|不做|不进行|不收集|不开展)\s*(?:广告[、或和与]?)?(?:访问统计|流量统计)/,
+    /不会?用于[^。！？\n]{0,20}(?:访问统计|流量统计)/,
+    /(?:不再|不会?|未|从未)[^，,；;。！？\n]{0,6}统计访问/,
+  ],
+  ms: [
+    /\b(?:tiada|tanpa)\s+(?:iklan\s+(?:dan|atau)\s+)?(?:statistik\s+pelawat|analitik|kiraan\s+lawatan)\b/i,
+    /\btidak(?:\s+(?:lagi|pernah))?\s+(?:menggunakan\b[^.!?]{0,60}\b(?:statistik\s+pelawat|analitik)|mengira\s+lawatan|mengumpul\s+(?:statistik\s+pelawat|analitik))\b/i,
+  ],
+};
+
+function findNoAnalyticsClaim(
+  language: PrivacyLanguage,
+  text: string,
+): string | null {
+  for (const pattern of noAnalyticsPatterns[language]) {
+    const match = pattern.exec(text);
+    if (match) return match[0];
+  }
+  return null;
+}
+
+const visitCountSentenceChecks: Record<
+  PrivacyLanguage,
+  {
+    positive: RegExp;
+    cookieNegation: RegExp;
+    visitNegation: RegExp;
+  }
+> = {
+  en: {
+    positive: /\bcounts?\s+visits\b/i,
+    cookieNegation: /\bno\s+cookies?\b[^.!?]*\bcount\s+visits\b/i,
+    visitNegation:
+      /\b(?:never|no\s+longer|doesn['’]t|does\s+not|don['’]t|do\s+not|not)\s+(?:[\w'’]+\s+){0,2}counts?\s+visits\b/i,
+  },
+  zh: {
+    positive: /(?:统计访问|访问统计)/,
+    cookieNegation: /(?:统计访问|访问统计)[^，,；;。！？]{0,6}不设\s*Cookie/i,
+    visitNegation:
+      /(?:不|未|没有|无|不再|从未)[^，,；;。！？]{0,6}(?:统计访问|访问统计)/,
+  },
+  ms: {
+    positive: /\bmengira\s+lawatan\b/i,
+    cookieNegation:
+      /\b(?:tidak\s+menetapkan|tanpa)\s+kuki\b[^.!?]*\bmengira\s+lawatan\b/i,
+    visitNegation:
+      /\b(?:tidak(?:\s+(?:lagi|pernah))?|bukan|tanpa)\s+(?:\w+\s+){0,2}mengira\s+lawatan\b/i,
+  },
+};
+
+/**
+ * Returns true only when at least one non-negated sentence in `proxyLogs`
+ * affirms that the front service counts visits (ignoring cookie-negation and
+ * turned-off statistics sentences).
+ */
+function proxyCountsVisits(language: PrivacyLanguage, text: string): boolean {
+  const { positive, cookieNegation, visitNegation } =
+    visitCountSentenceChecks[language];
+  for (const raw of text.split(/[.!?。！？\n]+/)) {
+    const sentence = compact(raw);
+    if (!sentence || !positive.test(sentence)) continue;
+    if (cookieNegation.test(sentence)) continue;
+    if (
+      visitNegation.test(sentence) ||
+      findNoAnalyticsClaim(language, sentence) !== null
+    )
+      continue;
+    return true;
+  }
+  return false;
+}
+
+test("every language of the privacy notice discloses the service in front of the site in what, from, for and cookie", () => {
+  for (const language of ["en", "zh", "ms"] as const) {
+    const { sections } = renderPrivacyText(language);
+    for (const [section, patterns] of Object.entries(
+      proxyDisclosures[language],
+    )) {
+      const text = sections[section];
+      assert.ok(text, `privacy.${language} is missing section "${section}"`);
+      for (const pattern of patterns)
+        assert.match(
+          text,
+          pattern,
+          `privacy.${language} section "${section}" dropped its disclosure for the service in front of the site`,
+        );
+    }
+  }
+});
+
+test("while the service in front of the site counts visits, no language claims there are no visitor statistics", () => {
+  const { proxyLogs } = siteFacts();
+  if (proxyLogs !== null) {
+    const counting = (["en", "zh", "ms"] as const).map((language) => ({
+      language,
+      counts: proxyCountsVisits(language, proxyLogs[language]),
+    }));
+    // All three languages agree on whether the front service counts visits.
+    assert.equal(
+      new Set(counting.map(({ counts }) => counts)).size,
+      1,
+      `proxyLogs disagrees across languages on whether visits are counted: ${JSON.stringify(counting)}`,
+    );
+    for (const { language, counts } of counting) {
+      if (!counts) continue;
+      const { lead, sections } = renderPrivacyText(language);
+      assert.equal(
+        findNoAnalyticsClaim(language, lead),
+        null,
+        `privacy.${language} lead contradicts proxyLogs by claiming no visitor statistics`,
+      );
+      for (const [section, text] of Object.entries(sections))
+        assert.equal(
+          findNoAnalyticsClaim(language, text),
+          null,
+          `privacy.${language} section "${section}" contradicts proxyLogs by claiming no visitor statistics`,
+        );
+    }
+  }
+
+  // Live proxyLogs affirms visit counting in all three languages; turned-off
+  // or cookie-negation statements return false.
+  if (proxyLogs !== null)
+    for (const language of ["en", "zh", "ms"] as const)
+      assert.equal(
+        proxyCountsVisits(language, proxyLogs[language]),
+        true,
+        `expected live proxyLogs.${language} to affirm visit counting`,
+      );
+  const turnedOffProxyLogs: [PrivacyLanguage, string][] = [
+    ["en", "Cloudflare delivers the pages. Cloudflare does not count visits."],
+    ["en", "Cloudflare never counts visits."],
+    ["en", "Cloudflare no longer counts visits."],
+    ["en", "Cloudflare sets no cookie to count visits."],
+    ["zh", "Cloudflare 负责传送页面，不统计访问。"],
+    ["zh", "Cloudflare 不再统计访问，也不做访问统计。"],
+    ["zh", "统计访问不设 Cookie。"],
+    ["ms", "Cloudflare menyampaikan halaman dan tidak mengira lawatan."],
+    ["ms", "Cloudflare tidak lagi mengira lawatan."],
+    ["ms", "Cloudflare tidak menetapkan kuki untuk mengira lawatan."],
+  ];
+  for (const [language, sample] of turnedOffProxyLogs)
+    assert.equal(
+      proxyCountsVisits(language, sample),
+      false,
+      `expected proxyCountsVisits(${language}) to return false for: ${sample}`,
+    );
+
+  // Adjacent <dt>...</dt><dd>...</dd> blocks keep word boundaries so a claim at
+  // the very start of <dd> is caught in renderPrivacyText().
+  for (const [language, term, dd] of [
+    ["en", "Analytics", "No visitor statistics are kept."],
+    ["ms", "Statistik", "Tiada statistik pelawat disimpan."],
+  ] as const) {
+    const rendered = renderPrivacyText(language, siteFacts(), () => ({
+      lead: "",
+      date: "",
+      sections: [
+        {
+          id: "see",
+          heading: "See",
+          body: React.createElement(
+            "dl",
+            null,
+            React.createElement(
+              "div",
+              null,
+              React.createElement("dt", null, term),
+              React.createElement("dd", null, dd),
+            ),
+          ),
+        },
+      ],
+    }));
+    assert.notEqual(
+      findNoAnalyticsClaim(language, rendered.sections.see),
+      null,
+      `expected ${language} claim at start of <dd> to be caught`,
+    );
+  }
+
+  // Guard unit tests: historical removed lines are rejected across all three
+  // languages, while legitimate cookie-negation sentences in proxyLogs pass.
+  const removedClaims: [PrivacyLanguage, string][] = [
+    [
+      "en",
+      "We collect only what the site needs to run your account, write and publish your geofeed file, and stop abuse. There are no ads and no visitor statistics. We don’t sell your data.",
+    ],
+    [
+      "en",
+      "We don’t use your data for ads or visitor statistics, and we don’t sell it.",
+    ],
+    ["en", "We don't count visits and use no analytics."],
+    [
+      "zh",
+      "网站只收集维护账号、生成并发布 geofeed 文件以及防止滥用所需的数据。没有广告，不做访问统计，也不会出售你的数据。",
+    ],
+    ["zh", "不会用于广告或访问统计，也不会出售你的数据。"],
+    ["zh", "本网站不统计访问，也没有访问统计。"],
+    [
+      "ms",
+      "Kami hanya mengumpul maklumat yang diperlukan oleh laman web ini untuk mengendalikan akaun anda, menulis dan menerbitkan fail geofeed anda, serta menghalang penyalahgunaan. Tiada iklan dan tiada statistik pelawat. Kami tidak menjual data anda.",
+    ],
+    [
+      "ms",
+      "Kami tidak menggunakan data anda untuk iklan atau statistik pelawat, dan kami tidak menjualnya.",
+    ],
+    ["ms", "Laman ini tidak mengira lawatan dan tiada analitik."],
+  ];
+  for (const [language, sample] of removedClaims)
+    assert.notEqual(
+      findNoAnalyticsClaim(language, sample),
+      null,
+      `expected ${language} contradiction guard to reject: ${sample}`,
+    );
+
+  const allowedSentences: [PrivacyLanguage, string][] = [
+    ["en", "Cloudflare sets no cookie to count visits."],
+    ["zh", "统计访问不设 Cookie。"],
+    ["ms", "Cloudflare tidak menetapkan kuki untuk mengira lawatan."],
+  ];
+  for (const [language, sample] of allowedSentences)
+    assert.equal(
+      findNoAnalyticsClaim(language, sample),
+      null,
+      `expected ${language} contradiction guard not to reject cookie negation: ${sample}`,
+    );
+});
+
+const monotonicTimerDirectives = new Set([
+  "OnActiveSec",
+  "OnBootSec",
+  "OnStartupSec",
+  "OnUnitActiveSec",
+  "OnUnitInactiveSec",
+]);
+
+/**
+ * Evaluates `OnCalendar=` and additive monotonic trigger directives inside
+ * `[Timer]` in order (an empty assignment clears prior values of that directive
+ * per systemd.timer(5)) and returns why the timer is not strictly once-daily,
+ * or `null` when it runs once every day.
+ */
+function notOnceDaily(unit: string): string | null {
+  const schedules: string[] = [];
+  const monotonic = new Map<string, string[]>();
+  let inTimer = false;
+  for (const raw of unit.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[") && line.endsWith("]")) {
+      inTimer = line === "[Timer]";
+      continue;
+    }
+    if (!inTimer) continue;
+    const match = /^([A-Za-z]+)\s*=\s*(.*)$/.exec(line);
+    if (!match) continue;
+    const [, key, rawValue] = match;
+    const value = rawValue.trim();
+    if (key === "OnCalendar") {
+      if (value === "") schedules.length = 0;
+      else schedules.push(value);
+    } else if (monotonicTimerDirectives.has(key)) {
+      if (value === "") monotonic.delete(key);
+      else {
+        const list = monotonic.get(key) ?? [];
+        list.push(value);
+        monotonic.set(key, list);
+      }
+    }
+  }
+  if (monotonic.size > 0) {
+    const extra = [...monotonic.entries()]
+      .flatMap(([key, values]) => values.map((v) => `${key}=${v}`))
+      .join("; ");
+    return `has active monotonic trigger(s) (${extra}); expected only a single once-daily OnCalendar= schedule`;
+  }
+  if (schedules.length === 0)
+    return "has no active OnCalendar= schedule (missing or cleared by empty OnCalendar=)";
+  if (schedules.length > 1)
+    return `has ${schedules.length} active OnCalendar= schedules (${schedules.join("; ")}); expected exactly 1`;
+
+  const [schedule] = schedules;
+  if (schedule === "daily") return null;
+
+  const match =
+    /^\*-\*-\*\s+(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:\s+([A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*))?$/.exec(
+      schedule,
+    );
+  if (!match)
+    return `OnCalendar=${schedule} is not "daily" or an exact "*-*-* HH:MM[:SS[.frac]][ TZ]" schedule`;
+  const [, hourText, minuteText, secondText, , tz] = match;
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = secondText === undefined ? 0 : Number(secondText);
+  if (hour > 23 || minute > 59 || second > 59)
+    return `OnCalendar=${schedule} has out-of-range time ${hourText}:${minuteText}${secondText === undefined ? "" : `:${secondText}`}`;
+  if (tz !== undefined) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    } catch {
+      return `OnCalendar=${schedule} has unknown timezone ${tz}`;
+    }
+  }
+  return null;
+}
+
+function checkDailyTimerFiles(dir: string, names: readonly string[]) {
+  for (const timer of names) {
+    const file = join(dir, `${timer}.timer`);
+    const shown = relative(root, file).startsWith("..")
+      ? file
+      : relative(root, file);
+    assert.ok(
+      existsSync(file),
+      `missing server timer copy ${timer}.timer (${shown}) — cannot verify ${timer} runs once daily`,
+    );
+    const reason = notOnceDaily(readFileSync(file, "utf8"));
+    assert.equal(
+      reason,
+      null,
+      `${timer}.timer no longer runs once daily (${reason}), so “Published files” or “Backups” in the notice is not true`,
+    );
+  }
+}
+
+test("the once-daily timer validator accepts only a single exact daily schedule and flags missing copies", () => {
+  const unit = (...lines: string[]) => `[Timer]\n${lines.join("\n")}\n`;
+
+  for (const valid of [
+    unit("OnCalendar=*-*-* 02:30:00 UTC"),
+    unit("OnCalendar=*-*-* 03:30:00 UTC"),
+    unit("OnCalendar=daily"),
+    unit("OnCalendar=*-*-* 00:00"),
+    unit("OnCalendar=*-*-* 23:59:59.5 Asia/Singapore"),
+    unit("OnCalendar=hourly", "OnCalendar=", "OnCalendar=daily"),
+    unit("OnUnitActiveSec=1h", "OnUnitActiveSec=", "OnCalendar=daily"),
+  ])
+    assert.equal(notOnceDaily(valid), null, valid);
+
+  for (const [label, invalid] of [
+    ["hourly wildcard without date", unit("OnCalendar=*:00:00")],
+    ["hourly wildcard hour", unit("OnCalendar=*-*-* *:00:00")],
+    ["comma list", unit("OnCalendar=*-*-* 02,14:30:00")],
+    ["range", unit("OnCalendar=*-*-* 02..04:00:00")],
+    ["step hour", unit("OnCalendar=*-*-* */6:00:00")],
+    ["step seconds", unit("OnCalendar=*-*-* 02:30:00/30")],
+    [
+      "multiple OnCalendar lines",
+      unit("OnCalendar=*-*-* 02:30:00 UTC", "OnCalendar=*-*-* 14:30:00 UTC"),
+    ],
+    ["duplicate daily", unit("OnCalendar=daily", "OnCalendar=daily")],
+    ["trailing empty reset", unit("OnCalendar=daily", "OnCalendar=")],
+    ["missing OnCalendar", unit("Persistent=true")],
+    [
+      "OnCalendar outside [Timer]",
+      "[Unit]\nOnCalendar=daily\n[Timer]\nPersistent=true\n",
+    ],
+    [
+      "active OnActiveSec alongside daily",
+      unit("OnCalendar=daily", "OnActiveSec=1h"),
+    ],
+    [
+      "active OnBootSec alongside daily",
+      unit("OnCalendar=daily", "OnBootSec=5m"),
+    ],
+    [
+      "active OnStartupSec alongside daily",
+      unit("OnCalendar=daily", "OnStartupSec=5m"),
+    ],
+    [
+      "active OnUnitActiveSec alongside daily",
+      unit("OnCalendar=daily", "OnUnitActiveSec=1h"),
+    ],
+    [
+      "active OnUnitInactiveSec alongside daily",
+      unit("OnCalendar=daily", "OnUnitInactiveSec=1h"),
+    ],
+    ["monotonic trigger instead of OnCalendar", unit("OnUnitActiveSec=24h")],
+    [
+      "cleared one monotonic trigger while another remains active",
+      unit(
+        "OnUnitActiveSec=1h",
+        "OnUnitActiveSec=",
+        "OnBootSec=5m",
+        "OnCalendar=daily",
+      ),
+    ],
+    ["invalid hour 24", unit("OnCalendar=*-*-* 24:00:00 UTC")],
+    ["invalid minute 60", unit("OnCalendar=*-*-* 02:60:00 UTC")],
+    ["invalid second 60", unit("OnCalendar=*-*-* 02:30:60 UTC")],
+    ["weekly", unit("OnCalendar=Mon *-*-* 02:30:00 UTC")],
+    ["monthly", unit("OnCalendar=*-*-01 02:30:00 UTC")],
+    ["unknown timezone", unit("OnCalendar=*-*-* 02:30:00 Not/ATimezone")],
+  ] as const)
+    assert.notEqual(
+      notOnceDaily(invalid),
+      null,
+      `expected timer validator to reject ${label}`,
+    );
+
+  const dir = mkdtempSync(join(tmpdir(), "geofeed-daily-timers-"));
+  try {
+    writeFileSync(join(dir, "geofeed-feed-gc.timer"), unit("OnCalendar=daily"));
+    assert.throws(
+      () => checkDailyTimerFiles(dir, ["geofeed-feed-gc", "geofeed-backup"]),
+      (error: unknown) =>
+        error instanceof assert.AssertionError &&
+        /missing server timer copy geofeed-backup\.timer/.test(error.message),
+    );
+
+    writeFileSync(
+      join(dir, "geofeed-backup.timer"),
+      unit("OnCalendar=*-*-* 02:30:00 UTC"),
+    );
+    assert.doesNotThrow(() =>
+      checkDailyTimerFiles(dir, ["geofeed-feed-gc", "geofeed-backup"]),
+    );
+
+    writeFileSync(
+      join(dir, "geofeed-backup.timer"),
+      unit("OnCalendar=*-*-* */6:00:00"),
+    );
+    assert.throws(
+      () => checkDailyTimerFiles(dir, ["geofeed-feed-gc", "geofeed-backup"]),
+      (error: unknown) =>
+        error instanceof assert.AssertionError &&
+        /geofeed-backup\.timer no longer runs once daily/.test(error.message),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // How often the server does something is in its timers and not in the code. They
 // are this site's own: copies are kept beside the code but not in git, so a clone
 // from GitHub has none and leaves this test out.
@@ -753,11 +1283,9 @@ test(
   "the server clears old files away and makes a backup every day, as the notice has it",
   { skip: !existsSync(join(root, timers)) && `there is no ${timers}/ here` },
   () => {
-    for (const timer of ["geofeed-feed-gc", "geofeed-backup"])
-      assert.equal(
-        setIn(`${timers}/${timer}.timer`, /^OnCalendar=(\S+) /gm),
-        "*-*-*",
-        `${timer} no longer runs every day, so “Published files” or “Backups” in the notice is not true`,
-      );
+    checkDailyTimerFiles(join(root, timers), [
+      "geofeed-feed-gc",
+      "geofeed-backup",
+    ]);
   },
 );
