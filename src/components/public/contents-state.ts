@@ -29,9 +29,9 @@ const close = 2;
 
 /** The section that is being read; before the first heading, the first. */
 export function sectionRead({ height, scrolled, end, tops }: Page): number {
-  if (end < 1) return 0;
+  if (end < 1 || height < 1) return 0;
   const last = Math.min(height, end);
-  const through = Math.max(0, 1 - (end - scrolled) / last);
+  const through = Math.max(0, Math.min(1, 1 - (end - scrolled) / last));
   const line = (height / 3) * (1 + 2 * through);
   return Math.max(
     0,
@@ -40,11 +40,18 @@ export function sectionRead({ height, scrolled, end, tops }: Page): number {
 }
 
 /**
- * How far the page is from where a link to this heading leaves it, which is as
- * near the top as the end of the page allows.
+ * How far the page is from where a link to this heading leaves it, clamped to
+ * the scrollable range `[0, max(0, end)]` so headings above `restsAt`, rubber-
+ * band overscroll, unscrollable pages and missing targets never distort it.
  */
-export const wayTo = ({ scrolled, end, tops }: Page, entry: number): number =>
-  Math.abs(Math.min(end - scrolled, tops[entry] - restsAt));
+export function wayTo({ scrolled, end, tops }: Page, entry: number): number {
+  const top = tops[entry];
+  if (top === undefined || !Number.isFinite(top)) return 0;
+  const limit = Math.max(0, end);
+  const at = Math.max(0, Math.min(limit, scrolled));
+  const goal = Math.max(0, Math.min(limit, scrolled + top - restsAt));
+  return Math.abs(goal - at);
+}
 
 export type Reading = {
   /** The entry that is marked. */

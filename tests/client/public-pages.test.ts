@@ -6,12 +6,15 @@ import { fileURLToPath } from "node:url";
 import React, { type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  createSwitchGate,
+  isSwitchChoiceKey,
   publicPagesName,
   publicPagesNote,
   publicPagesRow,
   readSwitchReply,
   switchFailed,
   switchUnknown,
+  syncLoadedSwitch,
 } from "../../src/components/app/public-pages-settings-view";
 import { RegisterNote } from "../../src/components/identity/register-note";
 import type { Article, Source } from "../../src/components/public/article";
@@ -19,6 +22,12 @@ import { factIn } from "../../src/components/public/fact";
 import { GuidePage } from "../../src/components/public/guides";
 import { HomePage } from "../../src/components/public/home";
 import { LegalPage } from "../../src/components/public/legal";
+import {
+  encodeMailtoAddress,
+  escapeHtml,
+  MailAddress,
+  mailAddressHtml,
+} from "../../src/components/public/mail-address";
 import {
   announcedBlocks,
   legend,
@@ -1164,200 +1173,224 @@ const shown = (name: OpenFact, language: PublicLanguage) => {
 };
 
 test("legal pages and site facts keep effective dates and numbers in lockstep across every language", () => {
-  const live = siteFacts();
-  checkSiteFactParity(live);
-  for (const id of legalIds)
-    checkLegalCrossLanguageParity(id, legalWords[id], live);
-
-  // Verify parity guards catch single-language date drift, third-party
-  // retention drift, and same-section block number swaps.
-  assert.throws(
-    () =>
-      checkSiteFactParity({
-        ...live,
-        noticeFrom: {
-          ...live.noticeFrom!,
-          ms: live.noticeFrom!.ms.replace(/^\d+/, (d) =>
-            d === "1" ? "2" : "1",
-          ),
-        },
-      }),
-    /noticeFrom\.ms/,
-  );
-  assert.throws(
-    () =>
-      checkSiteFactParity({
-        ...live,
-        termsFrom: {
-          ...live.termsFrom!,
-          zh: live.termsFrom!.zh.replace(/\d+(?= 日)/, (d) =>
-            d === "1" ? "2" : "1",
-          ),
-        },
-      }),
-    /termsFrom\.zh/,
-  );
-  assert.throws(
-    () =>
-      checkSiteFactParity({
-        ...live,
-        mailKeeps: {
-          ...live.mailKeeps!,
-          ms: live.mailKeeps!.ms.replace("1", "2"),
-        },
-      }),
-    /mailKeeps\.ms/,
-  );
-  assert.throws(
-    () =>
-      checkSiteFactParity({
-        ...live,
-        proxyKeeps: {
-          ...live.proxyKeeps!,
-          ms: live.proxyKeeps!.ms.replace("31", "30"),
-        },
-      }),
-    /proxyKeeps\.ms/,
-  );
-  const replaceFirstText = (
-    node: React.ReactNode,
-    pattern: RegExp,
-    replacement: string,
-    done = { hit: false },
-  ): React.ReactNode => {
-    if (done.hit) return node;
-    if (typeof node === "string") {
-      if (!pattern.test(node)) return node;
-      done.hit = true;
-      return node.replace(pattern, replacement);
-    }
-    if (Array.isArray(node))
-      return node.map((child) =>
-        replaceFirstText(child, pattern, replacement, done),
-      );
-    if (
-      React.isValidElement<{ children?: React.ReactNode }>(node) &&
-      node.props.children !== undefined
-    ) {
-      return React.cloneElement(
-        node,
-        undefined,
-        replaceFirstText(node.props.children, pattern, replacement, done),
-      );
-    }
-    return node;
+  const consoleErrors: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args.map(String).join(" "));
   };
-  const replaceFirstInElement = (
-    element: ReactElement,
-    pattern: RegExp,
-    replacement: string,
-    done = { hit: false },
-  ): ReactElement =>
-    replaceFirstText(element, pattern, replacement, done) as ReactElement;
-  // Same-section number swap (30 -> 14 inside `keep`, where 14 already appears
-  // in Backups) keeps block counts identical and must still fail per-block.
-  assert.throws(
-    () =>
-      checkLegalCrossLanguageParity(
-        "privacy",
-        {
-          ...legalWords.privacy,
-          zh: (props) => {
-            const article = chinesePrivacy(props);
-            const done = { hit: false };
-            const sections = article.sections.map((section) =>
-              section.id === "keep"
-                ? {
-                    ...section,
-                    body: replaceFirstInElement(
-                      section.body as ReactElement,
-                      /注册满 30/,
-                      "注册满 14",
-                      done,
-                    ),
-                  }
-                : section,
-            );
-            assert.ok(
-              done.hit,
-              "expected test fixture to mutate zh keep 30->14",
-            );
-            return { ...article, sections };
+  try {
+    const live = siteFacts();
+    checkSiteFactParity(live);
+    for (const id of legalIds)
+      checkLegalCrossLanguageParity(id, legalWords[id], live);
+
+    // Verify parity guards catch single-language date drift, third-party
+    // retention drift, and same-section block number swaps.
+    assert.throws(
+      () =>
+        checkSiteFactParity({
+          ...live,
+          noticeFrom: {
+            ...live.noticeFrom!,
+            ms: live.noticeFrom!.ms.replace(/^\d+/, (d) =>
+              d === "1" ? "2" : "1",
+            ),
           },
-        },
-        live,
-      ),
-    /privacy\.keep block #\d+ \(dt\+dd, zh\): numbers differ/,
-  );
-  // Single-language server-log week drift (5 -> 6 in zh) fails per-block.
-  assert.throws(
-    () =>
-      checkLegalCrossLanguageParity(
-        "privacy",
-        {
-          ...legalWords.privacy,
-          zh: (props) => {
-            const article = chinesePrivacy(props);
-            const done = { hit: false };
-            const sections = article.sections.map((section) =>
-              section.id === "keep"
-                ? {
-                    ...section,
-                    body: replaceFirstInElement(
-                      section.body as ReactElement,
-                      /大约留 5 周/,
-                      "大约留 6 周",
-                      done,
-                    ),
-                  }
-                : section,
-            );
-            assert.ok(done.hit, "expected test fixture to mutate zh log 5->6");
-            return { ...article, sections };
+        }),
+      /noticeFrom\.ms/,
+    );
+    assert.throws(
+      () =>
+        checkSiteFactParity({
+          ...live,
+          termsFrom: {
+            ...live.termsFrom!,
+            zh: live.termsFrom!.zh.replace(/\d+(?= 日)/, (d) =>
+              d === "1" ? "2" : "1",
+            ),
           },
-        },
-        live,
-      ),
-    /privacy\.keep block #\d+ \(dt\+dd, zh\): numbers differ/,
-  );
-  // Heading and lead number drift fail with clear labels.
-  assert.throws(
-    () =>
-      checkLegalCrossLanguageParity(
-        "privacy",
-        {
-          ...legalWords.privacy,
-          ms: (props) => {
-            const article = malayPrivacy(props);
-            return {
-              ...article,
-              sections: article.sections.map((section) =>
-                section.id === "age"
-                  ? { ...section, heading: section.heading.replace("18", "21") }
+        }),
+      /termsFrom\.zh/,
+    );
+    assert.throws(
+      () =>
+        checkSiteFactParity({
+          ...live,
+          mailKeeps: {
+            ...live.mailKeeps!,
+            ms: live.mailKeeps!.ms.replace("1", "2"),
+          },
+        }),
+      /mailKeeps\.ms/,
+    );
+    assert.throws(
+      () =>
+        checkSiteFactParity({
+          ...live,
+          proxyKeeps: {
+            ...live.proxyKeeps!,
+            ms: live.proxyKeeps!.ms.replace("31", "30"),
+          },
+        }),
+      /proxyKeeps\.ms/,
+    );
+    const replaceFirstText = (
+      node: React.ReactNode,
+      pattern: RegExp,
+      replacement: string,
+      done = { hit: false },
+    ): React.ReactNode => {
+      if (done.hit) return node;
+      if (typeof node === "string") {
+        if (!pattern.test(node)) return node;
+        done.hit = true;
+        return node.replace(pattern, replacement);
+      }
+      if (Array.isArray(node))
+        return node.map((child) =>
+          replaceFirstText(child, pattern, replacement, done),
+        );
+      if (
+        React.isValidElement<{ children?: React.ReactNode }>(node) &&
+        node.props.children !== undefined
+      ) {
+        const next = replaceFirstText(
+          node.props.children,
+          pattern,
+          replacement,
+          done,
+        );
+        return Array.isArray(next)
+          ? React.cloneElement(node, undefined, ...next)
+          : React.cloneElement(node, undefined, next);
+      }
+      return node;
+    };
+    const replaceFirstInElement = (
+      element: ReactElement,
+      pattern: RegExp,
+      replacement: string,
+      done = { hit: false },
+    ): ReactElement =>
+      replaceFirstText(element, pattern, replacement, done) as ReactElement;
+    // Same-section number swap (30 -> 14 inside `keep`, where 14 already appears
+    // in Backups) keeps block counts identical and must still fail per-block.
+    assert.throws(
+      () =>
+        checkLegalCrossLanguageParity(
+          "privacy",
+          {
+            ...legalWords.privacy,
+            zh: (props) => {
+              const article = chinesePrivacy(props);
+              const done = { hit: false };
+              const sections = article.sections.map((section) =>
+                section.id === "keep"
+                  ? {
+                      ...section,
+                      body: replaceFirstInElement(
+                        section.body as ReactElement,
+                        /注册满 30/,
+                        "注册满 14",
+                        done,
+                      ),
+                    }
                   : section,
-              ),
-            };
+              );
+              assert.ok(
+                done.hit,
+                "expected test fixture to mutate zh keep 30->14",
+              );
+              return { ...article, sections };
+            },
           },
-        },
-        live,
-      ),
-    /privacy\.age heading: numbers in ms differ/,
-  );
-  assert.throws(
-    () =>
-      checkLegalCrossLanguageParity(
-        "terms",
-        {
-          ...legalWords.terms,
-          zh: (props) => ({
-            ...chineseTerms(props),
-            lead: `${chineseTerms(props).lead}（99）`,
-          }),
-        },
-        live,
-      ),
-    /terms\.lead: numbers in zh differ/,
-  );
+          live,
+        ),
+      /privacy\.keep block #\d+ \(dt\+dd, zh\): numbers differ/,
+    );
+    // Single-language server-log week drift (5 -> 6 in zh) fails per-block.
+    assert.throws(
+      () =>
+        checkLegalCrossLanguageParity(
+          "privacy",
+          {
+            ...legalWords.privacy,
+            zh: (props) => {
+              const article = chinesePrivacy(props);
+              const done = { hit: false };
+              const sections = article.sections.map((section) =>
+                section.id === "keep"
+                  ? {
+                      ...section,
+                      body: replaceFirstInElement(
+                        section.body as ReactElement,
+                        /大约留 5 周/,
+                        "大约留 6 周",
+                        done,
+                      ),
+                    }
+                  : section,
+              );
+              assert.ok(
+                done.hit,
+                "expected test fixture to mutate zh log 5->6",
+              );
+              return { ...article, sections };
+            },
+          },
+          live,
+        ),
+      /privacy\.keep block #\d+ \(dt\+dd, zh\): numbers differ/,
+    );
+    // Heading and lead number drift fail with clear labels.
+    assert.throws(
+      () =>
+        checkLegalCrossLanguageParity(
+          "privacy",
+          {
+            ...legalWords.privacy,
+            ms: (props) => {
+              const article = malayPrivacy(props);
+              return {
+                ...article,
+                sections: article.sections.map((section) =>
+                  section.id === "age"
+                    ? {
+                        ...section,
+                        heading: section.heading.replace("18", "21"),
+                      }
+                    : section,
+                ),
+              };
+            },
+          },
+          live,
+        ),
+      /privacy\.age heading: numbers in ms differ/,
+    );
+    assert.throws(
+      () =>
+        checkLegalCrossLanguageParity(
+          "terms",
+          {
+            ...legalWords.terms,
+            zh: (props) => ({
+              ...chineseTerms(props),
+              lead: `${chineseTerms(props).lead}（99）`,
+            }),
+          },
+          live,
+        ),
+      /terms\.lead: numbers in zh differ/,
+    );
+    assert.deepEqual(
+      consoleErrors,
+      [],
+      "expected zero React warnings while cloning Pairs fixtures",
+    );
+  } finally {
+    console.error = originalConsoleError;
+  }
 });
 
 test("who runs the site: every fact is known, well-punctuated, and its page says it once in each of its languages", () => {
@@ -1595,15 +1628,73 @@ test("the register page's line: the terms and the notice, whole addresses, each 
     "By creating an account you accept the Terms of use (opens in a new tab). The Privacy notice (opens in a new tab) says what we store and why.",
   );
   assert.deepEqual(
-    tags(html, "a").map(({ href, target }) => [href, target]),
+    tags(html, "a").map(({ href, target, rel }) => [href, target, rel]),
     [
-      [to.terms, "_blank"],
-      [to.privacy, "_blank"],
+      [to.terms, "_blank", "noopener noreferrer"],
+      [to.privacy, "_blank", "noopener noreferrer"],
     ],
   );
 });
 
-test("Settings: the row, what the switch does each way, and what became of a click", () => {
+test("MailAddress preserves Cloudflare email_off comments and escapes special URI/HTML characters", () => {
+  assert.equal(
+    encodeMailtoAddress("ops&\"'><?#test@example.com"),
+    "ops%26%22%27%3E%3C%3F%23test@example.com",
+  );
+  assert.equal(encodeMailtoAddress("a@b@ex&ample.com"), "a%40b@ex%26ample.com");
+  assert.equal(escapeHtml(`a&b"c'd<e>f`), "a&amp;b&quot;c&#x27;d&lt;e&gt;f");
+
+  const trickyEmail = `ops&"'><?#<!--/email_off--><img src=x>@example.com`;
+  const trickyLook = `link " onclick="alert(1)`;
+  const raw = mailAddressHtml(trickyEmail, trickyLook);
+  assert.ok(raw.startsWith("<!--email_off--><a "));
+  assert.ok(raw.endsWith("</a><!--/email_off-->"));
+  // Outer comments appear once each; injected comment/tag never breaks out.
+  assert.equal(raw.split("<!--email_off-->").length, 2);
+  assert.equal(raw.split("<!--/email_off-->").length, 2);
+  assert.doesNotMatch(raw, /<img\b/i);
+  const inner = raw
+    .replace(/^<!--email_off-->/, "")
+    .replace(/<!--\/email_off-->$/, "");
+  const [anchor, ...extra] = tags(inner, "a");
+  assert.equal(extra.length, 0);
+  assert.deepEqual(Object.keys(anchor).sort(), ["class", "href"]);
+  assert.equal(anchor.href, `mailto:${encodeMailtoAddress(trickyEmail)}`);
+  assert.equal(anchor.class, escapeHtml(trickyLook));
+  assert.equal(plain(inner), trickyEmail);
+
+  const rendered = renderToStaticMarkup(
+    React.createElement(MailAddress, { email: trickyEmail, inText: true }),
+  );
+  assert.ok(rendered.startsWith("<span><!--email_off--><a "));
+  assert.ok(rendered.endsWith("</a><!--/email_off--></span>"));
+  assert.doesNotMatch(rendered, /<img\b/i);
+});
+
+test("home page uses fail-closed homeSessionTarget and guide routes reject unknown slugs before loadPublicSite", () => {
+  const homeSource = readFileSync(at("src/app/(en)/page.tsx"), "utf8");
+  assert.match(homeSource, /homeSessionTarget\(getIdentityStore,\s*token\)/);
+  assert.doesNotMatch(homeSource, /getIdentityStore\(\)\.currentSession/);
+  assert.match(homeSource, /if\s*\(target\)\s*redirect\(target\);/);
+  assert.doesNotMatch(homeSource, /try\s*\{[\s\S]*redirect\(/);
+
+  for (const file of [
+    "src/app/(en)/guides/[slug]/page.tsx",
+    "src/app/(zh)/zh/guides/[slug]/page.tsx",
+  ]) {
+    const source = readFileSync(at(file), "utf8");
+    const bodyStart = source.indexOf("export default async function");
+    assert.ok(bodyStart >= 0, file);
+    const body = source.slice(bodyStart);
+    const checkPos = body.indexOf("const id = guideAt((await params).slug);");
+    const notFoundPos = body.indexOf("if (!id) notFound();");
+    const loadPos = body.indexOf("await loadPublicSite()");
+    assert.ok(checkPos >= 0 && notFoundPos > checkPos, file);
+    assert.ok(loadPos > notFoundPos, `${file}: loadPublicSite after guideAt`);
+  }
+});
+
+test("Settings: the row, what the switch does each way, and what became of a click", async () => {
   assert.deepEqual(
     [publicPagesName, publicPagesRow, publicPagesNote(false)],
     [
@@ -1652,4 +1743,93 @@ test("Settings: the row, what the switch does each way, and what became of a cli
     { code: "x", data: { enabled: true } },
   ])
     assert.deepEqual(answer(200, result), { kind: "unknown" });
+
+  // Choice keys include Home/End alongside Space/Enter/Arrows; Tab stays free.
+  for (const key of [
+    " ",
+    "Enter",
+    "Home",
+    "End",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+  ])
+    assert.equal(isSwitchChoiceKey(key), true, key);
+  for (const key of ["Tab", "Escape", "Shift", "a", "PageDown"])
+    assert.equal(isSwitchChoiceKey(key), false, key);
+
+  // Refreshed state clears stale errors only when the server value changed.
+  assert.deepEqual(
+    syncLoadedSwitch({ saved: true, status: switchFailed }, { enabled: false }),
+    { saved: false, status: "" },
+  );
+  assert.deepEqual(
+    syncLoadedSwitch(
+      { saved: false, status: switchUnknown },
+      { enabled: true },
+    ),
+    { saved: true, status: "" },
+  );
+  assert.deepEqual(
+    syncLoadedSwitch({ saved: true, status: switchFailed }, { enabled: true }),
+    { saved: true, status: switchFailed },
+  );
+  assert.deepEqual(
+    syncLoadedSwitch(
+      { saved: false, status: switchUnknown },
+      { enabled: false },
+    ),
+    { saved: false, status: switchUnknown },
+  );
+
+  // Switch mutex drops overlapping runs and always unlocks in finally.
+  const gate = createSwitchGate();
+  assert.equal(gate.isBusy(), false);
+  let finishFirst!: () => void;
+  let calls = 0;
+  const first = gate.run(async () => {
+    calls += 1;
+    await new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+  });
+  assert.equal(gate.isBusy(), true);
+  assert.equal(
+    await gate.run(async () => {
+      calls += 1;
+    }),
+    false,
+  );
+  assert.equal(calls, 1);
+  finishFirst();
+  assert.equal(await first, true);
+  assert.equal(gate.isBusy(), false);
+
+  // Async rejection unlocks the gate.
+  await assert.rejects(
+    gate.run(async () => {
+      throw new Error("boom");
+    }),
+    /boom/,
+  );
+  assert.equal(gate.isBusy(), false);
+
+  // Synchronous throw unlocks the gate too.
+  await assert.rejects(
+    gate.run(() => {
+      throw new Error("sync-boom");
+    }),
+    /sync-boom/,
+  );
+  assert.equal(gate.isBusy(), false);
+
+  // Subsequent run succeeds once unlocked.
+  assert.equal(
+    await gate.run(async () => {
+      calls += 1;
+    }),
+    true,
+  );
+  assert.equal(calls, 2);
 });

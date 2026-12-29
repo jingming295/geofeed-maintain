@@ -2098,7 +2098,14 @@ async function main() {
         [{ ...at(true), note: publicPagesNote(false) }, []],
       );
       await radio(page, "Off").click();
-      for (const key of ["ArrowRight", "ArrowLeft", " ", "Enter"])
+      for (const key of [
+        "ArrowRight",
+        "ArrowLeft",
+        "Home",
+        "End",
+        " ",
+        "Enter",
+      ])
         await page.keyboard.press(key);
       const after = await settled(page);
       same(
@@ -2252,6 +2259,29 @@ async function main() {
           "one line in the log for each request, with the fault's class and nothing else",
           logLines().slice(before),
           Array(asked).fill(unreadableLine),
+        );
+        const beforeUnknown = logLines().length;
+        const unknownGuides = await Promise.all([
+          read("/guides/does-not-exist"),
+          read("/zh/guides/does-not-exist"),
+        ]);
+        await settle(200);
+        same(
+          "unknown guide slugs return 404 without touching the switch or logging switch_unreadable",
+          [
+            unknownGuides.map(({ status, body }) => [
+              status,
+              headOf(body).metas.robots,
+            ]),
+            logLines().slice(beforeUnknown),
+          ],
+          [
+            [
+              [404, "noindex"],
+              [404, "noindex"],
+            ],
+            [],
+          ],
         );
         await goesOn("unreadable");
         const { page, context } = await open("/admin/settings", {

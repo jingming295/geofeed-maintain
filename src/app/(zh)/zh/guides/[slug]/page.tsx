@@ -16,8 +16,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 // list of public pages says; any other address is as unknown as while they are
 // closed.
 export default async function ChineseGuide({ params }: Props) {
-  const site = await loadPublicSite();
   const id = guideAt((await params).slug);
-  if (!site.open || !id) notFound();
+  if (!id) notFound();
+  const site = await loadPublicSite();
+  if (!site.open) notFound();
   return <GuidePage id={id} language="zh" origin={site.origin} />;
 }

@@ -46,3 +46,60 @@ export function readSwitchReply(reply: ApiCall | null): SwitchReply {
     ? { kind: "saved", enabled }
     : { kind: "unknown" };
 }
+
+const switchChoiceKeys = new Set([
+  " ",
+  "Enter",
+  "Home",
+  "End",
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+]);
+
+/** Keys that move or activate a choice in the segmented control. */
+export function isSwitchChoiceKey(key: string): boolean {
+  return switchChoiceKeys.has(key);
+}
+
+/**
+ * Reconciles refreshed server state with local display state. Only a genuinely
+ * different `loaded.enabled` clears a prior status message; an unchanged
+ * refresh (such as after an HTTP 400 rejection) keeps the error visible.
+ */
+export function syncLoadedSwitch(
+  current: { saved: boolean; status: string },
+  loaded: { enabled: boolean },
+): { saved: boolean; status: string } {
+  if (loaded.enabled !== current.saved)
+    return { saved: loaded.enabled, status: "" };
+  return current;
+}
+
+export type SwitchGate = {
+  isBusy(): boolean;
+  run(task: () => Promise<void>): Promise<boolean>;
+};
+
+/**
+ * Single-flight mutex for switch writes: overlapping triggers while a POST is
+ * in flight are dropped instead of racing out of order, and `finally` always
+ * unlocks even on unexpected throws.
+ */
+export function createSwitchGate(): SwitchGate {
+  let busy = false;
+  return {
+    isBusy: () => busy,
+    async run(task) {
+      if (busy) return false;
+      busy = true;
+      try {
+        await task();
+        return true;
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}

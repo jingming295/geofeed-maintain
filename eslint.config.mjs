@@ -81,6 +81,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Local-only developer/verification helpers (git-ignored).
+    ".agent/**",
   ]),
 ]);
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Pool } from "pg";
 import { createPostgresPool } from "../../src/infra/db/client";
@@ -10,6 +10,7 @@ import {
   PostgresPublicPagesSettings,
   readPublicPages,
 } from "../../src/infra/db/public-pages-settings";
+import { homeSessionTarget } from "../../src/server/home-session";
 import { publicPagesSettingsHandlers } from "../../src/server/settings/public-pages-http";
 import { fixture, noStore, testSchema } from "./catalog-fixture";
 
@@ -370,6 +371,162 @@ test("PostgreSQL public pages switch", { timeout: 120_000 }, async (t) => {
         { code: "23502" },
       );
     });
+
+    await t.test(
+      "homeSessionTarget routes healthy sessions and fails closed to /identity/login on store/DB faults",
+      async () => {
+        await fresh();
+        const restricted = (
+          await store.issueSession(operator.id, "password_verified", fixture)
+        ).token;
+        const full = (
+          await store.rotateSession(
+            (
+              await store.issueSession(
+                operator.id,
+                "password_verified",
+                fixture,
+              )
+            ).token,
+            "full",
+            fixture,
+          )
+        ).token;
+        const revoked = (
+          await store.rotateSession(
+            (
+              await store.issueSession(
+                operator.id,
+                "password_verified",
+                fixture,
+              )
+            ).token,
+            "full",
+            fixture,
+          )
+        ).token;
+        assert.equal(await store.revokeCurrentSession(revoked), true);
+        const expired = (
+          await store.rotateSession(
+            (
+              await store.issueSession(
+                operator.id,
+                "password_verified",
+                fixture,
+              )
+            ).token,
+            "full",
+            fixture,
+          )
+        ).token;
+        const expiredRow = await store.currentSession(expired);
+        assert.ok(expiredRow);
+        await admin.query(
+          `UPDATE sessions
+              SET created_at = clock_timestamp() - interval '2 minutes',
+                  expires_at = clock_timestamp() - interval '1 minute'
+            WHERE id = $1`,
+          [expiredRow.session.id],
+        );
+        const unknown = randomBytes(32).toString("base64url");
+        const malformed = "not-a-session-token";
+
+        // Healthy DB: full -> /app, MFA -> /identity/mfa, invalid/empty -> null.
+        assert.equal(await homeSessionTarget(() => store, full), "/app");
+        assert.equal(
+          await homeSessionTarget(() => store, restricted),
+          "/identity/mfa",
+        );
+        for (const token of [revoked, expired, unknown, malformed, ""])
+          assert.equal(await homeSessionTarget(() => store, token), null);
+        assert.equal(logged.length, 0);
+
+        // Empty token never touches getStore().
+        let storeConstructed = false;
+        assert.equal(
+          await homeSessionTarget(() => {
+            storeConstructed = true;
+            return store;
+          }, ""),
+          null,
+        );
+        assert.equal(storeConstructed, false);
+
+        // Config fault inside getStore() fails closed for every cookie shape,
+        // logging only the redacted fault code with zero token/URL/secret leak.
+        for (const token of [full, expired, revoked, malformed]) {
+          const captured: string[] = [];
+          const target = await homeSessionTarget(
+            () => {
+              throw new Error(
+                `postgres://admin:super-secret@private.db:5432/prod token=${token}`,
+              );
+            },
+            token,
+            (line) => captured.push(line),
+          );
+          assert.equal(target, "/identity/login");
+          assert.equal(captured.length, 1);
+          const parsed = JSON.parse(captured[0]) as Record<string, unknown>;
+          assert.equal(parsed.scope, "public");
+          assert.equal(parsed.event, "session_unreadable");
+          assert.equal(parsed.error, "Error");
+          assert.ok(!captured[0].includes(token));
+          assert.ok(!captured[0].includes("super-secret"));
+          assert.ok(!captured[0].includes("private.db"));
+        }
+
+        // Driver fault inside currentSession() maps to a known faultCode.
+        const driverCaptured: string[] = [];
+        assert.equal(
+          await homeSessionTarget(
+            () => ({
+              currentSession: async () => {
+                throw new Error("Connection terminated unexpectedly");
+              },
+            }),
+            full,
+            (line) => driverCaptured.push(line),
+          ),
+          "/identity/login",
+        );
+        assert.equal(driverCaptured.length, 1);
+        const driverRecord = JSON.parse(driverCaptured[0]) as Record<
+          string,
+          unknown
+        >;
+        assert.equal(driverRecord.scope, "public");
+        assert.equal(driverRecord.event, "session_unreadable");
+        assert.equal(driverRecord.error, "connection_lost");
+        assert.ok(!driverCaptured[0].includes(full));
+
+        // Real PostgreSQL table fault through the default logger: every opaque
+        // token shape (valid, expired, revoked, unknown) hits `sessions` and
+        // fails closed; a syntactically malformed token is rejected before the
+        // query (and still fails closed on store/connection faults above).
+        await admin.query("ALTER TABLE sessions RENAME TO sessions_away");
+        try {
+          for (const token of [full, expired, revoked, unknown]) {
+            const before: number = logged.length;
+            assert.equal(
+              await homeSessionTarget(() => store, token),
+              "/identity/login",
+            );
+            const added = logged.slice(before);
+            assert.equal(added.length, 1);
+            const [line] = added;
+            const record = JSON.parse(line) as Record<string, unknown>;
+            assert.equal(record.scope, "public");
+            assert.equal(record.event, "session_unreadable");
+            assert.equal(record.error, "42P01");
+            assert.ok(!line.includes(token));
+          }
+          assert.equal(await homeSessionTarget(() => store, malformed), null);
+        } finally {
+          await admin.query("ALTER TABLE sessions_away RENAME TO sessions");
+        }
+      },
+    );
   } finally {
     console.error = original;
     await pool?.end();

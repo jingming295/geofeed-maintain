@@ -33,6 +33,7 @@ function NewTabLink({ href, children }: { href: string; children: string }) {
     <a
       href={href}
       target="_blank"
+      rel="noopener noreferrer"
       className={cn(
         "whitespace-nowrap rounded-sm text-foreground underline decoration-foreground/25 decoration-1 underline-offset-[3px] hover:decoration-foreground max-md:relative max-md:not-focus-visible:py-[15px]",
         focusRing,

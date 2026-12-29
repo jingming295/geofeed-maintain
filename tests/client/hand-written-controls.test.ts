@@ -158,3 +158,12 @@ test("links, the shared components and a form's hidden value pass, on every page
     ["Button button"],
   );
 });
+
+test("local-only .agent/** helper files are ignored by ESLint", async () => {
+  assert.equal(
+    await eslint.isPathIgnored(".agent/tools/trialaccount/look.cjs"),
+    true,
+  );
+  assert.equal(await eslint.isPathIgnored(".agent/tools/any-script.ts"), true);
+  assert.equal(await eslint.isPathIgnored("src/app/(en)/page.tsx"), false);
+});

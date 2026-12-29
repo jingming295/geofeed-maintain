@@ -2,6 +2,7 @@
 
 import {
   useId,
+  useRef,
   useState,
   type KeyboardEvent,
   type SyntheticEvent,
@@ -13,12 +14,16 @@ import {
   sectionLabel,
 } from "@/components/app/page-header";
 import {
+  createSwitchGate,
+  isSwitchChoiceKey,
   publicPagesName,
   publicPagesNote,
   publicPagesRow,
   readSwitchReply,
   switchFailed,
   switchUnknown,
+  syncLoadedSwitch,
+  type SwitchGate,
 } from "@/components/app/public-pages-settings-view";
 import {
   SegmentedControl,
@@ -48,36 +53,55 @@ export function PublicPagesSettings({
 }) {
   const router = useRouter();
   const id = useId();
+  const gateRef = useRef<SwitchGate | null>(null);
   const [saved, setSaved] = useState(loaded.enabled);
   const [wanted, setWanted] = useState<boolean | null>(null);
   const [status, setStatus] = useState("");
   const on = wanted ?? saved;
 
   // A refreshed page says how the switch stands now; another admin may have
-  // moved it, even back to where this page first had it.
+  // moved it, even back to where this page first had it. Only a changed value
+  // clears stale failure text; an unchanged refresh (such as after a 400) keeps
+  // the error visible.
   const [seen, setSeen] = useState(loaded);
   if (seen !== loaded) {
     setSeen(loaded);
-    setSaved(loaded.enabled);
+    const synced = syncLoadedSwitch({ saved, status }, loaded);
+    setSaved(synced.saved);
+    if (synced.status !== status) setStatus(synced.status);
+  }
+
+  function getGate(): SwitchGate {
+    gateRef.current ??= createSwitchGate();
+    return gateRef.current;
   }
 
   async function choose(next: boolean) {
-    setWanted(next);
-    setStatus("");
-    const reply = await call("/api/admin/settings/public-pages", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: next }),
-    }).catch((): ApiCall | null => null);
-    const answer = readSwitchReply(reply);
-    setWanted(null);
-    if (answer.kind === "saved") setSaved(answer.enabled);
-    else setStatus(answer.kind === "failed" ? switchFailed : switchUnknown);
-    // The pages fetched ahead still hold the old position. A 401 may be an
-    // ended session, which the refreshed page sends to sign-in; a 403 is an
-    // admin no more, who finds no page.
-    if (answer.kind === "saved" || [400, 401, 403].includes(reply?.status ?? 0))
-      router.refresh();
+    await getGate().run(async () => {
+      setWanted(next);
+      setStatus("");
+      let reply: ApiCall | null = null;
+      try {
+        reply = await call("/api/admin/settings/public-pages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: next }),
+        }).catch((): ApiCall | null => null);
+        const answer = readSwitchReply(reply);
+        if (answer.kind === "saved") setSaved(answer.enabled);
+        else setStatus(answer.kind === "failed" ? switchFailed : switchUnknown);
+        // The pages fetched ahead still hold the old position. A 401 may be an
+        // ended session, which the refreshed page sends to sign-in; a 403 is an
+        // admin no more, who finds no page.
+        if (
+          answer.kind === "saved" ||
+          [400, 401, 403].includes(reply?.status ?? 0)
+        )
+          router.refresh();
+      } finally {
+        setWanted(null);
+      }
+    });
   }
 
   // Neither the choice nor the focus moves.
@@ -86,15 +110,15 @@ export function PublicPagesSettings({
     event.stopPropagation();
   };
   const press = (event: SyntheticEvent) => {
-    if (wanted !== null) ignore(event);
+    if (wanted !== null || getGate().isBusy()) ignore(event);
   };
   const key = (event: KeyboardEvent) => {
-    const chooses =
-      event.key === " " ||
-      event.key === "Enter" ||
-      event.key.startsWith("Arrow");
     // A key held down chooses once.
-    if (chooses && (event.repeat || wanted !== null)) ignore(event);
+    if (
+      isSwitchChoiceKey(event.key) &&
+      (event.repeat || wanted !== null || getGate().isBusy())
+    )
+      ignore(event);
   };
   return (
     <section aria-labelledby={`${id}-name`}>
