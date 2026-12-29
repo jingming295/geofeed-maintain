@@ -15,7 +15,7 @@ import type { LegalWords } from "./words";
 const { issuesUrl } = siteFacts();
 
 export const privacy: LegalWords = ({ Fact }) => ({
-  lead: "Kami mengumpul maklumat yang diperlukan oleh laman web ini untuk mengendalikan akaun anda, menulis dan menerbitkan fail geofeed anda, serta menghalang penyalahgunaan. Tiada iklan, dan kami tidak menjual data anda.",
+  lead: "Kami mengumpul maklumat yang diperlukan oleh laman web ini untuk mengendalikan akaun anda, menulis dan menerbitkan fail geofeed anda serta menghalang penyalahgunaan. Kami turut mengira lawatan halaman. Tiada iklan, dan kami tidak menjual data anda.",
   date: (
     <>
       Tarikh kuat kuasa: <Fact name="noticeFrom" />. Jika terdapat perbezaan
@@ -105,8 +105,15 @@ export const privacy: LegalWords = ({ Fact }) => ({
             <li>
               Maklumat yang direkodkan dan dikira oleh perkhidmatan di hadapan
               laman web apabila seseorang melawatnya, sama ada mempunyai akaun
-              atau tidak. Perkara itu disenaraikan di bawah “Siapa yang dapat
-              melihatnya”.
+              atau tidak. Perkara itu disenaraikan di bawah{" "}
+              <TextLink href="#see">Siapa yang dapat melihatnya</TextLink>.
+            </li>
+            <li>
+              Maklumat yang direkodkan oleh syarikat penghantar e-mel tentang
+              e-mel kepada anda, kiraan e-mel yang dibuka melalui imej yang
+              tidak kelihatan dalam setiap e-mel, serta senarai alamat yang
+              tidak lagi menerima e-mel. Butirannya dinyatakan di bawah{" "}
+              <TextLink href="#see">Siapa yang dapat melihatnya</TextLink>.
             </li>
           </Points>
           <p>
@@ -149,6 +156,14 @@ export const privacy: LegalWords = ({ Fact }) => ({
             seperti pembetulan lokasi, serta catatan yang dibuat apabila mereka
             menetapkan semula pengesahan dua langkah anda.
           </li>
+          <li>
+            Daripada syarikat penghantar e-mel kami, penyedia dan aplikasi e-mel
+            anda: log penghantaran, pemuatan imej yang tidak kelihatan apabila
+            e-mel dibuka, serta kegagalan penghantaran, tindakan berhenti
+            melanggan atau laporan spam yang menyebabkan alamat dimasukkan ke
+            dalam senarai sekatan syarikat itu. Lihat{" "}
+            <TextLink href="#see">Siapa yang dapat melihatnya</TextLink>.
+          </li>
         </Points>
       ),
     },
@@ -168,9 +183,18 @@ export const privacy: LegalWords = ({ Fact }) => ({
             notis privasi ini atau terma penggunaan.
           </p>
           <p>
-            Perkhidmatan di hadapan laman web menyampaikan halamannya. Bahagian
-            “Siapa yang dapat melihatnya” menerangkan perkara yang direkodkan
-            dan dikiranya, serta tujuannya.
+            Perkhidmatan di hadapan laman web menyampaikan halamannya. Bahagian{" "}
+            <TextLink href="#see">Siapa yang dapat melihatnya</TextLink>{" "}
+            menerangkan perkara yang direkodkan dan dikiranya, serta tujuannya.
+          </p>
+          <p>
+            Syarikat penghantar e-mel menyampaikan e-mel daripada laman web ini,
+            menyimpan log penghantaran dan menggunakan imej yang tidak kelihatan
+            untuk mengira berapa banyak e-mel yang dibuka. Ia juga menyimpan
+            senarai sekatan supaya e-mel tidak lagi dihantar ke alamat yang
+            penghantarannya gagal, yang berhenti melanggan atau yang melaporkan
+            spam. Lihat{" "}
+            <TextLink href="#see">Siapa yang dapat melihatnya</TextLink>.
           </p>
           <p>
             Kami tidak menggunakan data anda untuk iklan, dan kami tidak
@@ -221,7 +245,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
           </Pair>
           <Pair name="Syarikat penghantar e-mel">
             Alamat e-mel anda dan e-mel yang dihantar kepada anda. Syarikat:{" "}
-            <Fact name="mailCompany" />.
+            <Fact name="mailCompany" />. Jika alamat anda disekat daripada
+            menerima e-mel kami, hantar e-mel ke <MailAddress inText /> untuk
+            meminta supaya alamat itu dikeluarkan daripada senarai sekatan.
           </Pair>
           <Pair name="Syarikat penyedia pelayan">
             Apa sahaja yang disimpan pada pelayan. Syarikat:{" "}
@@ -230,7 +256,8 @@ export const privacy: LegalWords = ({ Fact }) => ({
           </Pair>
           <Pair name="Perkhidmatan di hadapan laman web">
             Setiap permintaan ke laman web ini akan melalui perkhidmatan ini.
-            Syarikat dan catatan log: <Fact name="proxyLogs" />.
+            Syarikat serta perkara yang direkodkan dan dikira:{" "}
+            <Fact name="proxyLogs" />.
           </Pair>
           <Pair name="Google">
             E-mel antara anda dengan kami, tidak kira siapa yang menghantarnya
@@ -308,6 +335,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
             sehari jika gagal dihantar. Maklumat selebihnya, iaitu tujuan, masa
             dan sama ada ia berjaya dihantar, dihapuskan dalam tempoh 31 hari.
           </Pair>
+          <Pair name="Rekod syarikat penghantar e-mel">
+            <Fact name="mailKeeps" />.
+          </Pair>
           <Pair name="Rekod penerbitan">
             Disimpan selama 90 hari selepas penerbitan selesai.
           </Pair>
@@ -331,7 +361,7 @@ export const privacy: LegalWords = ({ Fact }) => ({
             atau poskod yang anda masukkan dua kali, serta nombor dalaman laman
             web ini bagi akaun, nombor AS dan fail.
           </Pair>
-          <Pair name="Log perkhidmatan di hadapan laman web">
+          <Pair name="Log dan kiraan lawatan perkhidmatan di hadapan laman web">
             <Fact name="proxyKeeps" />.
           </Pair>
           <Pair name="Sandaran">
@@ -408,6 +438,14 @@ export const privacy: LegalWords = ({ Fact }) => ({
               Pentadbir akan memadamnya, dan selepas 30 hari berlalu ia akan
               dihapuskan.
             </Pair>
+            <Pair name="Anda tidak menerima e-mel pengesahan atau tetapan semula kata laluan">
+              Alamat anda mungkin berada dalam senarai sekatan syarikat
+              penghantar e-mel, termasuk jika anda berhenti melanggan secara
+              tidak sengaja atau menandai e-mel sebagai spam. Keadaan itu turut
+              menyekat e-mel pengesahan dan tetapan semula kata laluan. Hantar
+              e-mel ke <MailAddress inText /> untuk meminta supaya alamat itu
+              dikeluarkan daripada senarai itu.
+            </Pair>
           </Pairs>
         </>
       ),
@@ -429,15 +467,16 @@ export const privacy: LegalWords = ({ Fact }) => ({
             </Pair>
           </Pairs>
           <p>
-            Pelayar anda juga mengingati paparan cerah atau gelap yang anda
-            pilih dan sama ada bar sisi dilipat. Sehingga tab ditutup, ia turut
-            mengingati entri terkini yang telah anda lihat dalam log tindakan
-            yang dipaparkan di halaman Overview. Maklumat ini kekal pada peranti
-            anda, walaupun selepas anda log keluar. Pada halaman yang boleh
-            dibaca tanpa log masuk, laman web ini tidak menetapkan kuki.
-            Perkhidmatan di hadapan laman web mungkin menetapkan kukinya
-            sendiri, dan “Siapa yang dapat melihatnya” menyatakan bila hal itu
-            berlaku.
+            Pelayar anda juga mengingati paparan cerah atau gelap pilihan anda
+            dan sama ada bar sisi dilipat. Sehingga anda menutup tab, pelayar
+            anda turut mengingati entri terkini yang anda lihat dalam log
+            tindakan di halaman Overview. Maklumat ini kekal pada peranti anda,
+            walaupun selepas anda log keluar. Pada halaman yang boleh dibaca
+            tanpa log masuk, laman web ini tidak menetapkan kuki. Perkhidmatan
+            di hadapan laman web mungkin menetapkan kukinya sendiri, dan
+            bahagian{" "}
+            <TextLink href="#see">Siapa yang dapat melihatnya</TextLink>{" "}
+            menyatakan bila hal itu berlaku.
           </p>
         </>
       ),

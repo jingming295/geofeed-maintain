@@ -43,9 +43,11 @@ import { feedHistoryLimit } from "../../src/modules/publication/domain/feed";
  *   - a period changes in the code and not in the notice, or in the terms, or
  *   - the server no longer does every day what the notice says it does.
  * What to do then is in docs/public-pages.md "数据库加了一列". That the other
- * languages say the same, part by part, is `public-pages.test.ts`. What the
- * notice says of the companies is not read here: it stands in the facts, and no
- * test can tell whether it is true.
+ * languages say the same, part by part, is `public-pages.test.ts`. Company names
+ * and third-party retention numbers live in `siteFacts()` (no test can verify
+ * them against vendor settings), while cross-section structural disclosures,
+ * suppression recovery guidance, `#see` links, and visit-counting consistency
+ * are checked across all three languages below.
  */
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -479,11 +481,23 @@ const elsewhere: Record<string, Said[]> = {
       "What the service in front of the site logs and counts comes from your browser too",
     ),
     says("for", "The service in front of the site delivers its pages"),
-    kept("Logs of the service in front of the site"),
+    kept("Logs and visit counts of the service in front of the site"),
     says(
       "cookie",
       "The service in front of the site may set a cookie of its own",
     ),
+  ],
+  "the company that sends our email": [
+    what("What the company that sends our email logs about emails to you"),
+    says(
+      "from",
+      "From the company that sends our email, your email provider and your email app",
+    ),
+    says(
+      "for",
+      "The company that sends our email delivers the site’s messages",
+    ),
+    kept("Records of the company that sends our email"),
   ],
   "the daily backups": [kept("Backups")],
 };
@@ -802,7 +816,7 @@ const renderPrivacyText = (
 
 const proxyDisclosures: Record<
   PrivacyLanguage,
-  Record<"what" | "from" | "for" | "cookie", RegExp[]>
+  Record<"what" | "from" | "for" | "see" | "keep" | "cookie", RegExp[]>
 > = {
   en: {
     what: [/service in front of the site logs and counts when someone visits/i],
@@ -810,12 +824,16 @@ const proxyDisclosures: Record<
       /service in front of the site logs and counts comes from your browser/i,
     ],
     for: [/service in front of the site delivers its pages/i],
+    see: [/Company, and what it logs and counts:/],
+    keep: [/Logs and visit counts of the service in front of the site/],
     cookie: [/service in front of the site may set a cookie of its own/i],
   },
   zh: {
     what: [/网站前面的服务记录和统计的内容/],
     from: [/网站前面的服务记录和统计的内容也来自你的浏览器/],
     for: [/网站前面的服务负责传送页面/],
+    see: [/公司以及记录和统计的内容：/],
+    keep: [/网站前面服务的日志和访问统计/],
     cookie: [/网站前面的服务可能会设置一个自己的\s*Cookie/],
   },
   ms: {
@@ -824,9 +842,175 @@ const proxyDisclosures: Record<
       /direkodkan dan dikira oleh perkhidmatan di hadapan laman web juga datang daripada pelayar anda/i,
     ],
     for: [/perkhidmatan di hadapan laman web menyampaikan halamannya/i],
+    see: [/Syarikat serta perkara yang direkodkan dan dikira:/],
+    keep: [/Log dan kiraan lawatan perkhidmatan di hadapan laman web/],
     cookie: [
       /perkhidmatan di hadapan laman web mungkin menetapkan kukinya sendiri/i,
     ],
+  },
+};
+
+const leadVisitCounting: Record<PrivacyLanguage, RegExp> = {
+  en: /\bcount page visits\b/i,
+  zh: /统计页面访问/,
+  ms: /\bmengira lawatan halaman\b/i,
+};
+
+const mailSharedDisclosures: Record<
+  PrivacyLanguage,
+  Record<"what" | "from" | "for", RegExp[]>
+> = {
+  en: {
+    what: [
+      /company that sends our email logs/i,
+      /invisible image/i,
+      /counts? of opened emails/i,
+      /list of addresses that get no more emails/i,
+    ],
+    from: [
+      /company that sends our email/i,
+      /delivery logs/i,
+      /invisible image/i,
+      /list of blocked addresses/i,
+    ],
+    for: [
+      /company that sends our email/i,
+      /delivery logs/i,
+      /invisible image/i,
+      /count how many emails are opened/i,
+      /blocked list/i,
+    ],
+  },
+  zh: {
+    what: [
+      /代发邮件的公司/,
+      /发信记录/,
+      /看不见的图片/,
+      /开信次数/,
+      /不再收信的邮箱名单/,
+    ],
+    from: [/代发邮件的公司/, /发信与送达记录/, /看不见的图片/, /拒发名单/],
+    for: [/代发邮件的公司/, /发信记录/, /看不见的图片/, /开信次数/, /拒发名单/],
+  },
+  ms: {
+    what: [
+      /syarikat penghantar e-mel/i,
+      /imej yang tidak kelihatan/i,
+      /kiraan e-mel yang dibuka/i,
+      /senarai alamat yang tidak lagi menerima e-mel/i,
+    ],
+    from: [
+      /syarikat penghantar e-mel/i,
+      /log penghantaran/i,
+      /pemuatan imej yang tidak kelihatan/i,
+      /senarai sekatan/i,
+    ],
+    for: [
+      /syarikat penghantar e-mel/i,
+      /log penghantaran/i,
+      /imej yang tidak kelihatan/i,
+      /mengira berapa banyak e-mel yang dibuka/i,
+      /senarai sekatan/i,
+    ],
+  },
+};
+
+const mailLiveDisclosures: Record<
+  PrivacyLanguage,
+  Record<"see" | "keep" | "ask", RegExp[]>
+> = {
+  en: {
+    see: [
+      /invisible image/i,
+      /without recording who opened them/i,
+      /by accident/i,
+      /spam/i,
+      /verification and password-reset emails/i,
+      /taken off the blocked list/i,
+    ],
+    keep: [
+      /Records of the company that sends our email/,
+      /don’t record who opened them/i,
+      /no end date/i,
+      /after your account is erased/i,
+    ],
+    ask: [
+      /verification or password-reset emails/i,
+      /blocked list/i,
+      /accidental unsubscribe/i,
+      /spam/i,
+      /blocks verification and password-reset emails/i,
+      /taken off the list/i,
+    ],
+  },
+  zh: {
+    see: [
+      /看不见的图片/,
+      /不记录是谁打开的/,
+      /误点退订/,
+      /垃圾邮件/,
+      /验证邮箱和重设密码的邮件/,
+      /请求移出名单/,
+    ],
+    keep: [
+      /代发邮件公司的记录/,
+      /不记录是谁打开的/,
+      /没有到期时间/,
+      /账号已经抹掉/,
+    ],
+    ask: [
+      /收不到验证或重设密码邮件/,
+      /误点退订/,
+      /垃圾邮件/,
+      /拒发名单/,
+      /收不到验证邮箱和重设密码邮件/,
+      /请求移出名单/,
+    ],
+  },
+  ms: {
+    see: [
+      /imej yang tidak kelihatan/i,
+      /tidak merekodkan siapa yang membukanya/i,
+      /secara tidak sengaja/i,
+      /spam/i,
+      /e-mel pengesahan dan tetapan semula kata laluan/i,
+      /dikeluarkan daripada senarai sekatan/i,
+    ],
+    keep: [
+      /Rekod syarikat penghantar e-mel/,
+      /tidak merekodkan siapa yang membukanya/i,
+      /tiada tarikh tamat/i,
+      /selepas akaun anda dihapuskan/i,
+    ],
+    ask: [
+      /tidak menerima e-mel pengesahan atau tetapan semula kata laluan/i,
+      /senarai sekatan/i,
+      /secara tidak sengaja/i,
+      /spam/i,
+      /menyekat e-mel pengesahan dan tetapan semula kata laluan/i,
+      /dikeluarkan daripada senarai itu/i,
+    ],
+  },
+};
+
+const proxyKeepsChecks: Record<
+  PrivacyLanguage,
+  { always: RegExp[]; withVisitCounts: RegExp[]; avoid: RegExp }
+> = {
+  en: {
+    always: [/dashboard/i, /request logs/i, /random sample/i],
+    withVisitCounts: [/visit counts/i],
+    avoid: /\blook back\b/i,
+  },
+  zh: {
+    always: [/后台/, /请求日志/, /随机抽样/],
+    withVisitCounts: [/访问统计/],
+    avoid: /回看/,
+  },
+  ms: {
+    always: [/papan pemuka/i, /log permintaan/i, /sampel rawak/i],
+    withVisitCounts: [/kiraan lawatan/i],
+    avoid: /\bmelihat semula\b/i,
   },
 };
 
@@ -913,9 +1097,10 @@ function proxyCountsVisits(language: PrivacyLanguage, text: string): boolean {
   return false;
 }
 
-test("every language of the privacy notice discloses the service in front of the site in what, from, for and cookie", () => {
+test("every language of the privacy notice discloses the service in front of the site in what, from, for, see, keep and cookie", () => {
+  const { proxyLogs, proxyKeeps } = siteFacts();
   for (const language of ["en", "zh", "ms"] as const) {
-    const { sections } = renderPrivacyText(language);
+    const { lead, sections } = renderPrivacyText(language);
     for (const [section, patterns] of Object.entries(
       proxyDisclosures[language],
     )) {
@@ -926,6 +1111,146 @@ test("every language of the privacy notice discloses the service in front of the
           text,
           pattern,
           `privacy.${language} section "${section}" dropped its disclosure for the service in front of the site`,
+        );
+    }
+    const countsVisits =
+      proxyLogs !== null && proxyCountsVisits(language, proxyLogs[language]);
+    if (countsVisits)
+      assert.match(
+        lead,
+        leadVisitCounting[language],
+        `privacy.${language} lead must mention counting page visits`,
+      );
+    if (proxyKeeps !== null) {
+      const { always, withVisitCounts, avoid } = proxyKeepsChecks[language];
+      for (const pattern of [
+        ...always,
+        ...(countsVisits ? withVisitCounts : []),
+      ])
+        assert.match(
+          proxyKeeps[language],
+          pattern,
+          `proxyKeeps.${language} missing expected factual retention detail`,
+        );
+      assert.doesNotMatch(
+        proxyKeeps[language],
+        avoid,
+        `proxyKeeps.${language} must avoid indirect look-back phrasing`,
+      );
+    }
+  }
+});
+
+test("every language discloses the mail provider across what, from, for, see, keep and ask, with suppression recovery and #see links", () => {
+  const { email, mailCompany, mailKeeps } = siteFacts();
+  const emptyFacts = {
+    ...siteFacts(),
+    noticeFrom: null,
+    mailCompany: null,
+    mailKeeps: null,
+    serverCompany: null,
+    serverCountry: null,
+    leavesMalaysia: null,
+    proxyLogs: null,
+    proxyKeeps: null,
+  };
+  for (const language of ["en", "zh", "ms"] as const) {
+    // Shared prose stays vendor-agnostic when site facts are unknown.
+    const shared = renderPrivacyText(language, emptyFacts);
+    assert.doesNotMatch(
+      shared.lead,
+      /\b(?:Brevo|Cloudflare)\b/i,
+      `privacy.${language} lead must not hardcode provider names outside siteFacts()`,
+    );
+    for (const [section, text] of Object.entries(shared.sections))
+      assert.doesNotMatch(
+        text,
+        /\b(?:Brevo|Cloudflare)\b/i,
+        `privacy.${language} section "${section}" must not hardcode provider names outside siteFacts()`,
+      );
+    for (const [section, patterns] of Object.entries(
+      mailSharedDisclosures[language],
+    )) {
+      const text = shared.sections[section];
+      assert.ok(text, `privacy.${language} is missing section "${section}"`);
+      for (const pattern of patterns)
+        assert.match(
+          text,
+          pattern,
+          `privacy.${language} section "${section}" missing vendor-agnostic mail-provider disclosure`,
+        );
+    }
+
+    // With live site facts, #see, #keep and #ask carry complete disclosures and
+    // suppression recovery guidance with clickable contact-email links.
+    const live = renderPrivacyText(language);
+    if (mailCompany !== null)
+      for (const pattern of mailLiveDisclosures[language].see)
+        assert.match(
+          live.sections.see,
+          pattern,
+          `privacy.${language} section "see" missing mail-provider disclosure`,
+        );
+    if (mailKeeps !== null)
+      for (const pattern of mailLiveDisclosures[language].keep)
+        assert.match(
+          live.sections.keep,
+          pattern,
+          `privacy.${language} section "keep" missing mail-provider retention disclosure`,
+        );
+    for (const pattern of mailLiveDisclosures[language].ask)
+      assert.match(
+        live.sections.ask,
+        pattern,
+        `privacy.${language} section "ask" missing suppression recovery guidance`,
+      );
+
+    // Intra-page #see links and contact-email links in rendered HTML.
+    const article = privacyByLanguage[language]({
+      Fact: factIn(siteFacts(), language),
+      privacy: "",
+    });
+    const seeHeading = article.sections.find(({ id }) => id === "see")!.heading;
+    const expectedSeeLinks: Record<string, number> = {
+      what: 2,
+      from: 1,
+      for: 2,
+      cookie: 1,
+    };
+    for (const section of article.sections) {
+      const html = renderToStaticMarkup(section.body);
+      const seeLinks = [...html.matchAll(/<a\b[^>]*\bhref="#see"[^>]*>/g)];
+      assert.equal(
+        seeLinks.length,
+        expectedSeeLinks[section.id] ?? 0,
+        `privacy.${language} section "${section.id}" #see link count`,
+      );
+      if (section.id !== "see") {
+        const withoutSeeLinks = plain(
+          html.replace(/<a\b[^>]*\bhref="#see"[^>]*>[\s\S]*?<\/a>/g, ""),
+        );
+        assert.ok(
+          !withoutSeeLinks.includes(seeHeading),
+          `privacy.${language} section "${section.id}" still mentions "${seeHeading}" as plain text instead of linking to #see`,
+        );
+      }
+      if (section.id === "see")
+        assert.ok(
+          html.includes(`href="mailto:${email}"`),
+          `privacy.${language} section "see" missing contact email recovery link`,
+        );
+      if (section.id === "ask")
+        assert.equal(
+          [
+            ...html.matchAll(
+              new RegExp(
+                `href="mailto:${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`,
+                "g",
+              ),
+            ),
+          ].length,
+          2,
+          `privacy.${language} section "ask" should link contact email in both general requests and suppression recovery row`,
         );
     }
   }

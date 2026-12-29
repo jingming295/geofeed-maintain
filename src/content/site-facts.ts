@@ -20,9 +20,11 @@ export type SiteFacts = {
   /**
    * The company that sends the site's email and its country, then what it keeps
    * of each email and for how long, how it counts the opened ones, and which
-   * addresses get no more emails.
+   * addresses get no more emails; and how long those logs, counts and list are
+   * kept.
    */
   mailCompany: Known<"privacy">;
+  mailKeeps: Known<"privacy">;
   /** The company whose server the site runs on, and the server's country. */
   serverCompany: Known<"privacy">;
   serverCountry: Known<"privacy">;
@@ -80,9 +82,14 @@ export function siteFacts(): SiteFacts {
     },
     termsFrom: { en: "28 December 2026", zh: "2026 年 12 月 28 日" },
     mailCompany: {
-      en: "Brevo, in France. For 1 month, it keeps who each email went to, the subject, when it was sent and whether it arrived, but not the text. Each email has an invisible image that loads when someone opens the message. That lets Brevo count how many emails are opened, without recording who opened them. Brevo also keeps a list of addresses: those that don’t work, those that unsubscribed and those that marked one of the emails as spam. An address on that list gets no more emails from this site until we take it off",
-      zh: "Brevo，在法国。它会把每封邮件的收件人、主题、发送时间和是否送达保留 1 个月，不留正文。每封邮件里都有一张看不见的图片，有人打开邮件时就会加载。这样 Brevo 就能统计有多少封邮件被打开，但不记录是谁打开的。Brevo 还会留一份名单，记下无效、退订过或把其中一封邮件标为垃圾邮件的邮箱。名单上的邮箱不会再收到这个网站的邮件，直到网站把它移出名单",
-      ms: "Brevo, di Perancis. Selama 1 bulan, ia menyimpan catatan bagi setiap e-mel: penerima, subjek, masa penghantaran dan sama ada e-mel itu sampai, tetapi bukan teksnya. Setiap e-mel mengandungi imej yang tidak kelihatan, dan imej itu dimuatkan apabila seseorang membuka e-mel tersebut. Dengan cara ini, Brevo mengira berapa banyak e-mel yang dibuka, tetapi tidak merekodkan siapa yang membukanya. Brevo juga menyimpan senarai alamat: yang tidak berfungsi, yang berhenti melanggan dan yang menandai salah satu e-mel itu sebagai spam. Alamat dalam senarai itu tidak lagi menerima e-mel daripada laman web ini sehingga kami mengeluarkan alamat itu",
+      en: "Brevo, in France. For 1 month, it keeps who each email went to, the subject, when it was sent and whether it arrived, but not the text. Each email has an invisible image that loads when someone opens the message. That lets Brevo count how many emails are opened, without recording who opened them. Brevo also keeps a list of addresses that don’t work, that unsubscribed (including by accident), or that marked one of the emails as spam. An address on that list gets no more emails from this site, including verification and password-reset emails, until we take it off",
+      zh: "Brevo，在法国。它会把每封邮件的收件人、主题、发送时间和是否送达保留 1 个月，不留正文。每封邮件里都有一张看不见的图片，有人打开邮件时就会加载。这样 Brevo 就能统计有多少封邮件被打开，但不记录是谁打开的。Brevo 还会留一份拒发名单，记下无效、退订过（包括误点退订）或把邮件标为垃圾邮件的邮箱。名单上的邮箱不会再收到这个网站的邮件，包括验证邮箱和重设密码的邮件，直到网站把它移出名单",
+      ms: "Brevo, di Perancis. Selama 1 bulan, ia menyimpan rekod bagi setiap e-mel: penerima, subjek, masa penghantaran dan sama ada e-mel itu sampai, tetapi bukan teksnya. Setiap e-mel mengandungi imej yang tidak kelihatan, dan imej itu dimuatkan apabila seseorang membuka e-mel tersebut. Dengan cara ini, Brevo mengira berapa banyak e-mel yang dibuka, tetapi tidak merekodkan siapa yang membukanya. Brevo juga menyimpan senarai alamat yang tidak berfungsi, yang berhenti melanggan (termasuk secara tidak sengaja), atau yang menandai e-mel sebagai spam. Alamat dalam senarai itu tidak lagi menerima e-mel daripada laman web ini, termasuk e-mel pengesahan dan tetapan semula kata laluan, sehingga kami mengeluarkan alamat tersebut",
+    },
+    mailKeeps: {
+      en: "Brevo keeps its delivery logs for 1 month. Its counts of opened emails don’t record who opened them. Its list of addresses that don’t work, unsubscribed or marked an email as spam has no end date. An address on that list stays until we take it off, even after your account is erased",
+      zh: "Brevo 会把发信记录保留 1 个月。它的开信统计不记录是谁打开的。拒发名单没有到期时间，就算你的账号已经抹掉，名单上的邮箱仍会一直留着，直到网站把它移出名单",
+      ms: "Brevo menyimpan log penghantarannya selama 1 bulan. Kiraan e-mel yang dibuka tidak merekodkan siapa yang membukanya. Senarai alamat yang tidak berfungsi, yang berhenti melanggan atau yang menandai e-mel sebagai spam tiada tarikh tamat. Alamat dalam senarai itu kekal sehingga kami mengeluarkannya, walaupun selepas akaun anda dihapuskan",
     },
     serverCompany: { en: "UpCloud", zh: "UpCloud", ms: "UpCloud" },
     serverCountry: { en: "Singapore", zh: "新加坡", ms: "Singapura" },
@@ -97,9 +104,9 @@ export function siteFacts(): SiteFacts {
       ms: "Cloudflare, di Amerika Syarikat. Ia menyampaikan halaman dan menangkis serangan. Untuk mengesan serangan, ia merekodkan sampel rawak permintaan serta permintaan yang disekatnya: alamat IP, halaman yang diminta, pelayar dan masa. Dengan skrip kecil pada setiap halaman laman web ini, ia juga mengira lawatan untuk kami: halaman yang dilawati, dari laman web mana anda datang, negara, pelayar dan sistem, jenis peranti, sama ada anda mengklik pautan, memuatkan semula halaman atau kembali ke situ, serta berapa cepat halaman itu dimuatkan. Kami menggunakan kiraan itu untuk mengetahui halaman yang dibaca oleh orang ramai. Cloudflare tidak menetapkan kuki untuk mengira lawatan. Hanya apabila sesuatu permintaan kelihatan mencurigakan, Cloudflare menyemak pelayar terlebih dahulu lalu menetapkan kukinya sendiri yang dinamakan cf_clearance. Kuki ini biasanya sah selama 30 minit",
     },
     proxyKeeps: {
-      en: "We can look back 31 days in these logs and 6 months in the visit counts. Cloudflare itself keeps its sample of requests for up to 12 months",
-      zh: "这些日志可以回看 31 天，访问统计可以回看 6 个月。Cloudflare 自己会把抽样的请求记录最多保留 12 个月",
-      ms: "Kami boleh melihat semula log ini hingga 31 hari ke belakang, dan kiraan lawatan hingga 6 bulan. Cloudflare sendiri menyimpan sampel permintaan yang direkodkannya sehingga 12 bulan",
+      en: "In our Cloudflare dashboard, the request logs stay available for 31 days and the visit counts for 6 months. Cloudflare itself keeps its random sample of requests for up to 12 months",
+      zh: "在 Cloudflare 后台里，这些请求日志可查 31 天，访问统计可查 6 个月。Cloudflare 自己会把随机抽样的请求记录最多保留 12 个月",
+      ms: "Dalam papan pemuka Cloudflare kami, log permintaan kekal tersedia selama 31 hari dan kiraan lawatan selama 6 bulan. Cloudflare sendiri menyimpan sampel rawak permintaan sehingga 12 bulan",
     },
   };
 }

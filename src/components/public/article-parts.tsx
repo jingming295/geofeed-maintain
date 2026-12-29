@@ -24,6 +24,8 @@ export function Points({ children }: { children: Blocks }) {
         list,
         marker,
         "[&>li]:pl-[22px] [&>li]:before:left-[3px] [&>li]:before:content-['–']",
+        // Room for a link in each adjacent item (`text-link.tsx`), matching `article.tsx`.
+        "max-md:[&>li:has(a)+li:has(a)]:mt-2.5",
       )}
     >
       {children}

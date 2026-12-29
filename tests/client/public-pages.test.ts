@@ -780,6 +780,7 @@ test("without scripts the demonstration only tells: nothing to press, and a sent
 test("an article is built alike in every language: its parts, its examples, its links, its facts and its sources", () => {
   // Some of the pages it links to have a version in each language.
   const target = (href: string) => {
+    if (href.startsWith("#")) return href;
     const page = everyPage.find(
       ({ path }) => siteUrl(origin, path) === href.split("#")[0],
     );
@@ -945,6 +946,7 @@ const pageOf: Record<OpenFact, LegalId> = {
   noticeFrom: "privacy",
   termsFrom: "terms",
   mailCompany: "privacy",
+  mailKeeps: "privacy",
   serverCompany: "privacy",
   serverCountry: "privacy",
   leavesMalaysia: "privacy",
@@ -1184,6 +1186,17 @@ test("legal pages and site facts keep effective dates and numbers in lockstep ac
         termsFrom: { ...live.termsFrom!, zh: "2026 年 12 月 29 日" },
       }),
     /termsFrom\.zh/,
+  );
+  assert.throws(
+    () =>
+      checkSiteFactParity({
+        ...live,
+        mailKeeps: {
+          ...live.mailKeeps!,
+          ms: live.mailKeeps!.ms.replace("1", "2"),
+        },
+      }),
+    /mailKeeps\.ms/,
   );
   assert.throws(
     () =>
@@ -1514,6 +1527,8 @@ test("every open fact with a language left out does not compile, and that langua
     termsFrom: { en: "One" },
     // @ts-expect-error -- mailCompany is also shown on the Malay notice
     mailCompany: { en: "One", zh: "One" },
+    // @ts-expect-error -- mailKeeps is also shown on the Malay notice
+    mailKeeps: { en: "One", zh: "One" },
     // @ts-expect-error -- serverCompany is also shown on the Malay notice
     serverCompany: { en: "One", zh: "One" },
     // @ts-expect-error -- serverCountry is also shown on the Malay notice

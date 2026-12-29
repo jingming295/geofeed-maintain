@@ -15,7 +15,7 @@ import type { LegalWords } from "./words";
 const { issuesUrl } = siteFacts();
 
 export const privacy: LegalWords = ({ Fact }) => ({
-  lead: "We collect what the site needs to run your account, write and publish your geofeed file, and stop abuse. There are no ads, and we don’t sell your data.",
+  lead: "We collect what the site needs to run your account, write and publish your geofeed file and stop abuse, and we count page visits. There are no ads, and we don’t sell your data.",
   date: (
     <>
       Effective date: <Fact name="noticeFrom" />
@@ -91,8 +91,14 @@ export const privacy: LegalWords = ({ Fact }) => ({
             <li>Emails between you and us, whoever writes first.</li>
             <li>
               What the service in front of the site logs and counts when someone
-              visits, with an account or without one. That is listed under “Who
-              can see it”.
+              visits, with an account or without one. That is listed under{" "}
+              <TextLink href="#see">Who can see it</TextLink>.
+            </li>
+            <li>
+              What the company that sends our email logs about emails to you,
+              counts of opened emails from an invisible image in each message,
+              and its list of addresses that get no more emails. Details are
+              under <TextLink href="#see">Who can see it</TextLink>.
             </li>
           </Points>
           <p>
@@ -131,6 +137,13 @@ export const privacy: LegalWords = ({ Fact }) => ({
             correcting a location, and what they note down when they reset your
             two-step verification.
           </li>
+          <li>
+            From the company that sends our email, your email provider and your
+            email app: delivery logs, loads of the invisible image when an email
+            is opened, and bounces, unsubscribes or spam reports that add an
+            address to its list of blocked addresses. See{" "}
+            <TextLink href="#see">Who can see it</TextLink>.
+          </li>
         </Points>
       ),
     },
@@ -148,8 +161,16 @@ export const privacy: LegalWords = ({ Fact }) => ({
             this privacy notice or the terms of use.
           </p>
           <p>
-            The service in front of the site delivers its pages. “Who can see
-            it” explains what it logs and counts, and why.
+            The service in front of the site delivers its pages.{" "}
+            <TextLink href="#see">Who can see it</TextLink> explains what it
+            logs and counts, and why.
+          </p>
+          <p>
+            The company that sends our email delivers the site’s messages, keeps
+            delivery logs, uses an invisible image to count how many emails are
+            opened, and keeps a blocked list so it stops emailing addresses that
+            bounce, unsubscribe or report spam. See{" "}
+            <TextLink href="#see">Who can see it</TextLink>.
           </p>
           <p>We don’t use your data for ads, and we don’t sell it.</p>
         </>
@@ -196,7 +217,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
           </Pair>
           <Pair name="Company that sends our email">
             Your email address and the emails sent to you. Company:{" "}
-            <Fact name="mailCompany" />.
+            <Fact name="mailCompany" />. If your address is blocked from getting
+            our emails, write to <MailAddress inText /> to ask for it to be
+            taken off the blocked list.
           </Pair>
           <Pair name="Company whose server we use">
             Whatever is stored on the server. Company:{" "}
@@ -205,7 +228,7 @@ export const privacy: LegalWords = ({ Fact }) => ({
           </Pair>
           <Pair name="Service in front of the site">
             Every request to the site passes through it. Company, and what it
-            logs: <Fact name="proxyLogs" />.
+            logs and counts: <Fact name="proxyLogs" />.
           </Pair>
           <Pair name="Google">
             Emails between you and us, whoever writes first, because our address
@@ -278,6 +301,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
             if it can’t be sent. The rest, showing what it was for, when and
             whether it went out, is erased within 31 days.
           </Pair>
+          <Pair name="Records of the company that sends our email">
+            <Fact name="mailKeeps" />.
+          </Pair>
           <Pair name="Publishing records">
             Kept for 90 days after publishing finishes.
           </Pair>
@@ -297,7 +323,7 @@ export const privacy: LegalWords = ({ Fact }) => ({
             mentioned above, a city or postal code you entered twice, and the
             site’s internal numbers for accounts, AS numbers and files.
           </Pair>
-          <Pair name="Logs of the service in front of the site">
+          <Pair name="Logs and visit counts of the service in front of the site">
             <Fact name="proxyKeeps" />.
           </Pair>
           <Pair name="Backups">
@@ -368,6 +394,13 @@ export const privacy: LegalWords = ({ Fact }) => ({
               Write to us if you want it deleted. An administrator will delete
               it, and after 30 days it is erased.
             </Pair>
+            <Pair name="You aren’t getting verification or password-reset emails">
+              Your address may be on the blocked list of the company that sends
+              our email, including after an accidental unsubscribe or spam
+              report. That blocks verification and password-reset emails too.
+              Write to <MailAddress inText /> to ask for it to be taken off the
+              list.
+            </Pair>
           </Pairs>
         </>
       ),
@@ -394,8 +427,8 @@ export const privacy: LegalWords = ({ Fact }) => ({
             newest entry you have seen in the log shown on the Overview page.
             That stays on your device, even after you sign out. On pages you can
             read without signing in, the site sets no cookies. The service in
-            front of the site may set a cookie of its own, and “Who can see it”
-            says when.
+            front of the site may set a cookie of its own, and{" "}
+            <TextLink href="#see">Who can see it</TextLink> says when.
           </p>
         </>
       ),

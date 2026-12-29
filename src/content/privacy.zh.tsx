@@ -15,7 +15,7 @@ import type { LegalWords } from "./words";
 const { issuesUrl } = siteFacts();
 
 export const privacy: LegalWords = ({ Fact }) => ({
-  lead: "网站收集维护账号、生成并发布 geofeed 文件以及防止滥用所需的数据。没有广告，也不会出售你的数据。",
+  lead: "网站收集维护账号、生成并发布 geofeed 文件以及防止滥用所需的数据，也会统计页面访问。没有广告，也不会出售你的数据。",
   date: (
     <>
       生效日期：
@@ -75,7 +75,12 @@ export const privacy: LegalWords = ({ Fact }) => ({
             </li>
             <li>你和网站之间的往来邮件，不管谁先发。</li>
             <li>
-              有人访问网站时，不管有没有账号，网站前面的服务记录和统计的内容。具体内容列在“谁会看到”里。
+              有人访问网站时，不管有没有账号，网站前面的服务记录和统计的内容。具体内容列在
+              <TextLink href="#see">谁会看到</TextLink>里。
+            </li>
+            <li>
+              代发邮件的公司就发给你的邮件记下的发信记录、通过每封邮件里看不见的图片统计的开信次数，以及不再收信的邮箱名单。具体内容见
+              <TextLink href="#see">谁会看到</TextLink>。
             </li>
           </Points>
           <p>
@@ -106,6 +111,10 @@ export const privacy: LegalWords = ({ Fact }) => ({
           <li>
             来自管理员：在你的账号里做的修改，例如更正位置，以及重设你的两步验证时记下的说明。
           </li>
+          <li>
+            来自代发邮件的公司、你的邮箱服务商和邮件软件：发信与送达记录、打开邮件时加载看不见的图片的记录，以及因投递失败、退订或标为垃圾邮件而加入拒发名单的记录。见
+            <TextLink href="#see">谁会看到</TextLink>。
+          </li>
         </Points>
       ),
     },
@@ -118,7 +127,12 @@ export const privacy: LegalWords = ({ Fact }) => ({
             用来开设账号、让你登录、防止滥用、生成并发布你的文件，以及向你发送邮件。网站本身会在验证邮箱、重设密码，以及管理员重设你的两步验证时发邮件。此外，在停用你的账号、下架文件，或者这份隐私说明或使用条款有改动时，也会发邮件告诉你。
           </p>
           <p>
-            网站前面的服务负责传送页面。它记录和统计什么、用来做什么，写在“谁会看到”一节。
+            网站前面的服务负责传送页面。它记录和统计什么、用来做什么，写在
+            <TextLink href="#see">谁会看到</TextLink>一节。
+          </p>
+          <p>
+            代发邮件的公司负责寄出网站的邮件、保留发信记录、用邮件里看不见的图片统计开信次数，并维护拒发名单，不再向投递失败、退订或标为垃圾邮件的邮箱发信。具体见
+            <TextLink href="#see">谁会看到</TextLink>。
           </p>
           <p>不会用于广告，也不会出售你的数据。</p>
         </>
@@ -156,7 +170,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
           </Pair>
           <Pair name="代发邮件的公司">
             你的邮箱以及发给你的邮件。公司：
-            <Fact name="mailCompany" />。
+            <Fact name="mailCompany" />
+            。如果你的邮箱被列入拒发名单而收不到邮件，请发邮件到{" "}
+            <MailAddress inText /> 请求移出名单。
           </Pair>
           <Pair name="提供服务器的公司">
             服务器上保存的所有内容。公司：
@@ -165,7 +181,7 @@ export const privacy: LegalWords = ({ Fact }) => ({
             <Fact name="serverCountry" />。
           </Pair>
           <Pair name="网站前面的服务">
-            访问网站的每一次请求都会经过它。公司和记录内容：
+            访问网站的每一次请求都会经过它。公司以及记录和统计的内容：
             <Fact name="proxyLogs" />。
           </Pair>
           <Pair name="Google">
@@ -230,6 +246,9 @@ export const privacy: LegalWords = ({ Fact }) => ({
             邮件一发出，正文就会抹掉；如果发不出去，也会在一天内抹掉。其余信息，包括用途、时间和是否发出，会在
             31 天内抹掉。
           </Pair>
+          <Pair name="代发邮件公司的记录">
+            <Fact name="mailKeeps" />。
+          </Pair>
           <Pair name="发布记录">发布完成后保留 90 天。</Pair>
           <Pair name="用来统计尝试次数的摘要">大约 15 分钟。</Pair>
           <Pair name="操作记录">
@@ -244,7 +263,7 @@ export const privacy: LegalWords = ({ Fact }) => ({
             个字符、你重复填写过的城市或邮编，以及账号、AS
             号和文件在网站内部的编号。
           </Pair>
-          <Pair name="网站前面服务的日志">
+          <Pair name="网站前面服务的日志和访问统计">
             <Fact name="proxyKeeps" />。
           </Pair>
           <Pair name="备份">
@@ -301,6 +320,10 @@ export const privacy: LegalWords = ({ Fact }) => ({
             <Pair name="账号被停用">
               如果想删除，请发邮件联系。由管理员删除，满 30 天后抹掉。
             </Pair>
+            <Pair name="收不到验证或重设密码邮件">
+              你的邮箱可能因误点退订或标为垃圾邮件等原因被列入代发邮件公司的拒发名单。名单上的邮箱也收不到验证邮箱和重设密码邮件。请发邮件到{" "}
+              <MailAddress inText /> 请求移出名单。
+            </Pair>
           </Pairs>
         </>
       ),
@@ -324,7 +347,8 @@ export const privacy: LegalWords = ({ Fact }) => ({
             浏览器还会记住你选的浅色或深色外观，以及侧边栏是否收起。Overview
             页面展示着操作记录，浏览器也会记住你看到哪一条，关掉标签页就会清除。这些都留在你的设备上，退出登录后也是如此。不用登录就能看的页面，网站不设
             Cookie。网站前面的服务可能会设置一个自己的
-            Cookie，具体什么时候会设，见“谁会看到”。
+            Cookie，具体什么时候会设，见
+            <TextLink href="#see">谁会看到</TextLink>。
           </p>
         </>
       ),
