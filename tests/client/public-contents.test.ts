@@ -260,6 +260,51 @@ test("wayTo and sectionRead clamp upward bounds, rubber-band overscroll, unscrol
   );
 });
 
+test("pressed and look never lock onto missing or non-finite headings", () => {
+  for (const [label, tops, entry] of [
+    ["Infinity heading", [100, Infinity, 900], 1],
+    ["NaN heading", [100, Number.NaN, 900], 1],
+    ["out-of-range heading", [100, 900], 3],
+    ["empty tops", [], 0],
+  ] as const) {
+    const page: Page = { height: 900, scrolled: 0, end: 2200, tops };
+    // `wayTo` stays 0, while `pressed` omits `held` so scrollbar drags follow normally.
+    assert.equal(wayTo(page, entry), 0, label);
+    const afterPress = pressed(page, entry);
+    assert.equal(afterPress.held, undefined, label);
+    assert.equal("held" in afterPress, false, label);
+    assert.deepEqual(afterPress, { entry, fresh: false }, label);
+
+    // Dragging/scrolling after pressing a missing heading falls through to `sectionRead`.
+    const scrolledPage: Page = {
+      height: 900,
+      scrolled: 800,
+      end: 2200,
+      tops: tops.map((top) => top - 800),
+    };
+    const expectedSection = sectionRead(scrolledPage);
+    assert.deepEqual(
+      look(afterPress, scrolledPage, entry),
+      { entry: expectedSection, fresh: false },
+      `${label}: look after pressed`,
+    );
+
+    // A previously held entry whose heading later disappears releases instead of sticking.
+    assert.deepEqual(
+      look({ entry, held: 0, fresh: false }, scrolledPage, entry),
+      { entry: expectedSection, fresh: false },
+      `${label}: look with stale held`,
+    );
+
+    // Opening on `#<missing>` (`fresh: true`, `named = entry`) does not falsely lock `held: 0`.
+    assert.deepEqual(
+      look(opened, scrolledPage, entry),
+      { entry: expectedSection, fresh: true },
+      `${label}: look on fresh open`,
+    );
+  }
+});
+
 /** Deterministic fake DOM harness for `connectContents` without jsdom. */
 function makeContentsHarness({
   entries = [{ id: "one" }, { id: "two" }, { id: "three" }] as readonly {

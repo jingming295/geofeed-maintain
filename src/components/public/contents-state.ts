@@ -67,12 +67,14 @@ export type Reading = {
 
 export const opened: Reading = { entry: 0, fresh: true };
 
-/** Somebody pressed an entry: it is marked at once, and held. */
-export const pressed = (page: Page, entry: number): Reading => ({
-  entry,
-  held: wayTo(page, entry),
-  fresh: false,
-});
+const hasHeading = (tops: readonly number[], entry: number): boolean =>
+  entry >= 0 && Number.isFinite(tops[entry]);
+
+/** Somebody pressed an entry: it is marked at once, and held if its heading exists. */
+export const pressed = (page: Page, entry: number): Reading =>
+  hasHeading(page.tops, entry)
+    ? { entry, held: wayTo(page, entry), fresh: false }
+    : { entry, fresh: false };
 
 /**
  * A wheel, a finger or a key that moves the page: from now on it is the reader who
@@ -94,13 +96,18 @@ export const movedTo = (reading: Reading, named: number): Reading =>
 /** The page has moved, or changed its size. `named` is the URL's entry, or -1. */
 export function look(reading: Reading, page: Page, named: number): Reading {
   const { entry, held, fresh } = reading;
-  if (held !== undefined) {
+  if (held !== undefined && hasHeading(page.tops, entry)) {
     // On its way to the heading, or there. A scroll that leads away from it is
     // the reader's own, even one that no wheel, finger or key announced.
     const way = wayTo(page, entry);
     if (way <= Math.max(held, close)) return { entry, held: way, fresh };
   }
-  if (fresh && named >= 0 && wayTo(page, named) <= close)
+  if (
+    fresh &&
+    named >= 0 &&
+    hasHeading(page.tops, named) &&
+    wayTo(page, named) <= close
+  )
     return { entry: named, held: 0, fresh };
   return { entry: sectionRead(page), fresh };
 }
