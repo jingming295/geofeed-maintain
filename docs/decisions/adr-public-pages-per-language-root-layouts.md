@@ -6,7 +6,7 @@ Accepted (2026-12-25)
 
 ## Context
 
-Adding Simplified Chinese (`/zh`, `/zh/guides/*`, `/zh/privacy`, `/zh/terms`) and Malay (`/ms/privacy`) public pages alongside the existing English application required `<html lang="...">` on every response to match the page language (`en`, `zh-Hans`, `ms`) without changing any existing URL, breaking the client-side transition from `/identity/login` into `/app`, or violating existing repository guard tests (`tests/client/public-bypass.test.ts` forbids Next.js rewrites and redirects; `tests/client/legacy-retired.test.ts` forbids catch-all routes). Moving the single root `src/app/layout.tsx` into route groups also removes any shared root layout above unknown URLs, which would otherwise fall back to Next.js's default unstyled 404 page.
+Adding Simplified Chinese (`/zh`, `/zh/guides/*`, `/zh/privacy`, `/zh/terms`) and Malay (`/ms/privacy`) public pages alongside the existing English application required `<html lang="...">` on every response to match the page language (`en`, `zh-Hans`, `ms`) without changing any existing URL, breaking the client-side transition from `/identity/login` into `/app`, or violating existing repository guard tests (`tests/postgres/public-bypass.test.ts` forbids Next.js rewrites and redirects; `tests/client/legacy-retired.test.ts` forbids catch-all routes). Moving the single root `src/app/layout.tsx` into route groups also removes any shared root layout above unknown URLs, which would otherwise fall back to Next.js's default unstyled 404 page.
 
 ## Decision
 

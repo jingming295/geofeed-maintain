@@ -1694,6 +1694,32 @@ test("home page uses fail-closed homeSessionTarget and guide routes reject unkno
   }
 });
 
+test("public-pages ADRs cite existing test files and document the same-document anchor exception", () => {
+  const adrs = [
+    "docs/decisions/adr-public-pages-per-language-root-layouts.md",
+    "docs/decisions/adr-public-site-dynamic-fail-closed-single-origin.md",
+    "docs/decisions/adr-public-content-in-code-with-schema-locked-privacy-test.md",
+  ];
+  let citedTestFiles = 0;
+  for (const adr of adrs) {
+    const text = readFileSync(at(adr), "utf8");
+    for (const [, path] of text.matchAll(/`(tests\/[^`\s]+)`/g)) {
+      citedTestFiles += 1;
+      assert.ok(
+        existsSync(at(path)),
+        `${adr} cites nonexistent test file: ${path}`,
+      );
+    }
+  }
+  assert.ok(citedTestFiles >= 4);
+  const singleOriginAdr = readFileSync(
+    at("docs/decisions/adr-public-site-dynamic-fail-closed-single-origin.md"),
+    "utf8",
+  );
+  assert.match(singleOriginAdr, /same-document `#…` anchors[\s\S]*#see/);
+  assert.match(singleOriginAdr, /relative fragment links/);
+});
+
 test("Settings: the row, what the switch does each way, and what became of a click", async () => {
   assert.deepEqual(
     [publicPagesName, publicPagesRow, publicPagesNote(false)],

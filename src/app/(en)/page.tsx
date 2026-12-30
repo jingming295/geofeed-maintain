@@ -13,9 +13,9 @@ export const dynamic = "force-dynamic";
 export const generateMetadata = () => publicMetadata("home", "en");
 
 // The site's front door. Whoever is signed in goes on into the application, or
-// to finish two-step verification first; a session cookie that cannot be
-// checked fails closed to sign in. Everybody else gets the landing page while
-// the public pages are open, and is sent to sign in while they are not.
+// to finish email or two-step verification first; a session cookie that cannot
+// be checked fails closed to sign in. Everybody else gets the landing page
+// while the public pages are open, and is sent to sign in while they are not.
 export default async function Home() {
   const token = (await cookies()).get(identityCookieName)?.value ?? "";
   const target = await homeSessionTarget(getIdentityStore, token);

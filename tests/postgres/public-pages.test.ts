@@ -376,6 +376,16 @@ test("PostgreSQL public pages switch", { timeout: 120_000 }, async (t) => {
       "homeSessionTarget routes healthy sessions and fails closed to /identity/login on store/DB faults",
       async () => {
         await fresh();
+        const unverifiedId = (
+          await admin.query(
+            `INSERT INTO users (email,password_hash,credential_scheme,role,status,email_verified_at,verification_source)
+             VALUES ($1,'test-only','argon2id','user','pending',NULL,NULL) RETURNING id`,
+            [`${randomUUID()}@example.test`],
+          )
+        ).rows[0].id as string;
+        const emailPending = (
+          await store.issueSession(unverifiedId, "email_pending", fixture)
+        ).token;
         const restricted = (
           await store.issueSession(operator.id, "password_verified", fixture)
         ).token;
@@ -431,11 +441,15 @@ test("PostgreSQL public pages switch", { timeout: 120_000 }, async (t) => {
         const unknown = randomBytes(32).toString("base64url");
         const malformed = "not-a-session-token";
 
-        // Healthy DB: full -> /app, MFA -> /identity/mfa, invalid/empty -> null.
+        // Healthy DB: full -> /app, MFA -> /identity/mfa, email_pending -> /identity/status, invalid/empty -> null.
         assert.equal(await homeSessionTarget(() => store, full), "/app");
         assert.equal(
           await homeSessionTarget(() => store, restricted),
           "/identity/mfa",
+        );
+        assert.equal(
+          await homeSessionTarget(() => store, emailPending),
+          "/identity/status",
         );
         for (const token of [revoked, expired, unknown, malformed, ""])
           assert.equal(await homeSessionTarget(() => store, token), null);
@@ -454,7 +468,14 @@ test("PostgreSQL public pages switch", { timeout: 120_000 }, async (t) => {
 
         // Config fault inside getStore() fails closed for every cookie shape,
         // logging only the redacted fault code with zero token/URL/secret leak.
-        for (const token of [full, expired, revoked, malformed]) {
+        for (const token of [
+          full,
+          restricted,
+          emailPending,
+          expired,
+          revoked,
+          malformed,
+        ]) {
           const captured: string[] = [];
           const target = await homeSessionTarget(
             () => {
@@ -500,13 +521,51 @@ test("PostgreSQL public pages switch", { timeout: 120_000 }, async (t) => {
         assert.equal(driverRecord.error, "connection_lost");
         assert.ok(!driverCaptured[0].includes(full));
 
+        // Unknown runtime session purpose (e.g. rollback under a newer schema)
+        // fails closed to /identity/login with a redacted error log.
+        const unknownPurposeCaptured: string[] = [];
+        const fullActor = await store.currentSession(full);
+        assert.ok(fullActor);
+        assert.equal(
+          await homeSessionTarget(
+            () => ({
+              currentSession: async () => ({
+                ...fullActor,
+                session: {
+                  ...fullActor.session,
+                  purpose: "future_purpose" as never,
+                },
+              }),
+            }),
+            full,
+            (line) => unknownPurposeCaptured.push(line),
+          ),
+          "/identity/login",
+        );
+        assert.equal(unknownPurposeCaptured.length, 1);
+        const unknownPurposeRecord = JSON.parse(
+          unknownPurposeCaptured[0],
+        ) as Record<string, unknown>;
+        assert.equal(unknownPurposeRecord.scope, "public");
+        assert.equal(unknownPurposeRecord.event, "session_unreadable");
+        assert.equal(unknownPurposeRecord.error, "Error");
+        assert.ok(!unknownPurposeCaptured[0].includes("future_purpose"));
+        assert.ok(!unknownPurposeCaptured[0].includes(full));
+
         // Real PostgreSQL table fault through the default logger: every opaque
         // token shape (valid, expired, revoked, unknown) hits `sessions` and
         // fails closed; a syntactically malformed token is rejected before the
         // query (and still fails closed on store/connection faults above).
         await admin.query("ALTER TABLE sessions RENAME TO sessions_away");
         try {
-          for (const token of [full, expired, revoked, unknown]) {
+          for (const token of [
+            full,
+            restricted,
+            emailPending,
+            expired,
+            revoked,
+            unknown,
+          ]) {
             const before: number = logged.length;
             assert.equal(
               await homeSessionTarget(() => store, token),
