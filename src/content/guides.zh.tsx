@@ -170,7 +170,7 @@ export const guides: Record<GuideId, GuideWords> = {
   "ip-wrong-country": {
     summary: "怎么改、要等多久、哪些情况改不了。",
     article: ({ guide, register }) => ({
-      lead: "网站把你的地址认成别国时，没有一个地方能一次全改好；怎么办，看网络归谁管。网络归你管，就公开一份 geofeed（写明各地址段位置的纯文本文件），再到登记地址的机构加上链接。不归你管，就找宽带公司，或直接告诉出错的网站。",
+      lead: "网站把你的 IP 归属地认成别国时，没有一个地方能一次全改好；怎么办，看网络归谁管。网络归你管，就公开一份 geofeed（写明各地址段位置的纯文本文件），再到登记地址的机构加上链接。不归你管，就找宽带公司，或直接告诉出错的网站。",
       date,
       sections: [
         {
@@ -611,7 +611,7 @@ export const guides: Record<GuideId, GuideWords> = {
   "geofeed-format": {
     summary: "每一列怎么填，写给自己手写文件的人。",
     article: ({ guide, register }) => ({
-      lead: "geofeed 是用 UTF-8（支持各国文字的文本编码）保存的纯文本文件，一行一个地址段，用英文逗号分成五列。后四列都能留空，但四个逗号要留齐。代码、逗号或地址段写错，都可能让整行被跳过，下面逐项说明。",
+      lead: "geofeed 是 CSV 文件，就是用 UTF-8（支持各国文字的文本编码）保存的纯文本，一行一个地址段，用英文逗号分成五列。后四列都能留空，但四个逗号要留齐。代码、逗号或地址段写错，都可能让整行被跳过，下面逐项说明。",
       date,
       sections: [
         {

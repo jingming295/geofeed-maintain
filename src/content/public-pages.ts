@@ -73,14 +73,14 @@ export const publicPages = [
     versions: {
       en: {
         path: "/",
-        title: "Geofeed Maintain: write and publish your network’s geofeed",
+        title: "Geofeed Maintain: geofeed generator and hosting",
         description:
           "Websites get your network’s country wrong? Say where each address block is, publish a file, and get one HTTPS link. For networks with their own AS number.",
         heading: "Put every address block in the right place.",
       },
       zh: {
         path: "/zh",
-        title: "Geofeed Maintain：写好并公布你的 geofeed",
+        title: "Geofeed Maintain：写好并托管 geofeed 的工具",
         description:
           "网站把你的网络认成别的国家了吗？标明每个地址段在哪里，发布文件，得到一个 HTTPS 链接。给有自己 AS 号的网络用。",
         heading: "把每一段 IP，标到对的地方。",
@@ -120,7 +120,7 @@ export const publicPages = [
       },
       zh: {
         path: "/zh/guides/ip-wrong-country",
-        title: "IP 被认成别国怎么办：怎么改、要等多久",
+        title: "IP 定位不准，被认成别国怎么办：怎么改、要等多久",
         description:
           "网站为什么把你的 IP 认成别的国家，怎么用 geofeed 改正，MaxMind 和谷歌各要等多久，哪些情况改不了。",
         heading: "IP 被认成别国怎么办",
@@ -153,14 +153,14 @@ export const publicPages = [
     versions: {
       en: {
         path: "/guides/geofeed-format",
-        title: "Geofeed format (RFC 8805) and common mistakes",
+        title: "Geofeed CSV format (RFC 8805) and common mistakes",
         description:
           "The five columns of a geofeed, a complete example with IPv4 and IPv6, and the mistakes that make readers skip a line.",
         heading: "Geofeed format and common mistakes",
       },
       zh: {
         path: "/zh/guides/geofeed-format",
-        title: "geofeed 格式（RFC 8805）和常见错误",
+        title: "geofeed CSV 格式（RFC 8805）和常见错误",
         description:
           "geofeed 一行五列，各写什么；一份 IPv4 和 IPv6 都有的完整例子；哪些写法会让别人跳过那一行。",
         heading: "geofeed 格式和常见错误",

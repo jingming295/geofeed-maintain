@@ -7,7 +7,7 @@ const appIsInEnglish = "注册和登录后的页面目前是英文。";
 
 export const home: HomeWords = {
   hero: {
-    lead: "要是网站把你的网络认成别的国家，吃亏的是客户：网店可能换成别国语言和货币，影片可能看不了，刷卡可能被拦。Geofeed Maintain 帮你写好并托管一个公开文件，叫 geofeed，标明每个地址段在哪里。",
+    lead: "要是网站把你的网络认成别的国家，吃亏的是客户：网店可能换成别国语言和货币，影片可能看不了，刷卡可能被拦。Geofeed Maintain 这个工具帮你写好并托管一个公开文件，叫 geofeed，标明每个地址段在哪里。",
     note: `给有自己 AS 号的网络用。${appIsInEnglish}`,
   },
   demo: {

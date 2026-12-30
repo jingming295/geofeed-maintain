@@ -205,7 +205,7 @@ export const guides: Record<GuideId, GuideWords> = {
   "ip-wrong-country": {
     summary: "How to fix it, how long it takes, and when it can’t be fixed.",
     article: ({ guide, register }) => ({
-      lead: "When websites put your addresses in the wrong country, no single place can fix it everywhere; what to do depends on who runs the network. If you run it, publish a geofeed (a public file listing where your address blocks are used) and link to it at the registry where they are registered. If not, ask your internet provider or the website.",
+      lead: "When websites guess where your addresses are (IP geolocation) and get the country wrong, no single place can fix it everywhere; what to do depends on who runs the network. If you run it, publish a geofeed (a public file listing where your address blocks are used) and link to it at the registry where they are registered. If not, ask your internet provider or the website.",
       date,
       sections: [
         {
@@ -748,7 +748,7 @@ export const guides: Record<GuideId, GuideWords> = {
   "geofeed-format": {
     summary: "Every column explained, for files written by hand.",
     article: ({ guide, register }) => ({
-      lead: "A geofeed is a plain-text file in UTF-8 (a text encoding that covers every writing system), with one address block per line and five comma-separated columns. Every location column is optional, as long as you keep all four commas. A slip in a code, a comma, or an address block can get a line skipped; each is explained below.",
+      lead: "A geofeed is a CSV file: plain text in UTF-8 (a text encoding that covers every writing system), with one address block per line and five comma-separated columns. Every location column is optional, as long as you keep all four commas. A slip in a code, a comma, or an address block can get a line skipped; each is explained below.",
       date,
       sections: [
         {

@@ -28,6 +28,7 @@ import {
   MailAddress,
   mailAddressHtml,
 } from "../../src/components/public/mail-address";
+import { SiteNameMarkup } from "../../src/components/public/site-name-markup";
 import {
   announcedBlocks,
   legend,
@@ -91,7 +92,8 @@ import { pageMetadata } from "../../src/server/public-metadata";
  * page are built alike, every link leads to something that is there, and what a
  * page writes about itself comes from the list and the configured origin alone.
  * The sentences themselves are not repeated here: they are `src/content/`, and
- * may change there alone. The demonstration's other states are
+ * may change there alone, as long as they keep the words people search with
+ * (backlog ticket 24). The demonstration's other states are
  * `public-demo.test.ts`, which entry of an article's contents is marked is
  * `public-contents.test.ts`, and whether the privacy notice is true is
  * `privacy-notice.test.ts`.
@@ -709,6 +711,89 @@ test("the head: title, description, address, languages and share data, all on th
     const said = everyPage.map((page) => page[each]);
     assert.equal(new Set(said).size, said.length, each);
   }
+});
+
+/*
+ * What people type into a search engine, by the page that answers it: the words
+ * that stand together in one sentence of its opening, and those in its title.
+ * docs/public-pages.md has the same table.
+ */
+const searchedFor: [PublicPageId, PublicLanguage, string[], string[]][] = [
+  ["home", "en", ["geofeed", "generator"], ["geofeed", "generator"]],
+  ["home", "zh", ["geofeed", "工具"], ["geofeed", "工具"]],
+  ["ip-wrong-country", "en", ["IP geolocation"], []],
+  ["ip-wrong-country", "zh", ["IP 归属地"], ["IP 定位"]],
+  ["geofeed-format", "en", ["geofeed", "CSV"], ["geofeed", "CSV"]],
+  ["geofeed-format", "zh", ["geofeed", "CSV"], ["geofeed", "CSV"]],
+];
+
+test("the words people search with: in one sentence of the opening, and in the title", () => {
+  // The site's own name has "geofeed" in it, and does not count.
+  const says = (text: string, words: string[]) => {
+    const rest = text.replaceAll(siteName, "").toLowerCase();
+    return words.every((word) => rest.includes(word.toLowerCase()));
+  };
+  const missing = searchedFor.flatMap(([id, language, inOpening, inTitle]) => {
+    const { html, title } = everyPage.find(
+      (page) => page.id === id && page.language === language,
+    )!;
+    // The paragraph under the H1, or beside it on the landing page.
+    const opening = /<\/h1><p\b[^>]*>([\s\S]*?)<\/p>/.exec(html);
+    assert.ok(opening, `${id} in ${language}`);
+    const sentences = plain(opening[1]).split(/(?<=[.?!])\s+|(?<=[。？！])/);
+    return [
+      ...(sentences.some((sentence) => says(sentence, inOpening))
+        ? []
+        : [`${id} in ${language}, opening: ${inOpening.join(" + ")}`]),
+      ...(says(title, inTitle)
+        ? []
+        : [`${id} in ${language}, title: ${inTitle.join(" + ")}`]),
+    ];
+  });
+  assert.deepEqual(missing, []);
+  for (const { language, title } of pageVersions("home"))
+    assert.ok(title.startsWith(siteName), `home in ${language}: ${title}`);
+});
+
+test("what the site is called, for search engines: the front door says it alone, on the configured origin", () => {
+  const inScript = (from: string) => {
+    const html = renderToStaticMarkup(
+      React.createElement(SiteNameMarkup, { origin: from }),
+    );
+    // One script, and no "<" in it that could close it.
+    const script = /^<script type="application\/ld\+json">([^<]*)<\/script>$/;
+    assert.match(html, script);
+    return script.exec(html)![1];
+  };
+  for (const from of [origin, "https://two.example"]) {
+    assert.deepEqual(JSON.parse(inScript(from)), {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      name: "Geofeed Maintain",
+      url: from,
+    });
+    // The page's own address, to the letter.
+    assert.equal(pageMetadata(from, "home", "en").alternates?.canonical, from);
+  }
+  const hostile = `${origin}/</script><script>alert(1)</script><!--`;
+  assert.ok(inScript(hostile).includes("\\u003c/script>"));
+  assert.equal(JSON.parse(inScript(hostile)).url, hostile);
+  // Nothing else draws it, and no page has it among its words.
+  assert.deepEqual(
+    under("src")
+      .filter((file) =>
+        /SiteNameMarkup|ld\+json/.test(readFileSync(at(`src/${file}`), "utf8")),
+      )
+      .sort(),
+    ["app/(en)/page.tsx", "components/public/site-name-markup.tsx"],
+  );
+  // While the pages are open, the front door draws it in front of its page.
+  assert.match(
+    readFileSync(at("src/app/(en)/page.tsx"), "utf8"),
+    /if \(!site\.open\) redirect\("\/identity\/login"\);\s*return \(\s*<>\s*<SiteNameMarkup origin=\{site\.origin\} \/>\s*<HomePage\b/,
+  );
+  for (const { id, language, html } of everyPage)
+    assert.doesNotMatch(html, /ld\+json/, `${id} in ${language}`);
 });
 
 test("the pictures a shared link shows are there, 1200 by 630", () => {

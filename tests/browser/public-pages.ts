@@ -20,7 +20,8 @@
 // behind. A switch that cannot be read: closed for visitors, never called Off in
 // Settings, Email untouched, and the other way round. What a search engine gets:
 // the first HTML of every listed page, whole, under any Host and whoever asks,
-// with its own head, robots.txt, the sitemap and the pictures. What a person
+// with its own head, on the front door alone the note that names the site
+// (backlog ticket 24), robots.txt, the sitemap and the pictures. What a person
 // gets: every link by its name and address, and each place on the site followed
 // from each page, in the same tab; the same page without scripts and nothing that
 // looks as if it could be pressed; the way through it by Tab and in a screen
@@ -675,6 +676,12 @@ const headOf = (html: string) => {
         [rel, hreflang, href].filter(Boolean).join(" "),
       )
       .sort(),
+    // Notes in schema.org's words, which stand in the page and not in its head.
+    jsonLd: [
+      ...html.matchAll(
+        /<script\b[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi,
+      ),
+    ].map(([, json]) => JSON.parse(json) as unknown),
   };
 };
 /** The head one version of a page must have, on this origin. */
@@ -721,6 +728,18 @@ const headWanted = (
       ),
       `canonical ${url}`,
     ].sort(),
+    // The front door alone tells a search engine what the site is called.
+    jsonLd:
+      path === "/"
+        ? [
+            {
+              "@context": "https://schema.org",
+              "@type": "WebSite",
+              name: "Geofeed Maintain",
+              url: from,
+            },
+          ]
+        : [],
   };
 };
 
@@ -1907,7 +1926,7 @@ async function main() {
       ]);
       const [home, robots, sitemap, signIn, register, ...rest] = answers;
       same(
-        `${label}: / leads to sign-in, every other page of the list (${hidden.join(", ")}) is not found, signed in or not, and kept out of search engines, there is no robots.txt or sitemap, and nothing gives the pages away, the register page neither`,
+        `${label}: / leads to sign-in, every other page of the list (${hidden.join(", ")}) is not found, signed in or not, and kept out of search engines, there is no robots.txt or sitemap, and nothing gives the pages away or notes the site's name for a search engine, the register page neither`,
         [
           [home.status, home.headers.location],
           rest.map(({ status, body }) => [status, headOf(body).metas.robots]),
@@ -1922,6 +1941,7 @@ async function main() {
               ),
             ),
           ),
+          answers.some(({ body }) => body.includes("ld+json")),
         ],
         [
           [307, "/identity/login"],
@@ -1929,6 +1949,7 @@ async function main() {
           [404, "no-store"],
           [404, "no-store"],
           [200, 200],
+          false,
           false,
           false,
         ],
@@ -2362,7 +2383,7 @@ async function main() {
       }: (typeof pages)[number]) => {
         const answer = await read(path);
         same(
-          `${path}: its own title, description, address, languages and share data, all in <head>`,
+          `${path}: its own title, description, address, languages and share data, all in <head>, and ${path === "/" ? "one note that names the site" : "no note that names the site"}`,
           headOf(answer.body),
           headWanted(origin, id, language),
         );

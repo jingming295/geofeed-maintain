@@ -4,7 +4,7 @@ import type { HomeWords } from "./words";
 
 export const home: HomeWords = {
   hero: {
-    lead: "When websites get your network’s country wrong, your customers feel it: shops can show the wrong language or currency, movies can go missing, cards can be declined. Geofeed Maintain writes and hosts a geofeed, a public text file saying where each block is.",
+    lead: "When websites get your network’s country wrong, your customers feel it: shops can show the wrong language or currency, movies can go missing, cards can be declined. Geofeed Maintain is a generator that writes and hosts a geofeed, a public text file saying where each block is.",
     note: "For networks with their own AS number.",
   },
   demo: {
