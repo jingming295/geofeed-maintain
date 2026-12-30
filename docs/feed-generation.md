@@ -5,7 +5,7 @@
 ## 前置条件
 
 - 已按 [PostgreSQL 基础层](postgresql-foundation.md) 迁移数据库；`drizzle/0010_*.sql` 新增 `feed_jobs`，不含数据。
-- Web 侧需要与[数据库会话](postgresql-sessions.md)相同的配置：PostgreSQL 连接、`IDENTITY_ORIGIN`、`SESSION_SECRET`（锚点签名用同一个服务端密钥）。缺任一项时接口返回脱敏 `503`。
+- Web 侧需要与[数据库会话](postgresql-sessions.md)相同的配置：PostgreSQL 连接、`IDENTITY_ORIGIN`、`SESSION_SECRET`（锚点签名用同一个服务端密钥）。缺任一项时接口返回脱敏 `503`。另外两项可选：`FEED_STORAGE_DIR`（或 `DATA_DIR`）要与 worker 的相同，`FEED_STORAGE_MIN_FREE_MB` 改磁盘空间下限（见下文“磁盘空间下限”）。
 - worker 侧需要 `PG_DATABASE_URL`、`FEED_STORAGE_DIR`（或 `DATA_DIR`，默认 `<DATA_DIR>/feeds`），以及可选的 `RIPE_TIMEOUT_MS`（默认 `15000`，100..120000）、`RIPE_MAX_RETRY`（默认 `3`，1..5）、`RIPE_SOURCE_APP`（每个 RIPEstat 请求带的 `sourceapp`，默认 `geofeed-maintain`，1–64 个字母、数字、`-` 或 `_`）与 `FEED_JOB_LEASE_MS`（租约长度，默认 `12000`，1000..60000）。worker 不读 `@/server/config`，所以不需要 `SESSION_SECRET`。
 
 ## 路由
@@ -32,18 +32,53 @@
 | 409 `stale_anchor`       | 锚点超过 15 秒或来自未来                                                                 |
 | 413 `body_too_large`     | 正文超过 8 KB，在读取正文前拒绝                                                          |
 | 429 `rate_limited`       | 本账号 15 分钟内第 61 个及以后的新任务，或第 601 个及以后的请求（见下文“点击限流”），`Retry-After` 为到重试能过为止的秒数 |
+| 503 `storage_low`        | 存版本文件的磁盘剩余空间低于下限，而这次点击会新建任务（见下文“磁盘空间下限”）           |
 | 503 `unavailable`        | 配置缺失、数据库不可用等基础设施故障：脱敏响应体，不回显 SQL、路径或版本 ID              |
 
 ## 点击限流
 
 新任务按**本账号**限 60 个 / 15 分钟，每个已登录的生成请求另按**本账号**限 600 个 / 15 分钟（固定窗口，从窗口内第一次记账起算），都与 prefix 同步的桶分开计数（60 为 2026-11-21、600 为 2026-11-25 所有者的决定，AD-14/CAP-7）。没有全站上限（2026-11-25 所有者的决定，取消 2026-11-22 的全站 300 个）：它让两三个新账号就能把所有人锁在外面；打到 RIPEstat 的量由另一次构建的并发限制负责。计数用身份层同一张 `identity_rate_counters` 和同一条原子 upsert（`src/infra/db/rate-limit.ts` 的 `countBuckets`，`PostgresCredentials.throttle` 也走它），桶名 `publish:account:<sha256(user_id)>`（新任务）与 `publish:requests:account:<sha256(user_id)>`（请求），额度在 `taskLimits` / `taskRequestLimits`。不设来源桶，只有身份接口按 IP 计。
 
-- **每个请求先记一次请求**（2026-11-25，`TaskLimiter.admit`）：Origin 与 Cookie 通过之后、读正文之前，自成一条语句提交，不管这次点击最后得到什么（新任务、重放、加入在途任务、`400`、`404`、`409`）；被拒的一次也算。它只用来兜住不开始新工作的点击。
-- **只在真的开始新工作时记新任务**（2026-11-22 所有者的决定）：在入队事务里、即将插入 `feed_jobs` 新行的那一刻记本账号的 publish 桶（`FeedJobStore.enqueue` 的 `beforeInsert`，`TaskLimiter.charge`）。所以同幂等键的重放（返回原任务）、在途任务的加入（记录已有 queued/running 任务时的新点击），以及一切被拒的点击（`400`、`404`、`409`）都不记。Overview 待发布卡在 `409 stale_anchor` 后会用同一个幂等键、新锚点重提一次：被拒的那次不记，重提插入任务时记一次，所以这样一次点击总共只记一个新任务（两个请求）。同账号的并发点击在授权事务锁住的 users 行上排队，所以"先查已有任务再记账"看得到彼此。
+- **每个请求先记一次请求**（2026-11-25，`TaskLimiter.admit`）：Origin 与 Cookie 通过之后、读正文之前，自成一条语句提交，不管这次点击最后得到什么（新任务、重放、加入在途任务、`400`、`404`、`409`、`503 storage_low`）；被拒的一次也算。它只用来兜住不开始新工作的点击。
+- **只在真的开始新工作时记新任务**（2026-11-22 所有者的决定）：在入队事务里、即将插入 `feed_jobs` 新行的那一刻记本账号的 publish 桶（`FeedJobStore.enqueue` 的 `beforeInsert`，`TaskLimiter.charge`）。所以同幂等键的重放（返回原任务）、在途任务的加入（记录已有 queued/running 任务时的新点击），以及一切被拒的点击（`400`、`404`、`409`、`503 storage_low`）都不记。Overview 待发布卡在 `409 stale_anchor` 后会用同一个幂等键、新锚点重提一次：被拒的那次不记，重提插入任务时记一次，所以这样一次点击总共只记一个新任务（两个请求）。同账号的并发点击在授权事务锁住的 users 行上排队，所以"先查已有任务再记账"看得到彼此。
 - **被拒的新任务哪里都不记**：`charge` 总在入队事务里，超限（或之后任何失败）回滚时一并撤销。计数先于插入，并发点击也不会越过上限。
 - 新任务只对 `full` 会话记账：未撤销、未过期、`auth_version` 为当前，且已完成两步验证（2026-11-22 所有者的决定：只拿到密码的人不能把所有者一直顶在上限）。还没完成两步验证的活会话（`email_pending`、`password_verified`）的请求记在它自己的桶（`publish:requests:session:<token 摘要>`，同样 600 个），不碰账号的任何桶，未超限时由入队事务答 `403 forbidden`、不建任务；它们的第二步由身份层两步验证接口自己的计数限制。缺少、撤销、过期或版本已变的 Cookie 在读正文前答 `401`，不碰任何计数。
 - 超限（两种都是）：`429 {"code":"rate_limited","message":"Too many publishes. Try again in N minutes."}`；`Retry-After` 是到重试能过为止的秒数（这次碰到的、已到上限的桶里剩余最长的，至少 1），`N` 为 `Retry-After / 60` 向上取整，1 写作 "1 minute"；`no-store`；不建任务、不写版本、不调 RIPE。My ASNs 的 Publish 与 Overview 待发布卡的 Publish 按状态码、`code` 与 `Retry-After` 自己拼这句显示为状态行，不读服务端文案：`rate_limited` 是上面那句，其他 429（没有正文、代理给的、旧版本的 `site_busy`）写 "Publishing is busy right now. Try again in N minutes."；没有可用的 `Retry-After` 时 N 写 15。
 - 不限流：锚点、在途任务、轮询、版本列表、恢复。它们不建版本、不调上游。旧 SQLite 的 `/api/asn/rebuildfeed` 已于 2026-11-21 下线。
+
+## 磁盘空间下限
+
+存版本文件的磁盘（`FEED_STORAGE_DIR` 所在的文件系统）剩余空间低于下限时，不开始新的发布：版本文件是这个系统里唯一能被人靠不停点击写满磁盘的东西（红队 E6-F5）。2026-12-30 起下限跟着磁盘的大小走；此前固定是 2 GiB，总共只有 1 GiB 的磁盘一次都发布不了。检查在 `src/infra/feed-store/watermark.ts` 的 `storageShortage`。
+
+- **默认的下限**：磁盘总量的四分之一，最多 2 GiB。1 GiB 的磁盘是 256 MiB，4 GiB 的是 1 GiB，8 GiB 及以上的是 2 GiB。总量与剩余就是 `df` 显示的 Size 与 Avail，剩余刚好等于下限时还能发布。
+- **自己定下限**：`FEED_STORAGE_MIN_FREE_MB`，单位 MiB，可以带小数，写多少就是多少（比磁盘还大时每次都拒绝）；`0` 关掉这项检查。空着、只有空格、负数或不是数字，都当作没有设。只有 Web 应用读它，改了要重启 Web 应用。
+- **只拒绝会新建任务的点击**：判断与记新任务在同一处（入队事务里、即将插入 `feed_jobs` 新行的那一刻），先看磁盘再记账。同幂等键的重放、加入在途任务的点击照常 `202`，其他的拒绝照旧。已经在排队或运行的任务照常做完，恢复不受限制，`/api/health` 也不看它。剩余空间在事务开始之前就量好：网络盘上的 `statfs` 可能卡住，放在事务里会一直占着账号的行锁。
+- **应答**：`503 {"code":"storage_low","message":"This site is low on storage space, so nothing was published. Public content is unchanged. Contact the administrator."}`，`no-store`，不说还剩多少，也不说是哪个目录。不建任务，不记新任务（请求照记一次）。腾出空间以后不用重启，下一次点击就能发布。
+- **读不出剩余空间时放行**（目录还没建、没有权限）：真有问题，由写文件的那一步报出来，任务记 `generation_failed`。
+
+每拒绝一次，Web 应用的日志多一行，搜 `storage_low` 就能找到：
+
+```json
+{
+  "at": "2026-12-30T08:00:00.000Z",
+  "scope": "feed-jobs",
+  "event": "storage_low",
+  "freeMiB": 255,
+  "floorMiB": 256,
+  "totalMiB": 1024,
+  "directory": "/data/feeds",
+  "setting": "FEED_STORAGE_MIN_FREE_MB"
+}
+```
+
+剩余、下限、总量就是这次判断用的那三个数，单位 MiB，写成整数：剩余与总量舍去小数，下限进一，所以 `freeMiB` 总是小于 `floorMiB`。`directory` 是量的那个目录，`setting` 是改下限的设置。这一行从不写账号、邮箱或 AS 号。
+
+看到页面上那句话或日志里这一行，有四种办法：
+
+1. 换一块更大的磁盘，或把现在这块扩大；
+2. 运行一次版本回收，删掉被淘汰满一小时（宽限期的默认值）的版本文件和没有任何版本行引用的目录：在源码目录里是 `npm run feed:gc`；镜像与打包好的构建里没有这条命令，是 `node worker/feed-gc.mjs`（见[同机备份、版本回收与恢复演练](feed-backup.md)）；
+3. 删掉或移走同一块磁盘上的其他文件，例如旧的备份；
+4. 把 `FEED_STORAGE_MIN_FREE_MB` 设得低一些。要留余地：磁盘真的写满时，发布以 `generation_failed` 失败，同一块磁盘上的数据库也写不进去。
 
 ## 期限与锚点
 
@@ -146,18 +181,22 @@ RIPEstat 每个 IP 最多允许 8 个并发请求，并要求带 `sourceapp` 标
 
 `/manage/asns` 每行的公开链接旁新增 **Generate**：锚点在页面加载时就为每行取好，并且只在页面可见时刷新（一个隐藏的标签页里锚点仍会每 15 秒过期，后台持续重取等于每分钟每行 4 次签名校验）；点击时再按估出的服务器时间复核 TTL，缺少锚点或锚点已过期时**由点击自己取一个**，随后提交并每 1.5 秒轮询一次，最多轮询到服务端给出的 `deadlineAt`；到点即停止并显示超时文案，`deadline_exceeded` 与生成失败使用不同文案。成功后显示“已发布”，并重新探测该行的公开链接，把状态从 “Not published yet” 更新为 “Published”；失败文案明确说明公开内容未改变。同一标签页同一时间只允许一次生成。
 
+没有被接受的点击在这一页与 Overview 的待发布卡上说同一句话：两处都用 `src/modules/catalog/messages.ts` 的 `publishRefusedMessage`，按状态码与 `code` 选，不读服务端文案。`503 storage_low` 是 "This site is low on storage space, so nothing was published. Public content is unchanged. Contact the administrator."（怎么解决见上文“磁盘空间下限”），其他 `503` 与 `500` 仍是 "The publish request was not accepted. Try again."。
+
 同一行的 **Versions** 链到 `/manage/asns/<asnId>/versions`：表格列出保留的版本（版本号、UTC 创建时间、行数、当前版标记），每行一个 **Restore**，当前版没有按钮。恢复成功后重新读取列表，文案明确“公开链接现在提供这一版的字节，标注未改变”；失败时 404 只说这一版不可用，`401`/`403` 与列表页共用 `messages.statusMessage`：`origin_not_allowed` 指向站点配置，`forbidden` 指向“先完成两步验证”，其余 403/401 才提示重新登录，不区分被淘汰、他人与被下架。
 
 ## 验证
 
 ```bash
-npm run test:client   # tests/client/printed-location.test.ts、publish-failure-copy.test.ts
+npm run test:client   # tests/client/printed-location.test.ts、publish-failure-copy.test.ts、rate-limited.test.ts
 PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_local npm run test:pg
 ```
 
 - `tests/postgres/feed-jobs.test.ts`：锚点字段与 TTL、无会话/他人记录的 401/404、`deadline_at = received_at + 60 秒` 的精确断言、重复点击返回原行且期限不变、不同键在已有任务时加入该任务（单飞）、跨 ASN 复用键 400、过期与伪造锚点 409、跨站 403 与超长正文 413 且零行、被 `moderation_block` 下架的记录在入队时就是 404、过期任务不会被再次点击加入、返回的状态用数据库时钟判断、入队时记录的版本/修订与提交时的复核（记录软删、账号停用、修订变化、`auth_version` 变化都不产生版本）、以及轮询（本人/他人/未知/跨记录同一 404、读即清扫、迟到任务永不被领取、积压时先领剩余预算最多的任务（t、t+5 s、t+10 s 收到的三个任务按 t+10 s、t+5 s、t 被领取）、租约已过期的 `running` 任务排在期限更晚的排队任务之后且之后仍能被重新领取（`attempts` 为 2）、`EXPLAIN` 显示领取的候选扫描走 `feed_jobs_deadline_active_idx` 且 `deadline_at > statement_timestamp()` 是索引条件、租约抢占与 fence、成功后版本为 `successful` 且指针指向它、首次发布创建指针行、第二次成功移动指针而旧行与旧文件保留、期限/失去 fence/修订变化/账号停用/记录被下架五种拒绝下指针与公开字节逐字节不变（后三种 `stale` 的任务记为 `stale`）、超期任务不产生版本且已发布版本照常可读、撤权后 401），以及发布审计（首次与再次发布各一条 `publish_feed`、行的 actor/target/`metadata` 形状、请求者不是所有者时 actor 为请求者、被拒的完成不写行；注入 CHECK 让审计写失败时完成抛错、指针/版本/修订不变且任务仍为 `running`；所有者的保存先持有 users 行再取记录行时，完成在 users 行上等待、两者都完成且无 40P01），“保存不发布”（已发布记录上依次做所有者标注、新增 Prefix、管理员代改标注后指针/版本数/公开字节不变且修订确实递增）与“有标注无发布仍是同一个 404”。
 - `tests/postgres/feed-generate.test.ts`：CRLF 与逐字节 CSV、`/24` 展开、更具体标注优先、`/25` 例外、他 AS 的更具体子前缀（如 `/24`）被排除、他 AS 宣告的更宽父前缀（含覆盖自有 `/22` 的 `/21` 与覆盖自有 `/24` 的 `/23`、与他 AS 子前缀并存、与自有子前缀并存及等价/无关/IPv6/非法条目）被忽略且不发起上游查询、他 AS 的 `/23` 排除它覆盖的两个 `/24`、自有子前缀不误判、落在自有子前缀内的 `/24` 不为父前缀查询、`/25`–`/32` 相关前缀不查询（查了就抛错的夹具下仍能发布，同一份答案里他 AS 的 `/24` 照样排除）、即使换算后落在自有前缀内的畸形 IPv4（超过 255 回绕、空段、前导零、前导空白）也忽略、主机位非零的 CIDR 不算网络且 IPv6 前缀没有要查的相关前缀、经本地 HTTP 服务走真实适配器的实时响应（非法、带空白或主机位非零的 `related_prefixes` 让发布记 `generation_failed`，合法的父前缀、兄弟前缀、IPv6 与 `/25` 条目照常发布）、IPv6 父子前缀原样共存、逗号换行与孤立 `\r` 清洗、过宽前缀与 20 万行上限、空结果失败、`related_prefixes` 缺失按空集而结构错误或任一条目不可用仍失败，以及 worker 的完整路径（写文件 + `successful` 版本 + 指针 + 任务成功，含他 AS 更宽父前缀下的实发布）、注册表不可达记为 `upstream_unavailable`、生成本身失败记为 `generation_failed`、期限中途到点、预算已耗尽、fence 失效被丢弃、短租约在运行期间被续租（1 秒租约跑 2.5 秒仍能提交，且租约始终早于期限结束），以及“点击后被标注”的完整拒绝路径（`setLocation` 递增 `revision` → 完成事务返回 `stale` → 任务记为 `stale`、无版本、无文件、无指针），运行中账号 `auth_version` 变化（改密码）同样以 `stale` 结束且之后再发布一次照常成功，提交被拒为 `stale` 而记失败之前期限已过时记为 `deadline_exceeded`，还有字典里作废的代码（worker 写出的字节里作废的地区为空，作废的国家或地区四列全空、城市与邮编也不打印，前缀保留代码，恢复后照常打印），以及没有作废时 worker 写出的字节与规则移进 `printedLocation` 之前逐字节相同（只有国家、带地区、带城市与邮编且其中有逗号与换行、宽前缀绕开自己的子前缀展开、IPv6 父子前缀原样共存、不在路由与未标注的行不打印）。字典同步递增修订让在途发布 `stale` 的路径在 `tests/postgres/dictionary.test.ts` 里走。
 - `tests/postgres/pending-diff.test.ts`（同步后的刷新与待发布预览）：缓存里非法、带空白与主机位非零的条目被忽略且对应的缓存行不读；刷新不为 `/25`–`/32` 相关前缀发查询、不落库，旧版本残留的这类缓存行预览不读也不采信；落在自有子前缀内的 `/24`，刷新与预览读库都不为父前缀查询、落库或读取。
+- `tests/postgres/storage-floor.test.ts`（磁盘空间下限；每一条都从点击接口走，磁盘的大小是假装的，另有一条让真的 `statfs` 与 `df` 对照）：1 GiB 几乎全空、没有设置时接受，worker 发布，公开链接提供新内容；剩 255 MiB 时的完整应答与 `no-store`、每次恰好一行的完整日志、不建任务、不记新任务而请求照记，新任务的额度用完时答的仍是磁盘；总量 1、4、8、100 GiB 的默认下限，剩余刚好等于下限时接受、少一个块就拒绝；设置写 `256`、`512`、`0.5` 与比磁盘还大的数；`0` 时剩 0 字节也接受，而且不去量；空、空格、`-1`、`abc`、`Infinity` 当作没有设；在途任务的加入与重放照常 `202`、不写日志，worker 照样做完它；`400`、`401`、`403`、`404`、`409` 与空间够时逐字节相同、不写日志；腾出空间后同一个进程里下一次点击就接受；按 `df` 的单位算（`bsize` 与 `frsize` 不同，或者没有 `frsize`）；`statfs` 还没回答时账号的行没有被锁；目录不存在时接受，写不进去的目录由 worker 记 `generation_failed`。
+- `tests/client/rate-limited.test.ts`：没有被接受的点击在两处发布界面的那句话——两种 `429`、`409`、`503 storage_low`，其他 `503` 与 `500` 仍是原来那句。浏览器脚本 `tests/browser/focus-kept.ts` 在两处页面上各看一遍。
 - `tests/client/publish-failure-copy.test.ts`：两处发布界面（待发布卡的 `publish-job.ts`、My ASNs 的 `asn-manager.tsx`）按 `failureCode` 给四个失败码各自的一句，`stale` 是所有者定的那句，不认识或缺失的码显示 "Publishing stopped"。
 - `tests/client/printed-location.test.ts`：`printedLocation` 的每一种情况（都有效、作废的地区、作废的国家或地区不论地区与城市邮编、每列清洗），以及守卫：`feed-source.ts` 与 `strip-prefix.ts` 都导入并调用它，都没有自己的 CASE、作废标记判断、手拼的地区或 `clean`。
 - `tests/postgres/fault-injection.test.ts`：故障注入矩阵逐行——上游拒绝（`upstream_unavailable`，指针与字节逐字节不变）、上游挂起（`deadline_exceeded`，无版本、无残留目录）、生成本身失败（`generation_failed`，注册表一次都没被问）、数据库把记录行锁到期限之后（提交被拒、指针不动）、worker 被杀后租约到期被重新领取且只发布一次、被接管后迟到的提交被 fence 拒绝、无行引用的版本目录过了宽限期被 GC 删除而有行引用的一律保留、备份持屏障时孤儿清扫一个文件都不删、恢复演练在会话/Passkey 计数或 Prefix 归属与 manifest 不符时以 `mismatch` 失败且源库零写入，以及注入带密码/token/种子/恢复码的故障后日志行与 `identity_audit_events.metadata` 里只剩脱敏标记。
@@ -168,4 +207,4 @@ PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_loc
 - 发布只在上面那个完成事务里发生；保留与恢复只操作版本状态与指针，不删文件：`deleting` 版本的文件由版本回收在宽限期后删除。失败任务留下的文件由 worker 自行清理，但那是尽力而为：清理本身失败、或进程在“写文件”与“提交”之间崩溃时，目录里会留下一个没有任何版本行引用的文件。这种孤儿永远不会被公开链接读取（读取只按指针里的版本 ID 定位），版本回收（`npm run feed:gc`，建议通过定时任务定期运行）的目录扫描会在宽限期后删掉它（见[同机备份、版本回收与恢复演练](feed-backup.md)），绝不会删除任何被 `feed_versions` 行引用的目录。
 - 本切片不实现前缀同步（Epic 4），也不允许它将来顺手发布：`tests/postgres/no-auto-publish.test.ts` 只放行一个指针写模块与三个调用者，第四个写点或第四个调用者会让测试在引入时就失败。
 - 不写 `DATA_DIR/geofeed`；旧 SQLite 生成器与 `/api/asn/rebuildfeed` 已于 2026-11-21 下线。
-- 任务触发的额度见上文“点击限流”（新任务本账号 60 个、请求本账号 600 个 / 15 分钟）；此外每次点击仍受 60 秒期限与“一次最多一个可领取任务”约束。
+- 任务触发的额度见上文“点击限流”（新任务本账号 60 个、请求本账号 600 个 / 15 分钟）；此外每次点击仍受磁盘空间下限、60 秒期限与“一次最多一个可领取任务”约束。

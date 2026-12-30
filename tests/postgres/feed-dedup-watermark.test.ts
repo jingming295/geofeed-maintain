@@ -1,7 +1,7 @@
 // Red-team E6-F5/E1-F6 regression suite (fix-feed-write-quota and the
 // as_number index): publishing identical bytes must not open a new version,
-// the disk watermark gate must answer from real filesystem facts, and the
-// numeric-address lookup must run on the index, not a table scan.
+// and the numeric-address lookup must run on the index, not a table scan. The
+// free-space floor of Publish has its own suite, `storage-floor.test.ts`.
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,10 +19,6 @@ import {
 import { PostgresFeedSource } from "../../src/infra/db/feed-source";
 import { quoteSchema } from "../../src/infra/db/migrate";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
-import {
-  storageWatermarkBreached,
-  storageWatermarkMinBytes,
-} from "../../src/infra/feed-store/watermark";
 import {
   LegacyFeedGenerator,
   runOneFeedJob,
@@ -42,7 +38,7 @@ const fakeLookup = (): PrefixLookup => ({
 });
 
 test(
-  "feed dedup, disk watermark and the as_number index",
+  "feed dedup and the as_number index lookup",
   { timeout: 120_000 },
   async (t) => {
     const root = createPostgresPool(config);
@@ -227,49 +223,3 @@ test(
     }
   },
 );
-
-test("storage watermark gate", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "geofeed-watermark-"));
-  const env = { FEED_STORAGE_DIR: dir };
-
-  // Defaults: a floor of 2048 MiB, disabled with 0.
-  assert.equal(storageWatermarkMinBytes({ ...env }), 2048 * 1024 * 1024);
-  assert.equal(
-    storageWatermarkMinBytes({ ...env, FEED_STORAGE_MIN_FREE_MB: "0" }),
-    0,
-  );
-  assert.equal(
-    storageWatermarkMinBytes({ ...env, FEED_STORAGE_MIN_FREE_MB: "512" }),
-    512 * 1024 * 1024,
-  );
-
-  // A real filesystem with plenty free: not breached.
-  assert.equal(await storageWatermarkBreached({ ...env }), false);
-
-  // A floor no filesystem can pass: breached — the flood stops here.
-  assert.equal(
-    await storageWatermarkBreached({
-      ...env,
-      FEED_STORAGE_MIN_FREE_MB: String(2 ** 20),
-    }),
-    true,
-  );
-
-  // Disabled: never breached.
-  assert.equal(
-    await storageWatermarkBreached({
-      ...env,
-      FEED_STORAGE_MIN_FREE_MB: "0",
-    }),
-    false,
-  );
-
-  // A missing root must not shadow the write path's own error.
-  assert.equal(
-    await storageWatermarkBreached({
-      FEED_STORAGE_DIR: "/nonexistent-geofeed-root",
-      FEED_STORAGE_MIN_FREE_MB: "1",
-    }),
-    false,
-  );
-});

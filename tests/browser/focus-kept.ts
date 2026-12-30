@@ -20,6 +20,8 @@
 // meanwhile is not called back, and what cannot be used is no stop for Tab. By pointer
 // and by finger all is as it was, the phone's field given up included, but that
 // Publish stays grey until the page has the new data.
+// A refused publish says so in the page's own words, on the Overview and on My ASNs,
+// and a full disk has a sentence of its own.
 // The walk makes a database of its own and drops it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -93,6 +95,7 @@ type Locator = {
   filter(options: object): Locator;
   getByRole(role: string, options?: object): Locator;
   getByLabel(label: string, options?: object): Locator;
+  innerText(): Promise<string>;
   click(options?: object): Promise<void>;
   tap(): Promise<void>;
   count(): Promise<number>;
@@ -216,6 +219,26 @@ const done = (data: unknown): Answer => ({
   status: 200,
   body: { code: 0, data },
 });
+/**
+ * How a publish is refused, and what both pages say of it: only a full disk
+ * has words of its own, and the server's are never shown.
+ */
+const refusals: [how: string, answer: Answer, words: string][] = [
+  ["refused", refused, "The publish request was not accepted. Try again."],
+  [
+    "refused for a full disk",
+    {
+      status: 503,
+      body: { code: "storage_low", message: "Not for the page." },
+    },
+    "This site is low on storage space, so nothing was published. Public content is unchanged. Contact the administrator.",
+  ],
+  [
+    "failed",
+    { status: 500, body: {} },
+    "The publish request was not accepted. Try again.",
+  ],
+];
 
 /** A sync's question that can be answered for a second and a half. */
 const runsOut = () =>
@@ -335,6 +358,15 @@ const works = async (tab: Tab, what: string) => {
     place.same && place.ring && !place.waits,
     place,
   );
+};
+/** The line under it says this, and nothing else. */
+const says = async (tab: Tab, what: string, line: Locator, words: string) => {
+  let said = "";
+  await until(async () => {
+    said = (await line.innerText()).trim();
+    return said === words;
+  });
+  tab.check(`${what}: the page says “${words}”`, said === words, said);
 };
 /** Opens a dialog by key and waits until it has the focus and stands there. */
 const opens = async (tab: Tab, one: Locator) => {
@@ -882,16 +914,20 @@ async function main() {
           await harmless(tab, "Restore v2, done");
 
           const publish = button(page, /^Publish v\d+$/);
-          request = await press(
-            tab,
-            "Publish",
-            publish,
-            "POST",
-            /\/feed-jobs$/,
-            { grey: true },
-          );
-          await request.answer(refused);
-          await works(tab, "Publish, refused");
+          for (const [how, answer, words] of refusals) {
+            request = await press(
+              tab,
+              "Publish",
+              publish,
+              "POST",
+              /\/feed-jobs$/,
+              { grey: true },
+            );
+            await request.answer(answer);
+            await works(tab, `Publish, ${how}`);
+            const line = page.locator("#pending [role=status]");
+            await says(tab, `Publish, ${how}`, line, words);
+          }
           request = await press(
             tab,
             "Publish",
@@ -1038,10 +1074,24 @@ async function main() {
             /64601/.test(said) && (await field.inputValue()) === "64602",
             { said, value: await field.inputValue() },
           );
+          const publish = main.getByRole("button", { name: "Publish" }).last();
+          for (const [how, answer, words] of refusals) {
+            request = await press(
+              tab,
+              "Publish",
+              publish,
+              "POST",
+              /\/feed-jobs$/,
+            );
+            await request.answer(answer);
+            await works(tab, `Publish, ${how}`);
+            const line = main.locator(".ledger-settle [role=status]").last();
+            await says(tab, `Publish, ${how}`, line, words);
+          }
           request = await press(
             tab,
             "Publish",
-            main.getByRole("button", { name: "Publish" }).last(),
+            publish,
             "POST",
             /\/feed-jobs$/,
           );
@@ -1062,6 +1112,9 @@ async function main() {
           await works(tab, "Delete record in its dialog, refused");
           // The row goes with the dialog, and the nearest is a link.
           await page.keyboard.press("Escape");
+          // Opened again while it still closes, it would give the focus back to
+          // the row it was first opened from.
+          await dialog.waitFor({ state: "detached" });
           await heldDown(
             tab,
             "Delete record in its dialog",

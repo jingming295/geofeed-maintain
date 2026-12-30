@@ -243,6 +243,7 @@ export function redactAuditMetadata(
 
 /** The commands and routes that write to stdout/stderr. */
 export type LogScope =
+  | "feed-jobs"
   | "feed-worker"
   | "account-cleanup"
   | "feed-gc"
@@ -262,6 +263,16 @@ export type LogScope =
  */
 const logFields: Record<LogScope, ReadonlySet<string>> = {
   "prefix-overviews": new Set(["error"]),
+  // A publish refused because the disk is short: the figures the check used,
+  // the directory it looked at and the setting that moves its floor. Never
+  // whose click it was, nor for which record.
+  "feed-jobs": new Set([
+    "freeMiB",
+    "floorMiB",
+    "totalMiB",
+    "directory",
+    "setting",
+  ]),
   "feed-worker": new Set([
     "state",
     "failureCode",

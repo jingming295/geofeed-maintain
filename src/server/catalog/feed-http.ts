@@ -1,5 +1,6 @@
 import { parseAsnId } from "@/modules/catalog/domain/prefix";
-import { storageWatermarkBreached } from "@/infra/feed-store/watermark";
+import { storageShortage } from "@/infra/feed-store/watermark";
+import { logLine } from "@/infra/logging/redact";
 import { CatalogFailure } from "@/modules/catalog/domain/user-asn";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import {
@@ -21,6 +22,7 @@ import { RateLimitFailure, type TaskLimiter } from "@/infra/db/rate-limit";
 import {
   accountLimited,
   publishRateLimitedMessage,
+  publishStorageLowMessage,
 } from "@/modules/catalog/messages";
 import {
   cookieToken,
@@ -34,6 +36,8 @@ const statuses: Record<FeedJobErrorCode, number> = {
   not_found: 404,
   // The request is well-formed but its anchor is too old to start a job.
   stale_anchor: 409,
+  // Nothing is wrong with the request: the site has no room to publish now.
+  storage_low: 503,
 };
 
 const messages: Record<FeedJobErrorCode, string> = {
@@ -43,6 +47,9 @@ const messages: Record<FeedJobErrorCode, string> = {
   not_found: "This ASN or job is not available for your account.",
   stale_anchor:
     "The server time anchor has expired. Reload the page and try again.",
+  // The sentence the pages show. How much is free, and where, is the
+  // operator's to know: the log has it, the answer never does.
+  storage_low: publishStorageLowMessage,
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -189,7 +196,9 @@ export function feedJobHandlers(
     // replayed key, a click that joins the record's job in flight and every
     // refusal (404, stale anchor, invalid body, the store's 403 for a
     // half-signed-in session) spend none of it, and a refused charge rolls
-    // back with the enqueue.
+    // back with the enqueue. The free-space floor asks the same question at
+    // the same place: only a click that would insert a new job is refused for
+    // a short disk, and that spends none of the budget either.
     async create(request: Request, asnIdParam: string): Promise<Response> {
       try {
         const { jobs, anchors, origin, limiter } = dependencies();
@@ -202,27 +211,27 @@ export function feedJobHandlers(
         if (!token) throw new IdentityFailure("unauthenticated");
         const wait = await limiter.admit("publish", token);
         if (wait === null) throw new IdentityFailure("unauthenticated");
-        // Disk watermark (red-team E6-F5): refuse new publish work while the
-        // feed filesystem is under the free-space floor, before any budget is
-        // charged or body read. Recovery is automatic: space freed by the GC
-        // or the operator reopens the gate; the answer is the shared 503, so
-        // no state about the filesystem is leaked beyond "try later".
-        if (await storageWatermarkBreached())
-          throw new IdentityFailure("unavailable");
         const body = await boundedJson(request);
         const { idempotencyKey, anchor } = parseFeedJobRequest(body);
         const issuedAt = anchors.verify(anchor);
         if (!issuedAt || !anchorFresh(issuedAt, new Date()))
           throw new FeedJobFailure("stale_anchor");
-        const job = await jobs.enqueue(
-          token,
-          parseAsnId(asnIdParam),
-          idempotencyKey,
-          {
-            beforeInsert: (tx, userId) =>
-              limiter.charge("publish", userId, tx, wait),
+        const asnId = parseAsnId(asnIdParam);
+        // The free-space floor (red-team E6-F5): no new publish starts while
+        // the feed filesystem has less room than that. Measured out here,
+        // because `statfs` can hang on a network volume and would hold the
+        // account's row lock; decided in the hook. It clears by itself once
+        // space is free, whoever freed it.
+        const shortage = await storageShortage();
+        const job = await jobs.enqueue(token, asnId, idempotencyKey, {
+          beforeInsert: async (tx, userId) => {
+            if (shortage) {
+              console.warn(logLine("feed-jobs", "storage_low", shortage));
+              throw new FeedJobFailure("storage_low");
+            }
+            await limiter.charge("publish", userId, tx, wait);
           },
-        );
+        });
         return Response.json(
           {
             code: 0,

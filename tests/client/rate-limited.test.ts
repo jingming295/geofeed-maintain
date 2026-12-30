@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { syncErrorMessage } from "../../src/components/app/row-sync";
-import { asnPublishSubmitMessage } from "../../src/components/catalog/asn-manager";
 import { syncFailureMessage } from "../../src/components/catalog/prefix-manager";
 import { publishFeed } from "../../src/lib/client/publish-job";
 import {
   accountLimited,
   publishRateLimitedMessage,
+  publishRefusedMessage,
   syncRateLimitedMessage,
 } from "../../src/modules/catalog/messages";
 import {
@@ -25,6 +25,9 @@ import { refusalMessage as changePasswordRefusal } from "../../src/components/ap
  * starts one builds the owner's sentence from the code and that header, never
  * from the server's text; any other 429 (a proxy's with no body, an older
  * server's `site_busy`) reads as busy, in 15 minutes without a usable header.
+ * The other refusals of a publish are held here too, because one function
+ * words them all for both pages: only a 503 `storage_low` is about the disk,
+ * and any other 503 is a publish that was not accepted.
  */
 
 const limited = {
@@ -32,6 +35,9 @@ const limited = {
   message: "anything the server or a proxy said",
 };
 const busy = { code: "site_busy", message: "anything at all" };
+const lowOnStorage =
+  "This site is low on storage space, so nothing was published. Public content is unchanged. Contact the administrator.";
+const notAccepted = "The publish request was not accepted. Try again.";
 
 test("the copy names the minutes left, rounded up, and whether it is the account's limit", () => {
   // The account's limit.
@@ -108,7 +114,7 @@ const fakeFetch = (answer: () => Response, submits: string[]) =>
     return answer();
   }) as typeof fetch;
 
-test("a publish refused with 429 ends on the sentence its answer names", async () => {
+test("a refused publish ends on the sentence its answer names", async () => {
   const realFetch = globalThis.fetch;
   try {
     for (const [answer, message] of [
@@ -133,11 +139,34 @@ test("a publish refused with 429 ends on the sentence its answer names", async (
         () => new Response("Too Many Requests", { status: 429 }),
         "Publishing is busy right now. Try again in 15 minutes.",
       ],
+      // The disk that holds the feed files is short.
+      [
+        () =>
+          Response.json(
+            { code: "storage_low", message: "anything at all" },
+            { status: 503 },
+          ),
+        lowOnStorage,
+      ],
+      // The API cannot say what is wrong; then a proxy, and a fault.
+      [
+        () =>
+          Response.json(
+            { code: "unavailable", message: "anything at all" },
+            { status: 503 },
+          ),
+        notAccepted,
+      ],
+      [() => new Response("Service Unavailable", { status: 503 }), notAccepted],
+      [
+        () => new Response("Internal Server Error", { status: 500 }),
+        notAccepted,
+      ],
     ] as const) {
       const submits: string[] = [];
       globalThis.fetch = fakeFetch(answer, submits);
       assert.deepEqual(await publishFeed("asn"), { kind: "failed", message });
-      // One submission: a 429 is not retried like a stale anchor.
+      // One submission: only a stale anchor is tried again.
       assert.deepEqual(submits, ["POST"]);
     }
   } finally {
@@ -158,27 +187,36 @@ test("a sync refused with 429 maps to the same sentence on both pages", () => {
   }
 });
 
-test("My ASNs maps a refused publish by status, 429 to the publish limit sentence", () => {
+test("a refused publish is worded by its status and code, the same for both pages", () => {
   assert.equal(
-    asnPublishSubmitMessage(429, "61", "rate_limited"),
+    publishRefusedMessage(429, "61", "rate_limited"),
     "Too many publishes. Try again in 2 minutes.",
   );
   assert.equal(
-    asnPublishSubmitMessage(429, "900", "site_busy"),
+    publishRefusedMessage(429, "900", "site_busy"),
     "Publishing is busy right now. Try again in 15 minutes.",
   );
   assert.equal(
-    asnPublishSubmitMessage(429),
+    publishRefusedMessage(429),
     "Publishing is busy right now. Try again in 15 minutes.",
   );
   assert.equal(
-    asnPublishSubmitMessage(409),
+    publishRefusedMessage(409),
     "The server time check expired before the click. Try again.",
   );
-  assert.equal(
-    asnPublishSubmitMessage(500),
-    "The publish request was not accepted. Try again.",
-  );
+  assert.equal(publishRefusedMessage(503, null, "storage_low"), lowOnStorage);
+  for (const [status, code] of [
+    [503, "unavailable"],
+    [503, undefined],
+    [500, undefined],
+    [500, "storage_low"],
+    [404, "not_found"],
+  ] as const)
+    assert.equal(
+      publishRefusedMessage(status, null, code),
+      notAccepted,
+      `${status} ${code}`,
+    );
 });
 
 /*

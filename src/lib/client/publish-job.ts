@@ -1,15 +1,12 @@
 import {
-  accountLimited,
   genericMessage,
-  publishAnchorExpiredMessage,
   publishClockUnavailableMessage,
   publishDeadlineExceededMessage,
   publishDeadlineReachedMessage,
   publishGenerationFailedMessage,
   publishLostContactMessage,
   publishNoJobMessage,
-  publishNotAcceptedMessage,
-  publishRateLimitedMessage,
+  publishRefusedMessage,
   publishSessionEndedMessage,
   publishStaleMessage,
   publishStoppedMessage,
@@ -241,15 +238,11 @@ export async function publishFeed(
     if (submitted.status !== 202 || submitted.result?.code !== 0)
       return {
         kind: "failed",
-        message:
-          submitted.status === 409
-            ? publishAnchorExpiredMessage
-            : submitted.status === 429
-              ? publishRateLimitedMessage(
-                  submitted.retryAfter,
-                  accountLimited(submitted.result?.code),
-                )
-              : publishNotAcceptedMessage,
+        message: publishRefusedMessage(
+          submitted.status,
+          submitted.retryAfter,
+          submitted.result?.code,
+        ),
       };
     const job = (submitted.result.data as { job?: PublishJobView } | undefined)
       ?.job;

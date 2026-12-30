@@ -54,8 +54,13 @@ export class UpstreamUnavailable extends Error {
   }
 }
 
-/** Rejections of the request itself; the job row is not involved. */
-export type FeedJobErrorCode = "invalid_request" | "not_found" | "stale_anchor";
+/**
+ * Refusals of a request; no job row comes of them. All but `storage_low` are
+ * about the request itself; that one is about the site, whose disk has too
+ * little space left to start another publish.
+ */
+export type FeedJobErrorCode =
+  "invalid_request" | "not_found" | "stale_anchor" | "storage_low";
 
 export class FeedJobFailure extends Error {
   constructor(readonly code: FeedJobErrorCode) {

@@ -390,8 +390,31 @@ export const publishClockUnavailableMessage =
 // The submission edges: a refused click and an answer without a job.
 export const publishNotAcceptedMessage =
   "The publish request was not accepted. Try again.";
+// The API's 503 `storage_low`: the disk that holds the feed files has less free
+// space than its floor. Another try does not help until some is freed, so the
+// sentence names who to tell instead of asking for one.
+export const publishStorageLowMessage =
+  "This site is low on storage space, so nothing was published. Public content is unchanged. Contact the administrator.";
 export const publishNoJobMessage =
   "The request was accepted, but no job was returned. Reload to check.";
+
+/**
+ * The copy for a publish the server did not accept, the same on the Overview
+ * and on My ASNs. Chosen by status and code (and, on a 429, by its
+ * `Retry-After`), never by the server's text, so a 429 from a proxy in front of
+ * the app reads as busy and its 503 as not accepted.
+ */
+export function publishRefusedMessage(
+  status: number,
+  retryAfter?: string | null,
+  code?: unknown,
+): string {
+  if (status === 409) return publishAnchorExpiredMessage;
+  if (status === 429)
+    return publishRateLimitedMessage(retryAfter, accountLimited(code));
+  if (status === 503 && code === "storage_low") return publishStorageLowMessage;
+  return publishNotAcceptedMessage;
+}
 
 /*
  * The polling edges. The deadline stop is a failure the server will record

@@ -46,10 +46,9 @@ export type UserAsnView = {
 };
 
 import {
-  accountLimited,
   asnRangeMessage,
   genericMessage,
-  publishRateLimitedMessage,
+  publishRefusedMessage,
   statusMessage,
 } from "@/modules/catalog/messages";
 // Client-side feedback only; the API validates the same range independently.
@@ -135,23 +134,6 @@ export function jobMessage(job: JobView): string {
   if (job.failureCode === "stale")
     return "This record changed while publishing, so nothing was published, and the current feed is unchanged. Publish again to include the change.";
   return "Publishing stopped. Nothing was published.";
-}
-
-/**
- * The copy for a publish the server did not accept. Chosen by status (and, on
- * a 429, by its `Retry-After` and code), never by the server's text, so a 429
- * from a proxy in front of the app reads as busy.
- */
-export function asnPublishSubmitMessage(
-  status: number,
-  retryAfter?: string | null,
-  code?: unknown,
-): string {
-  if (status === 409)
-    return "The server time check expired before the click. Try again.";
-  if (status === 429)
-    return publishRateLimitedMessage(retryAfter, accountLimited(code));
-  return "The publish request was not accepted. Try again.";
 }
 
 function feedStateLabel(state: FeedState | undefined): string {
@@ -494,7 +476,7 @@ export function AsnManager({
       if (submitted.status !== 202 || submitted.result?.code !== 0) {
         setJobMessage(
           asn.id,
-          asnPublishSubmitMessage(
+          publishRefusedMessage(
             submitted.status,
             submitted.retryAfter,
             submitted.result?.code,
