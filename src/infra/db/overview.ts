@@ -26,12 +26,15 @@ import {
  * feed prints empty until their owner chooses a current code.
  *
  * The cheap pending mark (draft-detection.md): compare the record's current
- * `input_revision` with the one the pointed version was built from. Only a
- * feed-input write (a location or a route state) moves it, so restoring the
- * version that matches the annotations clears the mark again. No pointer means
- * never published (pending); a version without one is a migration import,
- * whose legacy bytes were never verified against the imported annotations, so
- * such records stay pending until the first real publish.
+ * `input_revision` with the one the pointed version was built from. A write
+ * that moves what the feed is built from moves it — a location, or a located
+ * prefix that went away or came back — so restoring the version that matches
+ * the annotations clears the mark again. The two numbers only stand for the
+ * two files, so a sync ends with comparing the files themselves and makes the
+ * numbers agree with what it found (`draft-mark.ts`). No pointer means never
+ * published (pending); a version without one is a migration import, whose
+ * legacy bytes were never verified against the imported annotations, so such
+ * records stay pending until the first real publish.
  */
 
 export type OverviewAsn = {

@@ -89,8 +89,8 @@ export function catalogRows(
       return { id: row.id as string, publicId: row.public_id as string };
     },
     /**
-     * One network on that record, as a registry refresh would leave it: a new
-     * live prefix changes what the next feed contains, so the revision moves.
+     * One live network on that record, without a location. The revision moves with
+     * it, as in every write that has to end a publish already running.
      */
     async prefix(
       userId: string,

@@ -21,8 +21,12 @@
 // it was; what a sync has said stays too. A first arrival, by address and by link,
 // is whole in time and behind the loading line when late, also when the view was
 // open before; a late one takes a click from the first frame it rises in, in the
-// sidebar and in the body (ticket 18). A read that fails says so, and the next good
-// one brings the body back.
+// sidebar and in the body (ticket 18). A sync that only sees a published record's
+// networks again leaves no draft: the sidebar keeps the version, the sentence is as
+// it was, and the record's own page reports the counts and nothing more. When a
+// network with a location is gone there is a draft, and that page says what to do;
+// once the network is back there is none again (ticket 26). A read that fails says
+// so, and the next good one brings the body back.
 // The walk makes a database of its own and drops it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -46,6 +50,7 @@ import { PostgresFeedSource } from "../../src/infra/db/feed-source";
 import { PostgresIdentityStore } from "../../src/infra/db/identity-store";
 import { migrateConnection } from "../../src/infra/db/migrate";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
+import { publishRequiredMessage } from "../../src/modules/catalog/messages";
 import {
   LegacyFeedGenerator,
   runOneFeedJob,
@@ -331,7 +336,8 @@ async function main() {
     | undefined;
   const errors: string[] = [];
 
-  // Who announces what, by AS number; the walk's third record gets nothing.
+  // Who announces what, by AS number; the walk's third record gets nothing, until
+  // the step about drafts.
   const announced = new Map<string, string[]>();
   const registry = createRegistry((request, response) => {
     const { searchParams } = new URL(request.url ?? "", origin);
@@ -1007,6 +1013,117 @@ async function main() {
         await page.context().close();
       });
     release();
+
+    /* ---- a sync, and the draft it leaves or does not ---- */
+
+    // What a page tells of the third record, which is published and no draft: the
+    // sidebar's row, the sentence at the top and what the last sync has said.
+    type Told = { feed: string; sentence: string; said: string[] };
+    const tell = `(() => {
+      const words = (text) => (text ?? "").replace(/\\s+/g, " ").trim();
+      return {
+        feed: [...(document.querySelector('aside li[title^="as64512.csv"]')?.children ?? [])]
+          .filter((each) => each.getAttribute("aria-hidden") !== "true").map((each) => words(each.textContent)).join(" "),
+        sentence: words(document.querySelector("main h1")?.innerText),
+        said: [...document.querySelectorAll("main [role=status]")].map((each) => words(each.textContent))
+          .filter((each) => /^(Synced|Registry refresh)/.test(each)),
+      };
+    })()`;
+    await step("a sync and its draft", async () => {
+      const owner = await account();
+      const record = owner.records[2];
+      const stored = await pool.query<{ cidr: string }>(
+        "SELECT canonical_cidr::text AS cidr FROM prefixes WHERE user_asn_id = $1 ORDER BY canonical_cidr",
+        [record],
+      );
+      const all = stored.rows.map(({ cidr }) => cidr);
+      /** The next sync hears of these, each seen more recently than the record knows. */
+      const announces = async (cidrs: string[]) => {
+        announced.set("AS64512", cidrs);
+        await pool.query(
+          "UPDATE prefixes SET last_seen_at = now() - interval '1 day' WHERE user_asn_id = $1",
+          [record],
+        );
+      };
+      const page = await visit(owner);
+      /** What the page tells as soon as it is this, or in the end. */
+      const tells = async (expected: Told) => {
+        let told = await page.evaluate<Told>(tell);
+        await until(async () => {
+          told = await page.evaluate<Told>(tell);
+          return same(told, expected);
+        });
+        return told;
+      };
+
+      await enter(page, "quick");
+      await announces(all);
+      // Something new for the refresh to show, in a record that is a draft anyway.
+      await network(owner, 1, owner.networks);
+      await button(page, "Sync AS64512 from the registry").click();
+      const came = await says(page, owner.networks);
+      const still: Told = {
+        feed: "as64512.csv v3",
+        sentence: `3 networks announce ${owner.networks} prefixes across 3 locations. 2 drafts are waiting.`,
+        said: ["Synced AS64512 — 9 refreshed."],
+      };
+      const overview = await tells(still);
+      check(
+        "on the Overview, a sync that only sees the networks again leaves the version in the sidebar and the sentence as it was",
+        came && same(overview, still),
+        overview,
+      );
+
+      // The page asks for itself again after a refresh from the registry.
+      let refreshed = false;
+      page.on("requestfinished", (request: { url(): string }) => {
+        const { pathname, searchParams } = new URL(request.url());
+        refreshed ||=
+          pathname === `/manage/asns/${record}` && searchParams.has("_rsc");
+      });
+      await page.goto(`${origin}/manage/asns/${record}`);
+      await button(page, `Edit location of ${all[0]}`).waitFor();
+      for (const { what, cidrs, counts, draft } of [
+        {
+          what: "that only sees the networks again",
+          cidrs: all,
+          counts: "0 added, 9 refreshed, 0 deactivated, 0 unchanged.",
+          draft: false,
+        },
+        {
+          what: "that finds a network with a location gone",
+          cidrs: all.slice(1),
+          counts: "0 added, 8 refreshed, 1 deactivated, 0 unchanged.",
+          draft: true,
+        },
+        {
+          what: "that finds it back",
+          cidrs: all,
+          counts: "0 added, 9 refreshed, 0 deactivated, 0 unchanged.",
+          draft: false,
+        },
+      ]) {
+        await announces(cidrs);
+        refreshed = false;
+        await button(page, "Refresh from registry").click();
+        const again = await until(async () => refreshed);
+        await settle(300);
+        const expected: Told = {
+          feed: `as64512.csv ${draft ? "draft" : "v3"}`,
+          sentence: `AS64512 announces ${cidrs.length} prefixes.${draft ? " A draft is waiting." : ""}`,
+          said: [
+            `Registry refresh: ${counts}${draft ? ` ${publishRequiredMessage}` : ""}`,
+          ],
+        };
+        const told = await tells(expected);
+        check(
+          `on the record's page, a refresh ${what} ${draft ? "leaves a draft and names the step to publish" : "leaves no draft and reports its counts and nothing more"}`,
+          again && same(told, expected),
+          told,
+        );
+      }
+      await page.context().close();
+    });
 
     /* ---- a read that fails ---- */
 

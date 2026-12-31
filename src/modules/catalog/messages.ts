@@ -288,8 +288,9 @@ export const stepUpMessage =
 export const unavailableMessage = "Catalog service is unavailable.";
 
 // Saving content is never publishing (FR16). Every surface that writes feed input
-// repeats this on success. The copy has to be true for a record that was never
-// published too, where the link answers 404 rather than an older version.
+// repeats this on success; a registry refresh only when it leaves the record a
+// draft. The copy has to be true for a record that was never published too, where
+// the link answers 404 rather than an older version.
 export const publishRequiredMessage =
   "The public link keeps its last published version — and still answers 404 if nothing was ever published — until you publish.";
 export const adminPublishRequiredMessage =

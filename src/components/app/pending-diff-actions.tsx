@@ -32,8 +32,9 @@ import { cn } from "@/lib/utils";
  * re-render from the server's data. While any record action runs — a
  * publish, a restore here, or a row sync holding the same slot — the card's
  * own actions stand down and so do the per-row sync entries: a sync between
- * enqueue and commit would bump the record's `revision` and turn the publish
- * `stale`, and the mutex runs both ways.
+ * enqueue and commit that finds a located prefix gone or back moves the
+ * record's `revision` and turns the publish `stale`, and the mutex runs both
+ * ways.
  *
  * The restorable target is read on demand from the retained-versions list: the
  * newest `successful` version that is not current. That same read supplies the

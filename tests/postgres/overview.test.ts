@@ -325,7 +325,8 @@ test("PostgreSQL overview aggregate", { timeout: 120_000 }, async (t) => {
         const restored = await overview.list(token);
         assert.equal(restored.asns[0]?.pending, false);
 
-        // The bump every feed-input write makes (location edit, route sync).
+        // The bump every feed-input write makes (a location edit, a sync that finds
+        // a located prefix gone or back).
         await admin.query(
           "UPDATE user_asns SET revision = revision + 1, input_revision = input_revision + 1 WHERE id = $1",
           [asn.id],

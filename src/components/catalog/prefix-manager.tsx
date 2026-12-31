@@ -169,12 +169,14 @@ function locationFailureMessage(status: number, result: ApiResult | null) {
 
 // What one refresh reports: how many networks the record gained, how many rows
 // moved their route state or last-seen time, how many active rows stopped being
-// announced, and how many were already current.
+// announced, how many were already current, and whether the record is a draft now.
+// An answer that does not say the last reads as a draft, so nothing waits unsaid.
 type Refreshed = {
   added: number;
   refreshed: number;
   deactivated: number;
   unchanged: number;
+  draft: boolean;
 };
 
 function refreshed(value: unknown): Refreshed | null {
@@ -193,7 +195,13 @@ function refreshed(value: unknown): Refreshed | null {
     unchanged === null
   )
     return null;
-  return { added, refreshed: updated, deactivated, unchanged };
+  return {
+    added,
+    refreshed: updated,
+    deactivated,
+    unchanged,
+    draft: counts.draft !== false,
+  };
 }
 
 // A zero-active answer changes nothing until its owner confirms: the count of rows
@@ -231,12 +239,19 @@ function candidateView(value: unknown): CandidateView | null {
 // unreadable answer and must not be described as either.
 type SyncOutcome = { counts: Refreshed } | { candidate: CandidateView };
 
-function syncOutcome(value: unknown): SyncOutcome | null {
+export function syncOutcome(value: unknown): SyncOutcome | null {
   if (!value || typeof value !== "object") return null;
   const candidate = candidateView((value as { candidate?: unknown }).candidate);
   if (candidate) return { candidate };
   const counts = refreshed(value);
   return counts ? { counts } : null;
+}
+
+// The result line of a refresh. It speaks of publishing only when there is
+// something to publish.
+export function refreshSummary(counts: Refreshed): string {
+  const summary = `Registry refresh: ${counts.added} added, ${counts.refreshed} refreshed, ${counts.deactivated} deactivated, ${counts.unchanged} unchanged.`;
+  return counts.draft ? `${summary} ${publishRequiredMessage}` : summary;
 }
 
 /** Remaining time in the banner, as `m:ss`; zero once the deadline has passed. */
@@ -1086,9 +1101,9 @@ export function PrefixManager({
   // One explicit refresh of this record's route state from the routing registry.
   // It never publishes, never removes a network and never touches an annotation:
   // a network the registry no longer announces is marked inactive and keeps
-  // everything else, so the page reports what changed and points at the publish
-  // step. A zero-active answer changes nothing at all and leaves a candidate for
-  // the owner to confirm below.
+  // everything else, so the page reports what changed and, when that leaves the
+  // record a draft, points at the publish step. A zero-active answer changes
+  // nothing at all and leaves a candidate for the owner to confirm below.
   async function refresh() {
     if (
       refreshing.current ||
@@ -1159,8 +1174,7 @@ export function PrefixManager({
       // A non-empty answer supersedes any candidate the record was holding.
       setCandidate(null);
       setCandidateMessage("");
-      const counts = outcome.counts;
-      const summary = `Registry refresh: ${counts.added} added, ${counts.refreshed} refreshed, ${counts.deactivated} deactivated, ${counts.unchanged} unchanged. ${publishRequiredMessage}`;
+      const summary = refreshSummary(outcome.counts);
       setSyncMessage(summary);
       router.refresh();
       // Added networks belong wherever the database's network order puts them, so

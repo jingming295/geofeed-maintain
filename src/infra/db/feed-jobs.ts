@@ -502,7 +502,9 @@ export class PostgresFeedQueue implements FeedJobQueue {
       //
       // The revision comparison is the whole fence for a takedown. Every write
       // that must invalidate an accepted job — an owner or administrator location
-      // edit, a restore, an administrator's block or unblock of the record, and a
+      // edit, a sync that finds a located prefix gone or back (or, on a record
+      // that was no draft, another network's announcement that changes a line), a
+      // restore, an administrator's block or unblock of the record, and a
       // dictionary apply that retires or restores a code the record prints
       // (`bumpRecords` in dictionary.ts) — bumps `user_asns.revision` in its own
       // transaction, so a block accepted mid-run arrives here as a stale

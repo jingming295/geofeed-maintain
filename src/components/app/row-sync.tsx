@@ -30,8 +30,8 @@ import { cn } from "@/lib/utils";
  * the row's name column; the entries are row-level and independent — only
  * this row's button stands down while this row syncs — except while any
  * record action is in flight in this tab, when every row stands down: a
- * sync between a publish's enqueue and commit would bump the record's
- * revision and turn the publish `stale`, and a publish or restore landing
+ * sync between a publish's enqueue and commit that finds a located prefix
+ * gone or back turns the publish `stale`, and a publish or restore landing
  * mid-sync would answer a record the sync just changed. The sync (and its
  * confirm/cancel) therefore claims the shared record-action slot for its
  * whole flight, the same slot the card's Publish and Restore claim. The

@@ -129,8 +129,13 @@ export function prefixSyncHandlers(
      * to its account's sync budget right before the registry call.
      */
     limiter: TaskLimiter;
-    /** Refreshes the page's stored registry answers; never throws. */
-    refreshOverviews?: (asnId: string) => Promise<void>;
+    /**
+     * What follows a refresh that stored its rows: asks the registry who else
+     * announces part of the record's space, then compares the next file with the
+     * served one and marks the record. Answers whether it is a draft now; never
+     * throws.
+     */
+    settleDraft?: (asnId: string) => Promise<boolean>;
   },
 ) {
   return {
@@ -150,7 +155,7 @@ export function prefixSyncHandlers(
     // registry failure, or a 404/409 from the write after it).
     async create(request: Request, asnIdParam: string): Promise<Response> {
       try {
-        const { sync, origin, refreshOverviews, limiter } = dependencies();
+        const { sync, origin, settleDraft, limiter } = dependencies();
         if (request.headers.get("origin") !== origin)
           return Response.json(originMessage, {
             status: 403,
@@ -170,17 +175,20 @@ export function prefixSyncHandlers(
             limiter.charge("sync", userId, tx, wait),
         });
         // A successful sync proved the token owns the record. Waiting here means
-        // the page's refresh right after this answer already previews correctly.
-        if (result.kind === "synced") await refreshOverviews?.(asnId);
-        // Either the 4.2 counts or the candidate a zero-active answer produced;
-        // the page tells "nothing announced — confirm to deactivate" from an
-        // upstream failure by which one it got.
+        // the page's refresh right after this answer already reads the settled
+        // mark and previews with the new registry answers.
+        const draft =
+          result.kind === "synced" ? await settleDraft?.(asnId) : undefined;
+        // Either the 4.2 counts and whether the record is a draft now, or the
+        // candidate a zero-active answer produced; the page tells "nothing
+        // announced — confirm to deactivate" from an upstream failure by which one
+        // it got.
         return Response.json(
           result.kind === "synced"
             ? {
                 code: 0,
                 message: "Prefixes refreshed.",
-                data: { sync: result.counts },
+                data: { sync: { ...result.counts, draft } },
               }
             : {
                 code: 0,

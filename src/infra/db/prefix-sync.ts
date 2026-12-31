@@ -43,6 +43,7 @@ type StoredRow = {
   cidr: string;
   route_active: boolean;
   last_seen_at: Date | null;
+  located: boolean;
 };
 
 type CandidateRow = {
@@ -60,6 +61,7 @@ const storedPrefix = (row: StoredRow): StoredPrefix => ({
   cidr: row.cidr,
   routeActive: row.route_active,
   lastSeenAt: row.last_seen_at,
+  located: row.located,
 });
 
 /** The candidate as the owner's page sees it: a count and a deadline, no ids. */
@@ -239,10 +241,11 @@ export class PostgresPrefixSync implements PrefixSyncStore {
 
   /**
    * Everything the sync writes, in one transaction: the record lock, the plan, the
-   * inserts, the raises, the state flip for what disappeared, and one `revision`
-   * bump. A failure anywhere rolls all of it back, so the record is either fully
-   * refreshed or exactly as it was. A zero-active answer writes no prefix row at
-   * all: it records (or replaces) the record's pending candidate instead.
+   * inserts, the raises, the state flip for what disappeared, and one bump of the
+   * record's counters when that moved what its feed is built from. A failure
+   * anywhere rolls all of it back, so the record is either fully refreshed or
+   * exactly as it was. A zero-active answer writes no prefix row at all: it
+   * records (or replaces) the record's pending candidate instead.
    */
   private apply(
     token: string,
@@ -268,7 +271,8 @@ export class PostgresPrefixSync implements PrefixSyncStore {
         lastSeenAt,
       }));
       const stored = await tx.query<StoredRow>(
-        `SELECT id, canonical_cidr::text AS cidr, route_active, last_seen_at
+        `SELECT id, canonical_cidr::text AS cidr, route_active, last_seen_at,
+                country_code IS NOT NULL AS located
            FROM prefixes
           WHERE user_id = $1 AND user_asn_id = $2
           ORDER BY canonical_cidr, id`,
@@ -344,10 +348,12 @@ export class PostgresPrefixSync implements PrefixSyncStore {
               AND route_active`,
           [actor.user.id, asnId, plan.deactivated.map((row) => row.id)],
         );
-      // The route state is part of what a feed contains, so one bump covers the
-      // whole refresh and a generation enqueued before it publishes nothing
-      // (AD-7). A refresh that changed no row must not cancel that generation.
-      if (plan.changed)
+      // A located prefix that went away or came back is a feed input that moved:
+      // one bump in this same commit, so a generation enqueued before it publishes
+      // nothing (AD-7), and the record reads as a draft from here on, even if the
+      // comparison after the refresh (`draft-mark.ts`) never gets to run. What no
+      // feed is built from must neither cancel that generation nor mark a draft.
+      if (plan.inputMoved)
         await tx.query(
           "UPDATE user_asns SET revision = revision + 1, input_revision = input_revision + 1 WHERE id = $1",
           [asnId],

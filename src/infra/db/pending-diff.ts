@@ -20,6 +20,10 @@ import { PostgresPrefixOverviews } from "./prefix-overviews";
  * implementation (`buildFeedLines`), so the preview can never disagree with a
  * real generation about expansion, ordering or cleaning (AR-L2).
  *
+ * A sync asks the same question after it stored its rows, to settle the mark
+ * itself (`draft-mark.ts`): it works out and compares with `nextFeedLines`,
+ * `toLines` and `diffLines` from here, so the mark and the card cannot disagree.
+ *
  * The page-render path never calls RIPE: it reads the registry's last answers
  * (`prefix_overviews`, written by publishes and syncs) to leave out the /24s
  * another AS announces. Those answers can be out of date and only the real job's
@@ -99,12 +103,33 @@ type Resolved = {
 };
 
 /**
- * File bytes to lines — the one split point in this module. Any of CRLF, LF
+ * The lines a publish of this record would write now: the generator's own source
+ * rows and line building, with the registry's stored answers in place of live
+ * ones. `blockCidrs` are the prefixes those rows are of.
+ */
+export async function nextFeedLines(
+  pool: Pool,
+  asnId: string,
+): Promise<{ lines: string[]; blockCidrs: string[] }> {
+  const record = await new PostgresFeedSource(pool).load(asnId);
+  // The source rows and the strip's blocks share one filter, so these are the
+  // cidrs the strip draws.
+  const blockCidrs = record.rows.map((row) => row.cidr);
+  const lines = await buildFeedLines(
+    record,
+    await new PostgresPrefixOverviews(pool).storedLookup(blockCidrs),
+    new AbortController().signal,
+  );
+  return { lines, blockCidrs };
+}
+
+/**
+ * File bytes to lines — the one split point of every comparison. Any of CRLF, LF
  * or CR ends a line (generated files are CRLF, migration-imported bytes can
  * be LF, and a lone CR would otherwise glue the whole file into one line),
  * and one trailing terminator drops.
  */
-function toLines(bytes: Uint8Array): string[] {
+export function toLines(bytes: Uint8Array): string[] {
   const text = Buffer.from(bytes).toString("utf8");
   if (text.length === 0) return [];
   const lines = text.split(/\r\n|\n|\r/);
@@ -204,17 +229,11 @@ export function stripMarksFor(
  * pool and the file tree, exactly like the generation worker's own reads.
  */
 export class PostgresPendingDiff {
-  private readonly source: PostgresFeedSource;
-  private readonly overviews: PostgresPrefixOverviews;
-
   constructor(
     private readonly identity: PostgresIdentityStore,
-    pool: Pool,
+    private readonly pool: Pool,
     private readonly files: FeedContentStore,
-  ) {
-    this.source = new PostgresFeedSource(pool);
-    this.overviews = new PostgresPrefixOverviews(pool);
-  }
+  ) {}
 
   async get(token: string, asnId: string): Promise<PendingDiffView> {
     const resolved = await this.identity.authorizedRead(
@@ -259,7 +278,7 @@ export class PostgresPendingDiff {
     // First publish: no pointer, nothing to compare against. The line count
     // is the whole message; the rows are the preview of what v1 will hold.
     if (resolved.versionId === null) {
-      const { lines, blockCidrs } = await this.computeLines(asnId);
+      const { lines, blockCidrs } = await nextFeedLines(this.pool, asnId);
       return {
         asNumber: resolved.asNumber,
         currentVersion: null,
@@ -283,7 +302,7 @@ export class PostgresPendingDiff {
     if (bytes === null) return this.publishedView(resolved, nextVersion, true);
 
     const current = toLines(bytes);
-    const { lines, blockCidrs } = await this.computeLines(asnId);
+    const { lines, blockCidrs } = await nextFeedLines(this.pool, asnId);
     const { additions, removals } = diffLines(lines, current);
     // A vacuum diff — the cheap mark hit (typically a migration provenance
     // record whose producing job carries no revision) but the recomputed
@@ -306,21 +325,6 @@ export class PostgresPendingDiff {
       publishedPreview: null,
       fileMissing: false,
     };
-  }
-
-  private async computeLines(
-    asnId: string,
-  ): Promise<{ lines: string[]; blockCidrs: string[] }> {
-    const record = await this.source.load(asnId);
-    // The source rows and the strip's blocks share one filter, so these are
-    // the cidrs the strip draws.
-    const blockCidrs = record.rows.map((row) => row.cidr);
-    const lines = await buildFeedLines(
-      record,
-      await this.overviews.storedLookup(blockCidrs),
-      new AbortController().signal,
-    );
-    return { lines, blockCidrs };
   }
 
   /** The not-pending (or degraded) view: preview the served file, diff nothing. */

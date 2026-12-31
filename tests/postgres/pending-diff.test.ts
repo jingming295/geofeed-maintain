@@ -24,7 +24,10 @@ import {
 } from "../../src/infra/db/prefix-overviews";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
 import { CatalogFailure } from "../../src/modules/catalog/domain/user-asn";
-import { buildFeedLines } from "../../src/modules/publication/application/generate";
+import {
+  buildFeedLines,
+  foreignRelatedCandidates,
+} from "../../src/modules/publication/application/generate";
 import type { PrefixOverview } from "../../src/modules/publication/ports/generator";
 import { catalogRows, testSchema } from "./catalog-fixture";
 
@@ -46,6 +49,80 @@ const config = readPostgresConfig(process.env, "test");
  *  - every miss (foreign asnId, unknown asnId, blocked, soft-deleted) is the
  *    same not_found, and a missing file degrades honestly (no fake diff).
  */
+
+test("a feed of a thousand prefixes is worked out in well under a second", async () => {
+  // Every sync works its record's file out in the app's own process (ticket 26).
+  const ours = Array.from(
+    { length: 1_000 },
+    (_, index) => `10.${index >> 6}.${(index & 63) * 4}.0/22`,
+  );
+  const child = "10.0.1.0/24";
+  const foreign = "10.0.6.0/24";
+  const rows = [ours[0], child, ...ours.slice(1)].map((cidr) => ({
+    cidr,
+    countryCode: cidr === child ? "SG" : "HK",
+    region: "",
+    city: "",
+    postal: "",
+  }));
+  const lookup = {
+    async overview(resource: string): Promise<PrefixOverview> {
+      if (resource === foreign)
+        return { relatedPrefixes: [], originAsn: "64999" };
+      return {
+        // Our own /24 in the first, another network's in the second.
+        relatedPrefixes:
+          resource === ours[0]
+            ? [child]
+            : resource === ours[1]
+              ? [foreign]
+              : [],
+        originAsn: "64500",
+      };
+    },
+  };
+  const before = process.cpuUsage();
+  const lines = await buildFeedLines(
+    { asNumber: "64500", rows },
+    lookup,
+    new AbortController().signal,
+  );
+  const { user, system } = process.cpuUsage(before);
+  // Our own work, not the wall clock: a busy machine must not fail this.
+  assert.ok(
+    user + system < 1_000_000,
+    `${Math.round((user + system) / 1000)} ms`,
+  );
+
+  // The child's line comes first, then its parent's others, in address order.
+  const parts = ours.flatMap((cidr) => {
+    const [a, b, c] = cidr.split(/[./]/).map(Number);
+    return [0, 1, 2, 3].map((offset) => `${a}.${b}.${c + offset}.0/24`);
+  });
+  assert.deepEqual(lines, [
+    `${child},SG,,,`,
+    ...parts
+      .filter((cidr) => cidr !== child && cidr !== foreign)
+      .map((cidr) => `${cidr},HK,,,`),
+  ]);
+});
+
+test("more prefixes than the generator remembers still compare right", () => {
+  // 25,600 /24s, over the 20,000 it keeps: the memory starts over on the way.
+  const related = Array.from(
+    { length: 25_600 },
+    (_, index) => `10.${100 + (index >> 8)}.${index & 255}.0/24`,
+  );
+  const inside = (cidrs: string[]) =>
+    foreignRelatedCandidates("10.128.0.0/9", cidrs, ["10.199.0.0/16"]);
+  const expected = related.filter((cidr) => {
+    const second = Number(cidr.split(".")[1]);
+    return second >= 128 && second !== 199;
+  });
+  assert.deepEqual(inside(related), expected);
+  // And again, now that some of them are remembered.
+  assert.deepEqual(inside(related.toReversed()), expected.toReversed());
+});
 
 test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
   const root = createPostgresPool(config);
@@ -86,7 +163,8 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
          VALUES ($1, $2, $3::cidr, true, $4)`,
         [userId, asnId, cidr, country],
       );
-    // The bump every feed-input write makes (annotation, sync).
+    // The bump every feed-input write makes: a location, or a located prefix that
+    // went away or came back.
     const bump = (asnId: string) =>
       admin.query(
         "UPDATE user_asns SET revision = revision + 1, input_revision = input_revision + 1 WHERE id = $1",
@@ -268,6 +346,7 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
             },
             new PostgresPrefixOverviews(pool!),
           ),
+          new PostgresPrefixOverviews(pool!),
           asn.id,
           AbortSignal.timeout(5_000),
         );
@@ -401,6 +480,7 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
             liveLookup,
             new PostgresPrefixOverviews(pool!),
           ),
+          new PostgresPrefixOverviews(pool!),
           asn.id,
           AbortSignal.timeout(5_000),
         );
@@ -512,6 +592,7 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
             },
             new PostgresPrefixOverviews(pool!),
           ),
+          new PostgresPrefixOverviews(pool!),
           asn.id,
           AbortSignal.timeout(5_000),
         );
@@ -593,6 +674,7 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
             },
             overviews,
           ),
+          overviews,
           asn.id,
           AbortSignal.timeout(5_000),
         );
@@ -615,6 +697,102 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
           await lookup.overview("198.59.1.0/24", new AbortController().signal),
           { relatedPrefixes: [], originAsn: null },
         );
+      },
+    );
+
+    await t.test(
+      "a refresh asks first what was never answered, then the oldest answers",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64529);
+        const [never, newest, oldest, middle, late] = [
+          "198.60.0.0/22",
+          "198.60.4.0/22",
+          "198.60.8.0/22",
+          "198.60.12.0/22",
+          "198.60.16.0/22",
+        ];
+        for (const cidr of [never, newest, oldest, middle, late])
+          await addPrefix(u, asn.id, cidr, "HK");
+        const overviews = new PostgresPrefixOverviews(pool!);
+        const answered = async (cidr: string, hoursAgo: number) => {
+          await overviews.save(cidr, {
+            // The oldest answer names a /24 whose own answer is still missing.
+            relatedPrefixes: cidr === oldest ? ["198.60.9.0/24"] : [],
+            originAsn: "64529",
+          });
+          await admin.query(
+            "UPDATE prefix_overviews SET fetched_at = now() - make_interval(hours => $2) WHERE prefix = $1",
+            [cidr, hoursAgo],
+          );
+        };
+        await answered(newest, 1);
+        await answered(oldest, 9);
+        await answered(middle, 5);
+        await answered(late, 3);
+        const order = ["198.60.9.0/24", never, oldest, middle, late, newest];
+        assert.deepEqual(
+          await overviews.oldestFirst([never, newest, oldest, middle, late]),
+          order,
+        );
+
+        // What only a new answer names goes to the front and takes the next free
+        // place, while the four questions asked together are still waiting.
+        const asked: string[] = [];
+        const waiting = new Map<string, () => void>();
+        const answers: Record<string, string[]> = {
+          [never]: ["198.60.1.0/24", "198.60.2.0/24"],
+        };
+        const refresh = refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          {
+            async overview(resource) {
+              asked.push(resource);
+              await new Promise<void>((resolve) =>
+                waiting.set(resource, resolve),
+              );
+              return {
+                relatedPrefixes: answers[resource] ?? [],
+                originAsn: "64529",
+              };
+            },
+          },
+          overviews,
+          asn.id,
+          AbortSignal.timeout(30_000),
+        );
+        const askedSoFar = async (count: number) => {
+          for (let attempt = 0; asked.length < count; attempt += 1) {
+            assert.ok(attempt < 1_000, `only asked about ${asked.join(", ")}`);
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+          // Nothing more than that, however long the others take.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          assert.equal(asked.length, count);
+        };
+        const answer = (cidr: string) => {
+          waiting.get(cidr)!();
+          waiting.delete(cidr);
+        };
+        await askedSoFar(4);
+        assert.deepEqual(asked, order.slice(0, 4));
+        answer(never);
+        await askedSoFar(5);
+        assert.equal(asked[4], "198.60.1.0/24");
+        answer(oldest);
+        await askedSoFar(6);
+        assert.equal(asked[5], "198.60.2.0/24");
+        answer(middle);
+        await askedSoFar(7);
+        assert.equal(asked[6], late);
+        answer(late);
+        await askedSoFar(8);
+        assert.equal(asked[7], newest);
+        // Each of them once.
+        assert.equal(new Set(asked).size, 8);
+        for (const cidr of [...waiting.keys()]) answer(cidr);
+        await refresh;
+        assert.equal(asked.length, 8);
       },
     );
 

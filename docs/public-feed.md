@@ -85,11 +85,11 @@ owner 硬删除最后一条同号记录后，别名和 `user_asns` 行都不在�
 
 “发布是唯一改变公开内容的显式动作”是这套读取面的前提（FR16/FR19），因此任何内容写入都只写输入、不动输出：
 
-- 所有者标注、新增 Prefix、管理员代改标注都只写 `prefixes`（管理员写入另加一条审计行），并在同一事务里把记录的 `revision` 加一；版本行、`feed_pointers` 与已发布字节逐一不变，公开链接继续提供上一版。
+- 所有者标注、管理员代改标注都只写 `prefixes`（管理员写入另加一条审计行），并在同一事务里把记录的 `revision` 加一；版本行、`feed_pointers` 与已发布字节逐一不变，公开链接继续提供上一版。
 - 保存成功后界面明确说明这一点：`/manage/asns/<asnId>` 与 `/admin/users` 的保存文案都会写明公开链接仍提供上一已发布版本（从未发布过则仍是 `404`），直到 owner 点击生成。
 - 只有内容、从未发布过的记录，公开链接是与未知 ID 完全相同的 `404`，不会用当前标注临时拼出一份 CSV。
 
-**三个写路径，一个写模块，一个守卫。** `feed_pointers` 的写语句只出现在 `src/infra/db/feed-access.ts` 的 `switchFeedPointer` 里，并且只有 `src/infra/db/feed-jobs.ts`（完成事务）、`src/infra/db/feed-history.ts`（owner 恢复）与 `src/infra/migration/feeds.ts`（迁移把旧文件发布成首版）导入它；保留规则同样只有一处（`applyFeedRetention`），发布与导入都调用它。`tests/postgres/no-auto-publish.test.ts` 扫描 `src/`、`scripts/` 与 `drizzle/`（含迁移 SQL），剥掉注释、识别裸名、带引号、schema 限定的表名、`COPY` 与 drizzle builder，还禁止其他文件导入 `feedPointers` 符号，因此别名导入也绕不过去。第四个写点或第四个调用者会让测试在提交前变红并指出文件，所以“以后再加一个自动发布”不是靠约定避免。Epic 4 的前缀同步同样受这条规则约束：它只能更新 `prefixes` 的路由状态与 `revision`，不得触碰指针。迁移导入是唯一新增的写者，且是刻意的：它发布的正是旧系统**已经发布过**的那份文件。
+**三个写路径，一个写模块，一个守卫。** `feed_pointers` 的写语句只出现在 `src/infra/db/feed-access.ts` 的 `switchFeedPointer` 里，并且只有 `src/infra/db/feed-jobs.ts`（完成事务）、`src/infra/db/feed-history.ts`（owner 恢复）与 `src/infra/migration/feeds.ts`（迁移把旧文件发布成首版）导入它；保留规则同样只有一处（`applyFeedRetention`），发布与导入都调用它。`tests/postgres/no-auto-publish.test.ts` 扫描 `src/`、`scripts/` 与 `drizzle/`（含迁移 SQL），剥掉注释、识别裸名、带引号、schema 限定的表名、`COPY` 与 drizzle builder，还禁止其他文件导入 `feedPointers` 符号，因此别名导入也绕不过去。第四个写点或第四个调用者会让测试在提交前变红并指出文件，所以“以后再加一个自动发布”不是靠约定避免。Epic 4 的前缀同步同样受这条规则约束：它只写 `prefixes`、零活跃候选与草稿标记（记录的两个计数、线上版本的 `input_revision`，见 [同步以后是不是草稿](prefix-sync.md#同步以后是不是草稿)），不得触碰指针。迁移导入是唯一新增的写者，且是刻意的：它发布的正是旧系统**已经发布过**的那份文件。
 
 ## 响应
 

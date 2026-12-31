@@ -562,18 +562,21 @@ test(
                 cidr: "192.0.2.0/24",
                 routeActive: true,
                 lastSeenAt: older,
+                located: true,
               },
               {
                 id: "b",
                 cidr: "198.51.100.0/24",
                 routeActive: true,
                 lastSeenAt: newer,
+                located: true,
               },
               {
                 id: "c",
                 cidr: "203.0.113.0/24",
                 routeActive: false,
                 lastSeenAt: newer,
+                located: false,
               },
               // Absent upstream while another network is announced: deactivated.
               {
@@ -581,6 +584,7 @@ test(
                 cidr: "10.0.0.0/8",
                 routeActive: true,
                 lastSeenAt: older,
+                located: false,
               },
               // Already inactive and absent: nothing left to write.
               {
@@ -588,6 +592,7 @@ test(
                 cidr: "172.16.0.0/12",
                 routeActive: false,
                 lastSeenAt: older,
+                located: true,
               },
             ],
             [
@@ -610,7 +615,9 @@ test(
           // holds the state the plan would write.
           assert.deepEqual(plan.deactivated, [{ id: "d", cidr: "10.0.0.0/8" }]);
           assert.equal(plan.unchanged, 1);
-          assert.equal(plan.changed, true);
+          // Every kind of write, and none of it is in a feed: what came back and
+          // what went away has no location.
+          assert.equal(plan.inputMoved, false);
           // Nothing announced is the zero-active guard of Story 4.3: no row moves.
           assert.deepEqual(
             planPrefixSync(
@@ -620,6 +627,7 @@ test(
                   cidr: "192.0.2.0/24",
                   routeActive: true,
                   lastSeenAt: older,
+                  located: true,
                 },
               ],
               [],
@@ -629,7 +637,7 @@ test(
               refreshed: [],
               deactivated: [],
               unchanged: 0,
-              changed: false,
+              inputMoved: false,
             },
           );
           assert.deepEqual(planPrefixSync([], []), {
@@ -637,8 +645,64 @@ test(
             refreshed: [],
             deactivated: [],
             unchanged: 0,
-            changed: false,
+            inputMoved: false,
           });
+        },
+      );
+
+      await t.test(
+        "the plan moves a feed's input only for a located prefix that goes or comes back",
+        () => {
+          const older = new Date("2026-10-25T00:00:00Z");
+          const newer = new Date("2026-10-25T12:00:00Z");
+          for (const { row, announced: sighting, moved } of [
+            { row: { located: true, routeActive: true }, moved: true },
+            { row: { located: false, routeActive: true }, moved: false },
+            // Gone before, and still gone.
+            { row: { located: true, routeActive: false }, moved: false },
+            {
+              row: { located: true, routeActive: false },
+              announced: older,
+              moved: true,
+            },
+            {
+              row: { located: false, routeActive: false },
+              announced: newer,
+              moved: false,
+            },
+            // Announced all along, seen at the same instant and later.
+            {
+              row: { located: true, routeActive: true },
+              announced: older,
+              moved: false,
+            },
+            {
+              row: { located: true, routeActive: true },
+              announced: newer,
+              moved: false,
+            },
+          ])
+            assert.equal(
+              planPrefixSync(
+                [
+                  {
+                    id: "a",
+                    cidr: "192.0.2.0/24",
+                    lastSeenAt: older,
+                    ...row,
+                  },
+                ],
+                [
+                  // Never seen before, so there is always an announced set.
+                  { cidr: "198.51.100.0/24", lastSeenAt: newer },
+                  ...(sighting
+                    ? [{ cidr: "192.0.2.0/24", lastSeenAt: sighting }]
+                    : []),
+                ],
+              ).inputMoved,
+              moved,
+              JSON.stringify({ row, sighting }),
+            );
         },
       );
 
@@ -744,8 +808,9 @@ test(
               { cidr: "2001:db8::/48", route: true, seen: second },
             ],
           );
-          // One bump for the whole refresh, and nothing is published.
-          assert.equal(await revision(asnId), before + 1);
+          // Neither has a location yet, so no feed input moved, and nothing is
+          // published.
+          assert.equal(await revision(asnId), before);
           assert.equal(
             (await admin.query("SELECT count(*)::int AS n FROM feed_versions"))
               .rows[0].n,
@@ -924,31 +989,37 @@ test(
       );
 
       await t.test(
-        "a generation that already read its rows publishes them after a deactivation",
+        "a publish that already read its rows ends stale after a deactivation",
         async () => {
           resetRegistry();
           const owner = await user();
           const token = await full(owner);
-          const { id: asnId } = await record(owner, 64518);
+          const { id: asnId, publicId } = await record(owner, 64518);
           const seen = new Date(hoursAgo(40));
           await annotated(owner, asnId, "192.0.2.0/24", seen);
           await annotated(owner, asnId, "198.51.100.0/24", seen);
-          // The job reads the record once, the way the worker does: one query,
-          // one snapshot, no lock held for the rest of the run.
-          const snapshot = await feedSource.load(asnId);
-          assert.deepEqual(
-            snapshot.rows.map((row) => row.cidr),
-            ["192.0.2.0/24", "198.51.100.0/24"],
-          );
-
-          // A sync flips one row while that read is already complete.
           announced.body = registryBody({
             prefix: "192.0.2.0/24",
             endtime: hoursAgo(1),
           });
-          const response = await refresh(asnId, token);
-          assert.equal(response.status, 200);
-          assert.deepEqual(response.body.data?.sync, {
+          await jobs.enqueue(token, asnId, randomUUID());
+          // The job reads the record once, without a lock, and only then asks the
+          // registry: the sync that flips one row comes in between.
+          let refreshed: Awaited<ReturnType<typeof refresh>> | undefined;
+          const outcome = await runOneFeedJob({
+            queue,
+            source: feedSource,
+            generator,
+            lookup: {
+              async overview() {
+                refreshed ??= await refresh(asnId, token);
+                return lookup.overview();
+              },
+            },
+            files,
+          });
+          assert.equal(refreshed?.status, 200);
+          assert.deepEqual(refreshed?.body.data?.sync, {
             added: 0,
             refreshed: 1,
             deactivated: 1,
@@ -959,19 +1030,9 @@ test(
               .route_active,
             false,
           );
-
-          // The bytes come from the snapshot the job read, so nothing it loaded is
-          // lost mid-flight; the next generation, not this one, sees the change.
-          const built = await generator.build(
-            snapshot,
-            lookup,
-            new AbortController().signal,
-          );
-          assert.equal(built.lineCount, 2);
-          assert.equal(
-            Buffer.from(built.bytes).toString("utf8"),
-            "192.0.2.0/24,US,US-CA,,\r\n198.51.100.0/24,US,US-CA,,\r\n",
-          );
+          // Its file still has the prefix that went away, so it is never public.
+          assert.deepEqual(outcome, { state: "failed", failureCode: "stale" });
+          assert.equal((await published.read(publicId)).status, 404);
         },
       );
 
@@ -1404,8 +1465,8 @@ test(
         const candidate = candidateOf((await refresh(asnId, token)).body);
         const before = await snapshot([asnId]);
 
-        // A real change to the record: adding a prefix bumps its revision, which
-        // is exactly what the candidate's snapshot no longer describes.
+        // The record moves on: its revision goes with this prefix, and the
+        // candidate's snapshot is of the one before.
         await addPrefix(owner, asnId, "203.0.113.0/24");
         const movedRevision = await revision(asnId);
         assert.equal(movedRevision, candidate.recordRevision + 1);
@@ -1817,18 +1878,14 @@ test(
       );
 
       await t.test(
-        "a refresh with no new sighting does not cancel a generation",
+        "a refresh with only the same or newer sightings does not cancel a generation",
         async () => {
           resetRegistry();
           const owner = await user();
           const token = await full(owner);
           const { id: asnId } = await record(owner, 64504);
-          const seen = new Date(hoursAgo(1));
-          await admin.query(
-            `INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, route_active, last_seen_at)
-             VALUES ($1,$2,'192.0.2.0/24',true,$3)`,
-            [owner, asnId, seen],
-          );
+          const seen = new Date(hoursAgo(3));
+          await annotated(owner, asnId, "192.0.2.0/24", seen);
           const before = await snapshot([asnId]);
           const startingRevision = await revision(asnId);
           announced.body = registryBody({
@@ -1845,6 +1902,24 @@ test(
           });
           assert.equal(await revision(asnId), startingRevision);
           assert.equal(await snapshot([asnId]), before);
+
+          // Seen more recently, the prefix prints the same line as before.
+          const later = hoursAgo(1);
+          announced.body = registryBody({
+            prefix: "192.0.2.0/24",
+            endtime: later,
+          });
+          assert.deepEqual((await refresh(asnId, token)).body.data?.sync, {
+            added: 0,
+            refreshed: 1,
+            deactivated: 0,
+            unchanged: 0,
+          });
+          assert.equal(
+            (await rows(asnId))[0].last_seen_at?.toISOString(),
+            later,
+          );
+          assert.equal(await revision(asnId), startingRevision);
         },
       );
 

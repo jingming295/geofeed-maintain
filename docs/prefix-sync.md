@@ -32,7 +32,7 @@
 
 - `canonical_cidr`、`id`、`user_id`、`user_asn_id`、四个位置列（`country_code`/`subdivision_code`/`city_id`/`zipcode_id`）、`created_at` 与 `updated_at` 都不被改写；仅有的例外是 `last_seen_at` 与 `route_active` 两列。
 - 等价写法不会产生第二行：注册表的文本在事务内用一条语句（`unnest(...)::cidr::text`）交 PostgreSQL 规范化，再与 `canonical_cidr::text` 按值比较，因此宣告 `2001:DB8:0000::/48` 会刷新 `2001:db8::/48` 那一行而不是新增一行。
-- 只要有任何一行被写入（新增、提升或失活），`user_asns.revision` 在**同一事务**里加一（一次同步一次递增，而不是每行一次）：路由状态是 Feed 输入的一部分，AD-7 要求一个在此之前入队的生成任务在提交时看到修订已变。什么都没变时**不**递增，否则一次空同步会白白取消一个正在运行的生成。
+- 只有**填了位置**（有国家或地区）的网络不见了或回来了，`user_asns` 的 `revision` 与 `input_revision` 才在**同一事务**里各加一（一次同步一次，而不是每行一次；`planPrefixSync` 的 `inputMoved`）：公开文件里只有它们，AD-7 要求一个在此之前入队的生成任务在提交时看到修订已变，那次发布以 `stale` 结束。只是「最后见到」新了、多了或少了没填位置的网络，两个计数都**不**动：这些不进公开文件，不该取消一个正在运行的生成，也不该让记录变成草稿。
 - 全部写入在一个 `authorizedWrite` 事务里；上游失败、响应不可解析、超时或数据库错误都会整体回滚，记录保持同步前的样子。
 
 ## 失活与复现
@@ -56,7 +56,7 @@
 - **摘要证明的是同一个上游答案**：`input_digest` 覆盖排序去重后的宣告网络文本（零活跃时就是空文本的 SHA-256）。确认必须回传同步给出的值，客户端无法凭空构造另一个候选的确认。
 - **每个记录至多一个 pending 候选**：部分唯一索引 `(user_asn_id) WHERE state='pending'` 保证这一点。第二次零活跃同步把旧的置为 `cancelled`（`finished_at` 写入）再插入新的，因为旧候选可能描述更早的输入与更早的修订。
 - **确认**：在记录行锁与同一条 advisory lock 下要求候选仍为 `pending`、未过期（用数据库时钟比较 `expires_at`）、`record_revision` 仍等于记录当前修订，且请求体回传的 `recordRevision`/`inputDigest` 与快照一致；全部通过后只把快照里**仍活跃**的行置 `route_active = false`（`id`、`canonical_cidr`、`last_seen_at`、四个位置列与 `created_at`/`updated_at` 都不写），把候选置 `confirmed`，并在真的翻转了至少一行时把 `revision` **恰好递增一次**。
-- **拒绝**：候选过期 → `409 candidate_expired`；记录修订已变（标注、新增 Prefix、另一次同步）或摘要不符 → `409 stale_candidate`；候选不属于该记录、未知、已确认或已取消 → 与其他归属失败相同的 `404 not_found`。三种情况都**零写入**，候选保持原状（已过期的仍是 pending，可以取消）。
+- **拒绝**：候选过期 → `409 candidate_expired`；记录修订已变（比如改过位置或恢复过旧版本）或摘要不符 → `409 stale_candidate`；候选不属于该记录、未知、已确认或已取消 → 与其他归属失败相同的 `404 not_found`。三种情况都**零写入**，候选保持原状（已过期的仍是 pending，可以取消）。
 - **取消**：只把候选置 `cancelled` 并写 `finished_at`，`prefixes` 一行不动，`revision` 也不动；已过期的 pending 候选同样可以取消。
 - **非空同步取消候选**：宣告集合非空时同步按 4.2 正常写入，并把该记录任何 pending 候选置为 `cancelled`——记录显然仍在宣告，旧候选不再成立。
 - **上游失败不产生候选**：超时、非 2xx 与不可解析响应仍是 `503 upstream_unavailable`，既不改行也不建候选。
@@ -64,11 +64,27 @@
 
 ## 刷新预览用的注册表答案
 
-`/app` 的待发布预览不联网，它读 `prefix_overviews`（`drizzle/0017_*.sql`，每个前缀一行 RIPE `prefix-overview` 的最新答案，没有属主）来排除别的 AS 宣告的更具体子前缀（如 `/24`）。这张表由两处写入：发布任务保存它查到的每个答案；同步成功（`kind = synced`）后再查一遍该记录**活跃且已标注**（有国家或地区）的 IPv4 前缀，以及它们需要核对的**更具体子前缀**（与 Feed 生成共用 `foreignRelatedCandidates` 过滤，只查严格落在自有前缀内部、不长于 `/24`、且不在自有子前缀范围内的相关前缀）。答案里更宽的父前缀与 `/25`–`/32` 子前缀**不单独查询、不单独建行**；自有前缀那一行照样存下注册表给的原始 `related_prefixes` 数组（含这些条目）。请求最多 4 个同时提出、总预算 20 秒、每个只试一次。这些请求与所有同步共用应用进程的 3 个 RIPEstat 名额，并排在等着的 announced-prefixes 后面（见“同步限流”末尾），所以同步的响应平时多等几秒，繁忙时可能等满这 20 秒；没轮到的前缀保留较旧的答案，预览因此可能偏旧，下次同步或发布再更新。
+`/app` 的待发布预览不联网，它读 `prefix_overviews`（`drizzle/0017_*.sql`，每个前缀一行 RIPE `prefix-overview` 的最新答案，没有属主）来排除别的 AS 宣告的更具体子前缀（如 `/24`）。这张表由两处写入：发布任务保存它查到的每个答案；同步成功（`kind = synced`）后再查一遍该记录**活跃且已标注**（有国家或地区）的 IPv4 前缀，以及它们需要核对的**更具体子前缀**（与 Feed 生成共用 `foreignRelatedCandidates` 过滤，只查严格落在自有前缀内部、不长于 `/24`、且不在自有子前缀范围内的相关前缀）。答案里更宽的父前缀与 `/25`–`/32` 子前缀**不单独查询、不单独建行**；自有前缀那一行照样存下注册表给的原始 `related_prefixes` 数组（含这些条目）。请求最多 4 个同时提出、总预算 20 秒、每个只试一次。这些请求与所有同步共用应用进程的 3 个 RIPEstat 名额，并排在等着的 announced-prefixes 后面（见“同步限流”末尾），所以同步的响应平时多等几秒，繁忙时可能等满这 20 秒；没轮到的前缀保留较旧的答案，下次同步接着问，发布时全部问一遍。
 
+- **先问最久没有答案的**（`oldestFirst`，按 `prefix_overviews.fetched_at`）：队列是自有前缀，加上已存的答案里已经知道的相关子前缀；从没有过答案的在前（其中相关的先，缺的只是它的来源 AS），再按答案从旧到新。新答案带出的相关子前缀插到最前，一有空位就问。所以前缀多到一次问不完的记录，连着同步几次一定都问得到。总是没有答案的问题每次都排在最前，各占一次。
 - 待发布预览读取 `prefix_overviews` 时同样套用该过滤条件：只读取并应用更具体子前缀的他 AS 排除。库里旧版本残留的更宽父前缀行、`/25`–`/32` 行，以及数组里非法、带空白或主机位非零的条目，计算预览时直接忽略，不报错，无需等待再次同步。
 - 这一步在同步事务提交之后，失败或超时只会留下旧答案（实时响应里有不可用的 `related_prefixes` 条目也算失败），**不影响同步结果**。
 - 答案可能过期，也可能还没有（新标注的前缀在下次同步或发布前按完整展开预览），所以卡片写的是 "preview"。**真实发布仍然自己查 RIPE**，这张表不会影响发布内容。
+
+## 同步以后是不是草稿
+
+同步以后，再发布一次会改动公开文件（按现在的内容重新算出的文件和线上那份比，至少有一行要加上、去掉或换掉；一行都不剩也算，只有行的先后变了不算），记录就是草稿；不会改动，就不是（票 26）。
+
+草稿的标记只看两个计数（`src/infra/db/overview.ts`）：已发布的记录，线上版本的 `input_revision` 不等于记录的 `input_revision` 就是草稿。计数看不出算出来的文件其实一样，也听不到别的网络开始或不再宣告我们的一部分地址。所以把行存好、问完注册表以后，`src/infra/db/draft-mark.ts` 的 `settle(asnId)` 直接比文件，再让标记跟上结果：用发布那套算法算出现在的行（`nextFeedLines`，「别的网络」用上一节那张表里的答案），与线上版本的文件逐行比（`diffLines`）。算和比都与待发布卡共用一份代码（`src/infra/db/pending-diff.ts`），两边说的不会不一样。
+
+- **一样**：线上版本的 `input_revision` 追上记录的，不是草稿。上一次同步留下的、位置改了又改回去的，只要再发布一次也不会改动公开文件，按一次同步就没有了。
+- **不一样**：是草稿。已经是草稿时什么都不写，正在发布那处改动的任务照常完成；还不是时（比如变的只是别的网络在宣告什么），记录的 `revision` 与 `input_revision` 各加一。
+- **比不出来**（线上文件读不到，或算不出新文件，比如超过 200,000 行）：按不一样办，同步照常算成功，日志写一行 `draft-mark` 的 `compare_failed`，不带前缀。多提醒一次只是多按一下，漏掉就没有人知道公开文件是旧的。比得出来以后再同步，没有变化就消失。
+- **不比的两种**：从没发布过的，有填了位置的活跃网络就是草稿；从旧系统搬来、搬来以后还没真正发布过的（没有一个版本有 `input_revision`），一直是草稿，发布一次才不是（见 [ADR](decisions/adr-migration-records-pending-until-provenance.md)）。
+- **先锁记录行，再写标记**：锁里用另一条语句重读记录的 `input_revision` 与线上版本（带联表的 `FOR UPDATE` 等到锁以后，别的表仍是旧快照）。比的这段时间里有人改了位置、恢复了旧版本或发布完了，就重新比，最多三次；第三次还在变，按比不出来。
+- 只动记录的两个计数与线上版本的 `input_revision`，从不动公开链接、文件和版本列表。
+- 填了位置的网络不见了或回来了，存行的那个事务里已经加过一，所以还没比完网站就重启，记录也是草稿。
+- **限度**，都由下一次同步发现：别的网络恰好在一次发布问完以后、完成以前的几秒里变了；别的网络变了以后没有同步就直接再发布，又恢复到前一个版本（两个版本记着同一个 `input_revision`，标记看不出来）。
 
 ## 不做的事
 
@@ -85,7 +101,7 @@
 - 顺序固定为 `Origin` → Cookie → 正文 → 路径：跨站 `Origin` 在读取正文前返回 `403 origin_not_allowed`；缺少/重复/无效 Cookie 返回 `401`；`Content-Type` 必须是 `application/json`（否则 `400`），正文上限 8 KiB（声明或实际超限均为 `413`）。因此匿名且 Origin 不符的请求得到 `403` 而非 `401`。
 - 正文必须是空对象 `{}`：任何字段、`[]`、`null` 都是 `400 invalid_request`，且不会发起上游请求。
 - `asnId` 是本人 `GET /api/manage/asns` 列表中的记录 `id`，必须是严格小写 UUID，且会与正文（必须为空）以外的任何来源无关。
-- 成功：`200 {"code":0,"message":"Prefixes refreshed.","data":{"sync":{"added":<n>,"refreshed":<n>,"deactivated":<n>,"unchanged":<n>}}}`。四个数字分别是本次新增、被提升（路由状态或 `last_seen_at` 变化）、被置为失活与已经是最新状态的行数。`added + refreshed + unchanged` 等于本次窗口内被宣告的**不同网络**数；`deactivated` 是这次消失的行数，与前三者互斥。
+- 成功：`200 {"code":0,"message":"Prefixes refreshed.","data":{"sync":{"added":<n>,"refreshed":<n>,"deactivated":<n>,"unchanged":<n>,"draft":<true|false>}}}`。四个数字分别是本次新增、被提升（路由状态或 `last_seen_at` 变化）、被置为失活与已经是最新状态的行数。`added + refreshed + unchanged` 等于本次窗口内被宣告的**不同网络**数；`deactivated` 是这次消失的行数，与前三者互斥。`draft` 是同步以后这条记录是不是草稿（见“同步以后是不是草稿”），与概览的标记相同。
 - 所有响应（含失败）都带 `Cache-Control: no-store`。
 - 零活跃时成功响应的 `data.sync` 变成候选：`200 {"code":0,"message":"Nothing announced. Confirm to deactivate.","data":{"sync":{"candidate":{"id","affected","recordRevision","inputDigest","expiresAt"}}}}`。**没有** `added/refreshed/deactivated/unchanged`，`prefixes` 一行未改，`revision` 未变。
 
@@ -129,7 +145,7 @@
 - 正文严格为 `{"recordRevision":<正整数>,"inputDigest":"<64 位小写十六进制>"}`：`recordRevision` 与 `inputDigest` 必须正好来自上一次同步的响应；缺字段、多字段、类型不符、摘要不是 64 位小写十六进制都是 `400 invalid_request`（在读取候选之前失败）。
 - `candidateId` 必须是严格小写 UUID。
 - 成功：`200 {"code":0,"message":"Candidate confirmed.","data":{"confirmed":{"id":<candidateId>,"deactivated":<n>}}}`，`n` 是本次真正从活跃翻成失活的行数（快照里已经失活的行不计），`revision` 在 `n > 0` 时恰好 +1。
-- `409 candidate_expired`：候选已过期（数据库时钟）；`409 stale_candidate`：记录 `revision` 已变（标注、新增 Prefix、另一次同步），或正文的 `recordRevision`/`inputDigest` 与快照不符。两者都零写入，候选保持 `pending`。
+- `409 candidate_expired`：候选已过期（数据库时钟）；`409 stale_candidate`：记录 `revision` 已变（比如改过位置或恢复过旧版本），或正文的 `recordRevision`/`inputDigest` 与快照不符。两者都零写入，候选保持 `pending`。
 - `404 not_found`：记录未知/他人/软删/下架，或候选未知、属于另一条记录、已确认、已取消——同一个响应体。
 - `409 sync_in_progress`：同一记录正被同步/确认/其他写入方锁住（不排队），或等进行中的字典应用超过 `lock_timeout`（10 秒）；都不写入。
 
@@ -153,7 +169,7 @@
 
 ## 事务边界与上游预算
 
-- 流程是三步：① 在 `authorizedRead` 里确认归属并取出该记录的 `as_number`（他人的、未知的、软删的、被下架的记录到此为止，不花上游预算）；② 在**任何事务之外**调用上游，整体受 `upstreamBudgetMs = 30_000` 的 `AbortSignal` 约束（每次尝试另有 `RIPE_TIMEOUT_MS`，两者用 `AbortSignal.any` 叠加）；③ 在一个 `authorizedWrite` 事务里锁记录、算差异、写入、递增修订、提交。
+- 流程是三步：① 在 `authorizedRead` 里确认归属并取出该记录的 `as_number`（他人的、未知的、软删的、被下架的记录到此为止，不花上游预算）；② 在**任何事务之外**调用上游，整体受 `upstreamBudgetMs = 30_000` 的 `AbortSignal` 约束（每次尝试另有 `RIPE_TIMEOUT_MS`，两者用 `AbortSignal.any` 叠加）；③ 在一个 `authorizedWrite` 事务里锁记录、算差异、写入、（填了位置的网络不见了或回来了时）递增修订、提交。成功以后、应答之前还有两步，都在这个事务之外，也都不会让同步失败：问别的网络（“刷新预览用的注册表答案”），再比文件、定草稿标记（“同步以后是不是草稿”）。
 - 因此上游调用期间不持有任何行锁，30 秒的慢响应也不会阻塞同一账号的其他读写；②③ 之间的记录变化由 ③ 的锁内复核处理（记录被软删/下架 → `404`，账号被撤权 → 事务内复核失败 → `401`）。
 - 确认与取消没有上游步骤：先做与同步相同的归属读取（他人/未知/软删/下架 → 同一个 `404`，且不碰单飞锁），再拿 advisory lock、在 `authorizedWrite` 里锁记录，然后才读候选、校验、写入。候选的 TTL 用数据库的 `clock_timestamp()` 判定，进程时钟不参与。
 - 上游失败只发生在 ②，②失败意味着 ③ 从未开始，所以“失败不改动现状”不是尽力而为，而是结构上成立。
@@ -184,7 +200,7 @@
 `/manage/asns/<asnId>` 的 Prefix 页在工具栏上提供 **Refresh from registry**，它也是空记录提示所指向的入口：
 
 - 点击后按钮进入 busy（`Refreshing…`，行内 spinner），与翻页、保存标注互斥，同一页面不会同时跑两个流程；
-- 成功时显示 `Registry refresh: N added, N refreshed, N deactivated, N unchanged.` 并附上“公开链接仍提供上一已发布版本，直到你点击生成”的提醒，然后从第一页重新拉取列表（新行落在数据库的网络序位置上，不在本地拼接）；
+- 成功时显示 `Registry refresh: N added, N refreshed, N deactivated, N unchanged.`，同步以后记录是草稿时才在后面接上“公开链接仍提供上一已发布版本，直到你点击生成”的提醒（应答里没有 `draft` 时按是草稿说），然后从第一页重新拉取列表（新行落在数据库的网络序位置上，不在本地拼接）；
 - 列表为每行增加 **State**（`Active` / `Inactive`）与 **Last seen**（注册表最后一次看到它的时间，UTC，未宣告过则为 `Never`）：失活的行仍可查看与编辑标注，只是不会进入下一次发布；
 - `409` 显示“这条 ASN 正在被别的操作改动，稍后重试”，`503 upstream_unavailable` 显示“注册表读不到，本次没有改动任何内容”，`503 unavailable` 与接口响应共用同一条文案（“刷新没能执行、什么都没改”），`404`/`401`/`403` 与列表共用 `messages.statusMessage` 的文案（分别是“记录不可用”“请重新登录”“需先完成两步验证”）；
 - 失败与成功在页面上是两种样子：失败文案用错误色显示，紧跟 **Try again** 按钮与“Nothing on this record changed.”，因此一次失败的刷新不会被读成一次完成的刷新；重试就是重新发起同一个同步请求（不发布、不改标注）；
@@ -203,10 +219,11 @@ PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_loc
 `tests/postgres/prefix-sync.test.ts` 每次创建随机 schema 并播种账号、ASN、标注与完整会话，用真实的领域解析器与真实的 PostgreSQL 覆盖：
 
 - 领域规则：48 小时窗口（含边界、未来几秒、缺失/不可读时间）、无时区时间按 UTC、最后一条 timeline 生效、空 timeline 丢弃、时间线无 `endtime` 用同步时刻、结构或 CIDR 不合法即整体拒绝；差异计划的新增/提升/失活/不变、“重复宣告取最新”、失活只挑活跃行，以及零活跃时一行都不动；候选摘要对顺序与重复宣告稳定、`candidateTtlMs = 10 分钟`、到期边界（同一时刻即过期）与确认请求的严格解析（缺字段、多字段、越界修订、非 64 位小写摘要全部 400）。
-- 矩阵逐行：空记录 → 两条活跃行且 `last_seen_at` 来自 timeline、修订恰好 +1；已存在带标注的行 → `id`/`canonical_cidr`/位置逐字段不变而 `last_seen_at` 前进、其余列逐字节相同；消失的活跃行 → 只有 `route_active` 变 `false`，`id`、`last_seen_at` 与标注逐字段不变；只有失活而没有新增/提升时 → `revision` 仍恰好 +1；重新宣告 → 同一行回到活跃且 `last_seen_at` 前进，行数不变、无第二行；同号 ASN 的另一账号逐字节不变（对方活跃行不会被我方同步失活）；已发布记录 → 指针行、版本数与公开字节完全不变；失活后真实生成一次 → CSV 不含该行而库里标注仍在；生成已读到行之后再失活 → 这次生成仍按已读快照发布（并发发布不丢结果）；列表 → 两种状态都返回并带 `routeActive`/`lastSeenAt`；同一记录并发 → 第二个 `409` 而第一个提交；两个账号并发 → 都成功且互不阻塞（用双向屏障证明两次上游调用同时在飞）；五次同步同时在飞 → 都成功，期间应用连接池一条都没被占用、页面照常应答；锁连接池满 → 多出来的那次约 5 秒后 `503 unavailable`、零写入，其余路由不受影响；上游失败与畸形响应 → `503 upstream_unavailable`、零写入、修订不变、**零候选**；他人/未知/软删/下架记录 → 同一个 `404` 且零上游调用。
-- 零活跃与候选逐行：空宣告与全部过窗 → `200` + 候选（`affected` 等于当前活跃行数、`recordRevision` 等于当前修订、`inputDigest` 等于空文本摘要、TTL 约 10 分钟），`prefixes` 与 `revision` 完全不变，快照正好是活跃行的 id；第二次零活跃同步把旧候选置 `cancelled` 并留下恰好一个 `pending`；确认 → 只失活快照内的行（已失活的不算），所有标注/位置/`last_seen_at`/`id` 逐字段不变，`revision` 恰好 +1，候选变 `confirmed`、`GET` 返回 `null`、再确认 `404`；过期 → `409 candidate_expired` 且零写入、候选仍 `pending`；记录在同步后被新增 Prefix 改动 → `409 stale_candidate`（即使回传“当前”修订也拒绝）；摘要不符 → `409 stale_candidate`；取消 → 行与修订不变、候选 `cancelled`、再确认/再取消 `404`；非空同步取消 pending 候选；确认后公开链接、指针行、版本数与字节完全不变；他人/未知记录、未知候选、另一记录的候选、已确认/已取消候选 → 同一个 `404`，两条记录都零变化；候选接口的 `Origin`→Cookie→正文顺序、400/401/403/409 状态码与 `no-store` 均逐项验证。
+- 矩阵逐行：空记录 → 两条活跃行且 `last_seen_at` 来自 timeline、都还没填位置所以修订不变；已存在带标注的行 → `id`/`canonical_cidr`/位置逐字段不变而 `last_seen_at` 前进、其余列逐字节相同；消失的活跃行 → 只有 `route_active` 变 `false`，`id`、`last_seen_at` 与标注逐字段不变；只有失活（填了位置的）而没有新增/提升时 → `revision` 仍恰好 +1；重新宣告 → 同一行回到活跃且 `last_seen_at` 前进，行数不变、无第二行；同号 ASN 的另一账号逐字节不变（对方活跃行不会被我方同步失活）；已发布记录 → 指针行、版本数与公开字节完全不变；失活后真实生成一次 → CSV 不含该行而库里标注仍在；发布已读到行之后，填了位置的行再失活 → 这次发布以 `stale` 结束，按旧内容生成的文件不公开；列表 → 两种状态都返回并带 `routeActive`/`lastSeenAt`；同一记录并发 → 第二个 `409` 而第一个提交；两个账号并发 → 都成功且互不阻塞（用双向屏障证明两次上游调用同时在飞）；五次同步同时在飞 → 都成功，期间应用连接池一条都没被占用、页面照常应答；锁连接池满 → 多出来的那次约 5 秒后 `503 unavailable`、零写入，其余路由不受影响；上游失败与畸形响应 → `503 upstream_unavailable`、零写入、修订不变、**零候选**；他人/未知/软删/下架记录 → 同一个 `404` 且零上游调用。
+- 零活跃与候选逐行：空宣告与全部过窗 → `200` + 候选（`affected` 等于当前活跃行数、`recordRevision` 等于当前修订、`inputDigest` 等于空文本摘要、TTL 约 10 分钟），`prefixes` 与 `revision` 完全不变，快照正好是活跃行的 id；第二次零活跃同步把旧候选置 `cancelled` 并留下恰好一个 `pending`；确认 → 只失活快照内的行（已失活的不算），所有标注/位置/`last_seen_at`/`id` 逐字段不变，`revision` 恰好 +1，候选变 `confirmed`、`GET` 返回 `null`、再确认 `404`；过期 → `409 candidate_expired` 且零写入、候选仍 `pending`；记录的修订在同步后变了 → `409 stale_candidate`（即使回传“当前”修订也拒绝）；摘要不符 → `409 stale_candidate`；取消 → 行与修订不变、候选 `cancelled`、再确认/再取消 `404`；非空同步取消 pending 候选；确认后公开链接、指针行、版本数与字节完全不变；他人/未知记录、未知候选、另一记录的候选、已确认/已取消候选 → 同一个 `404`，两条记录都零变化；候选接口的 `Origin`→Cookie→正文顺序、400/401/403/409 状态码与 `no-store` 均逐项验证。
 - 失败原子性（Story 4.4）：同一份答案里“合法条目 + 非法 CIDR”（分别在窗口内与窗口外）都让整次同步 `503 upstream_unavailable`，两轮均零写入、零候选、`revision` 不变；在写事务内注入约束错误（`ALTER TABLE prefixes ADD CONSTRAINT … NOT VALID`）→ `503 unavailable` 且响应脱敏，行/标注/`last_seen_at`/`revision` 与 pending 候选逐字节相同（事务里已经执行的“取消候选”也随回滚消失），随后该候选仍可确认；注册表失败与畸形答案各一次之后再确认同一候选 → 仍按上一次成功答案失活；已发布记录在三种失败（不可达、非法 CIDR、写事务约束错误）之后 → 指针行、版本数与公开字节完全不变。
-- 等价 IPv6 写法刷新既有行、无新见闻的同步不递增 `revision`、`Origin`/Cookie/空正文/超长正文/非 JSON 的顺序与状态码、所有响应 `no-store`、基础设施故障脱敏。
+- 等价 IPv6 写法刷新既有行、没有新见闻或只有更新的见闻的同步不递增 `revision`、`Origin`/Cookie/空正文/超长正文/非 JSON 的顺序与状态码、所有响应 `no-store`、基础设施故障脱敏。
+- `tests/postgres/sync-draft.test.ts`（同步以后是不是草稿）：除了注册表都是真的——同步接口与存储、发布 worker 的流程、概览的标记、待发布卡。票 26 那张表的 15 行各一条，每条最后真的发布一次，改动的行必须正好是表里写的；另有别的记录的同步或没成的发布先查到答案、一次问不完的记录、空草稿、搬来的记录、本来在等的四种、同步途中在别处改位置或恢复、发布进行中的同步、比不出来，以及还没比就重启。提问的先后在 `tests/postgres/pending-diff.test.ts`，记录页那句话在 `tests/client/refresh-summary.test.ts`，页面在 `tests/browser/overview-refresh.ts`。
 - `RIPE announced-prefixes adapter` 子测试用一个本地 HTTP 服务验证：请求形状（`resource=AS<number>`、`sourceapp`、不带 `min_peers_seeing`、`Accept: application/json`）、非 2xx 的有界重试后统一 `upstream_unavailable`、畸形正文**不重试**、调用方预算到点即失败，以及 `RIPE_ANNOUNCED_PREFIXES_URL`/`RIPE_TIMEOUT_MS`/`RIPE_MAX_RETRY` 的缺省、覆盖与非法值。闸与 `RIPE_SOURCE_APP` 在 `tests/client/ripe-gate.test.ts`（在途上限、优先、排队中到点、失败归还、超时起算点）。
 
 ## 兼容边界

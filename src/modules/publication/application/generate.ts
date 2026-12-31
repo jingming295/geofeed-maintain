@@ -91,13 +91,32 @@ export function networkBits(bits: bigint, mask: number, ipv6: boolean): bigint {
   );
 }
 
+/*
+ * A feed compares every prefix with every other a few times over, and parsing both
+ * sides again each time was nearly all the work: over six seconds for a thousand
+ * prefixes, and every sync works a feed out in the app's own process. So each text
+ * is parsed once and remembered, up to a limit; a full memory starts over empty.
+ */
+const maxParsedCidrs = 20_000;
+const parsedCidrs = new Map<string, ReturnType<typeof parseCidr>>();
+
+function parsedCidr(cidr: string): ReturnType<typeof parseCidr> {
+  let parsed = parsedCidrs.get(cidr);
+  if (parsed === undefined) {
+    parsed = parseCidr(cidr);
+    if (parsedCidrs.size >= maxParsedCidrs) parsedCidrs.clear();
+    parsedCidrs.set(cidr, parsed);
+  }
+  return parsed;
+}
+
 /**
  * `child` lies strictly inside `parent`; both must be the same family — an IPv4
  * prefix never contains an IPv6 one or the reverse.
  */
 function isSubnet(child: string, parent: string): boolean {
-  const c = parseCidr(child);
-  const p = parseCidr(parent);
+  const c = parsedCidr(child);
+  const p = parsedCidr(parent);
   if (!c || !p || c.ipv6 !== p.ipv6 || p.mask >= c.mask) return false;
   return (
     networkBits(c.bits, p.mask, c.ipv6) === networkBits(p.bits, p.mask, p.ipv6)

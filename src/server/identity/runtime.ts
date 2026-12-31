@@ -30,6 +30,7 @@ import { PostgresPublication } from "@/infra/db/publication";
 import { PostgresFeedJobs } from "@/infra/db/feed-jobs";
 import { PostgresFeedHistory } from "@/infra/db/feed-history";
 import { PostgresPendingDiff } from "@/infra/db/pending-diff";
+import { PostgresDraftMark } from "@/infra/db/draft-mark";
 import { PostgresPrefixSync } from "@/infra/db/prefix-sync";
 import { PostgresFeedSource } from "@/infra/db/feed-source";
 import {
@@ -50,6 +51,7 @@ import { readRipeSourceApp, ripeGate } from "@/infra/ripe/gate";
 import { PostgresTaskLimiter } from "@/infra/db/rate-limit";
 import { createFeedAnchorSigner } from "@/infra/security/anchor";
 import { FileFeedStore } from "@/infra/feed-store/file-store";
+import { feedStorageRoot } from "@/infra/feed-store/root";
 import { getConfig } from "@/server/config";
 
 let runtime: PostgresIdentityStore | undefined;
@@ -314,6 +316,13 @@ export function prefixSyncDependencies() {
   syncLocks ??= createPostgresPool(config.postgres, {
     max: syncLockConnections,
   });
+  const overviews = new PostgresPrefixOverviews(pool!);
+  // The versions the public link serves. The root comes from the shared rule and
+  // not from `getConfig()`: a sync needs no `SESSION_SECRET`.
+  const mark = new PostgresDraftMark(
+    pool!,
+    new FileFeedStore(feedStorageRoot()),
+  );
   return {
     sync: new PostgresPrefixSync(
       store,
@@ -325,8 +334,8 @@ export function prefixSyncDependencies() {
     // Charged to the account right before the registry call, in a transaction
     // on the single-flight connection; the request count uses the pool.
     limiter: new PostgresTaskLimiter(pool!),
-    refreshOverviews: (asnId: string) =>
-      refreshPrefixOverviews(
+    settleDraft: async (asnId: string) => {
+      await refreshPrefixOverviews(
         new PostgresFeedSource(pool!),
         new RecordingPrefixLookup(
           // One attempt each: the budget below is short and a miss is harmless.
@@ -336,11 +345,14 @@ export function prefixSyncDependencies() {
             maxRetry: 1,
             ...upstream,
           }),
-          new PostgresPrefixOverviews(pool!),
+          overviews,
         ),
+        overviews,
         asnId,
         AbortSignal.timeout(prefixOverviewRefreshBudgetMs),
-      ),
+      );
+      return mark.settle(asnId);
+    },
   };
 }
 

@@ -699,10 +699,11 @@ export const userAsns = pgTable(
       .notNull()
       .default(sql`'f_' || gen_random_uuid()::text`),
     revision: integer("revision").notNull().default(1),
-    // Moves only when the feed's input moves (a location or a route state),
-    // never on a restore or a moderation flip: `revision` fences in-flight
-    // generations, this one tells whether the live bytes still match the
-    // annotations (the cheap pending mark).
+    // Moves only when what the feed is built from moves (a location, a located
+    // prefix that went away or came back, another network's announcement that a
+    // sync found), never on a restore or a moderation flip: `revision` fences
+    // in-flight generations, this one tells whether the live bytes still match
+    // the annotations (the cheap pending mark).
     inputRevision: integer("input_revision").notNull().default(1),
     status: text("status").notNull().default("active"),
     moderationBlock: boolean("moderation_block").notNull().default(false),
@@ -872,8 +873,10 @@ export const feedVersions = pgTable(
     contentSha256: text("content_sha256").notNull(),
     byteSize: integer("byte_size").notNull(),
     lineCount: integer("line_count").notNull(),
-    // The record's `input_revision` these bytes were built from; null for an
-    // imported version, which never proved it matches its annotations.
+    // The record's `input_revision` these bytes were built from, or the later one
+    // at which a publish or a sync found that they are still what the record
+    // prints; null for an imported version, which never proved it matches its
+    // annotations.
     inputRevision: integer("input_revision"),
     // Immutable rows carry one timestamp: when this version was registered.
     createdAt: timestamp("created_at", { withTimezone: true })

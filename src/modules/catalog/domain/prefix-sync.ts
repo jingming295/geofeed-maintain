@@ -69,6 +69,8 @@ export type StoredPrefix = {
   cidr: string;
   routeActive: boolean;
   lastSeenAt: Date | null;
+  /** It has a location, so while it is active the feed prints it. */
+  located: boolean;
 };
 
 /**
@@ -88,8 +90,12 @@ export type PrefixSyncPlan = {
    */
   deactivated: Array<{ id: string; cidr: string }>;
   unchanged: number;
-  /** True when at least one row would be written, so `revision` moves once. */
-  changed: boolean;
+  /**
+   * True when a located prefix goes away or comes back: the only thing a refresh
+   * writes that a feed is built from, so only then do the record's counters move.
+   * A newer sighting, a new prefix and one without a location are in no feed.
+   */
+  inputMoved: boolean;
 };
 
 /**
@@ -214,7 +220,7 @@ export function planPrefixSync(
     refreshed: [],
     deactivated: [],
     unchanged: 0,
-    changed: false,
+    inputMoved: false,
   };
   for (const [cidr, lastSeenAt] of latest) {
     const row = rows.get(cidr);
@@ -232,6 +238,7 @@ export function planPrefixSync(
       row.lastSeenAt.getTime() < lastSeenAt.getTime()
     ) {
       plan.refreshed.push({ id: row.id, cidr: row.cidr, lastSeenAt });
+      if (row.located && !row.routeActive) plan.inputMoved = true;
       continue;
     }
     plan.unchanged += 1;
@@ -242,11 +249,11 @@ export function planPrefixSync(
   // already inactive has nothing left to write and is skipped.
   if (latest.size > 0) {
     for (const row of stored)
-      if (row.routeActive && !latest.has(row.cidr))
+      if (row.routeActive && !latest.has(row.cidr)) {
         plan.deactivated.push({ id: row.id, cidr: row.cidr });
+        if (row.located) plan.inputMoved = true;
+      }
   }
-  plan.changed =
-    plan.added.length + plan.refreshed.length + plan.deactivated.length > 0;
   return plan;
 }
 

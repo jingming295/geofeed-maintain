@@ -79,7 +79,8 @@ export interface PrefixSyncStore {
    * revision, the digest of that answer, the snapshot of the active row ids and a
    * ten-minute expiry. `canonical_cidr`, ownership, ids, location columns and
    * every annotation are never rewritten, nothing is deleted and nothing is
-   * published; `revision` moves once if any row changed.
+   * published. `revision` and `input_revision` move once, together, when a located
+   * prefix went away or came back; for anything else both stay.
    *
    * `now` is the instant the window is measured from and the last-seen fallback
    * for an announcement without an end. A foreign, unknown, deleted or moderated

@@ -254,7 +254,8 @@ export type LogScope =
   | "health"
   | "identity"
   | "public"
-  | "prefix-overviews";
+  | "prefix-overviews"
+  | "draft-mark";
 
 /**
  * What each scope may say. A field name outside its own scope is not a value
@@ -263,6 +264,9 @@ export type LogScope =
  */
 const logFields: Record<LogScope, ReadonlySet<string>> = {
   "prefix-overviews": new Set(["error"]),
+  // A sync that could not compare the next file with the served one, or not mark
+  // the record: `error` is a `faultCode` or a word of its own, never a prefix.
+  "draft-mark": new Set(["error"]),
   // A publish refused because the disk is short: the figures the check used,
   // the directory it looked at and the setting that moves its floor. Never
   // whose click it was, nor for which record.
