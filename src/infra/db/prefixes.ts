@@ -53,8 +53,7 @@ const lockOwnAsn = (tx: IdentityTransaction, actor: string, asnId: string) =>
 
 // The revision is the record's feed-input version: a generation that was enqueued
 // before this write compares it when it finishes and publishes nothing (AD-7).
-// Writing a prefix or a location without moving it would make that check
-// unreachable.
+// Writing a location without moving it would make that check unreachable.
 const bumpRevision = (tx: IdentityTransaction, asnId: string) =>
   tx.query(
     "UPDATE user_asns SET revision = revision + 1, input_revision = input_revision + 1 WHERE id = $1",

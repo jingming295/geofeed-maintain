@@ -452,9 +452,11 @@ export class PostgresPrefixSync implements PrefixSyncStore {
     if (!candidateIsFresh(candidate.expires_at, candidate.now))
       throw new PrefixSyncFailure("candidate_expired");
     // The record's own version, and the version the caller is acting on. Both must
-    // still be the one the sync recorded: an annotation, an added prefix or
-    // another sync since then means the snapshot describes a record that no longer
+    // still be the one the sync recorded: a location change or a restore since
+    // then, for example, means the snapshot describes a record that no longer
     // exists, and applying it would be a decision about a different record.
+    // Another sync since then has already cancelled this candidate, so
+    // confirming it ended in `not_found` above.
     if (
       Number(candidate.record_revision) !== owned.revision ||
       confirmation.recordRevision !== owned.revision
