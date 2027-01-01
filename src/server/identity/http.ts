@@ -37,6 +37,7 @@ export function sessionCookie(
 export class BodyTooLarge extends Error {}
 export async function boundedJson(
   request: Request,
+  { maxBytes = 8192, strictUtf8 = false } = {},
 ): Promise<Record<string, unknown>> {
   if (
     request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
@@ -44,7 +45,7 @@ export async function boundedJson(
   )
     throw new IdentityFailure("invalid_request");
   const declared = request.headers.get("content-length");
-  if (declared && (!/^\d+$/.test(declared) || Number(declared) > 8192))
+  if (declared && (!/^\d+$/.test(declared) || Number(declared) > maxBytes))
     throw new BodyTooLarge();
   if (!request.body) throw new IdentityFailure("invalid_request");
   const reader = request.body.getReader();
@@ -55,7 +56,7 @@ export async function boundedJson(
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 8192) {
+      if (size > maxBytes) {
         void reader.cancel().catch(() => undefined);
         throw new BodyTooLarge();
       }
@@ -65,7 +66,12 @@ export async function boundedJson(
     reader.releaseLock();
   }
   try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const bytes = Buffer.concat(chunks);
+    const parsed = JSON.parse(
+      strictUtf8
+        ? new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+        : bytes.toString("utf8"),
+    );
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       throw new Error();
     return parsed;

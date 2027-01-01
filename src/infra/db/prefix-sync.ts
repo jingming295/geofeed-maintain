@@ -637,7 +637,7 @@ async function canonicalCidrs(
  * row stays for the record's history. Called with the record locked, so the
  * partial unique index can never see two pending rows.
  */
-async function cancelPending(
+export async function cancelPending(
   tx: IdentityTransaction,
   asnId: string,
 ): Promise<void> {

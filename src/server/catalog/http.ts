@@ -20,6 +20,7 @@ import {
   parsePrefixId,
   parseStripIndexQuery,
 } from "@/modules/catalog/domain/prefix";
+import { importMaxBytes } from "@/modules/catalog/domain/geofeed-import";
 import { IdentityFailure } from "@/modules/identity/domain/policy";
 import {
   cookieToken,
@@ -258,6 +259,48 @@ export function prefixHandlers(
         );
       } catch (error) {
         return failureResponse(error, prefixMessages);
+      }
+    },
+    // Both phases receive private data via POST. Only a confirmation with
+    // an explicit, nonempty selection can enter the write transaction.
+    async importGeofeed(
+      request: Request,
+      asnIdParam: string,
+    ): Promise<Response> {
+      try {
+        const { prefixes, origin } = dependencies();
+        if (request.headers.get("origin") !== origin)
+          return Response.json(originMessage, {
+            status: 403,
+            headers: noStoreHeaders,
+          });
+        const token = cookieToken(request);
+        if (!token) throw new IdentityFailure("unauthenticated");
+        // Allow for JSON escaping and the selected line numbers.
+        const body = await boundedJson(request, {
+          maxBytes: 3 * importMaxBytes,
+          strictUtf8: true,
+        });
+        const data = await prefixes.importGeofeed(
+          token,
+          parseAsnId(asnIdParam),
+          body,
+        );
+        return Response.json(
+          {
+            code: 0,
+            message:
+              "imported" in data ? "Locations imported." : "Geofeed preview",
+            data,
+          },
+          { headers: noStoreHeaders },
+        );
+      } catch (error) {
+        return failureResponse(error, {
+          invalid_request: "Check the geofeed input and selected lines.",
+          conflict: "The preview is out of date. Preview the geofeed again.",
+          not_found: asnMissingMessage,
+        });
       }
     },
     // Whole-location replacement on one owned prefix. The body is the complete

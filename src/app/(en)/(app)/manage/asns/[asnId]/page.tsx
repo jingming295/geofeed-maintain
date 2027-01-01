@@ -60,6 +60,7 @@ export default async function Page({
             refresh reads it again with the sentence. */}
         <PrefixManager
           asnId={asnId}
+          asNumber={record?.asNumber}
           retired={record?.retired ?? 0}
           initialSort={pageSort(sort)}
         />

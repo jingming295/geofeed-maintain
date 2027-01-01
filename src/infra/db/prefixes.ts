@@ -16,6 +16,9 @@ import {
   type RetiredSubdivisionMove,
   type RetiredSubdivisionMoved,
 } from "../../modules/catalog/domain/location";
+import { parseImport } from "../../modules/catalog/domain/geofeed-import";
+import { previewImport, saveImport } from "./geofeed-import";
+import { cancelPending } from "./prefix-sync";
 import { dictionaryLockShared } from "./dictionary-lock";
 import {
   removeEntry,
@@ -32,8 +35,8 @@ import {
 // touches only this row cannot land a soft delete between this check and the
 // write in the same transaction.
 const resolveOwnAsn = (tx: IdentityTransaction, actor: string, asnId: string) =>
-  tx.query(
-    `SELECT id FROM user_asns
+  tx.query<{ id: string; revision: number }>(
+    `SELECT id, revision FROM user_asns
      WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL
      FOR SHARE`,
     [actor, asnId],
@@ -44,8 +47,8 @@ const resolveOwnAsn = (tx: IdentityTransaction, actor: string, asnId: string) =>
 // same record deadlock on the upgrade. The lock order is users → dictionary
 // lock (shared, `dictionary-lock.ts`) → record → prefix.
 const lockOwnAsn = (tx: IdentityTransaction, actor: string, asnId: string) =>
-  tx.query(
-    `SELECT id FROM user_asns
+  tx.query<{ id: string; revision: number }>(
+    `SELECT id, revision FROM user_asns
      WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL
      FOR UPDATE`,
     [actor, asnId],
@@ -207,6 +210,39 @@ export class PostgresPrefixes {
               : `${last.cidr},${last.id}`
             : null,
       };
+    });
+  }
+
+  importGeofeed(token: string, asnId: string, body: Record<string, unknown>) {
+    const { text, selection } = parseImport(body);
+    if (!selection) {
+      return this.identity.authorizedRead(token, {}, async (tx, actor) => {
+        const owner = actor.user.id;
+        const record = (await resolveOwnAsn(tx, owner, asnId)).rows[0];
+        if (!record) throw new CatalogFailure("not_found");
+        return previewImport(tx, owner, asnId, record.revision, text);
+      });
+    }
+    return this.identity.authorizedWrite(token, {}, async (tx, actor) => {
+      const owner = actor.user.id;
+      await tx.query(dictionaryLockShared);
+      const record = (await lockOwnAsn(tx, owner, asnId)).rows[0];
+      if (!record) throw new CatalogFailure("not_found");
+      const preview = await previewImport(
+        tx,
+        owner,
+        asnId,
+        record.revision,
+        text,
+      );
+      if (selection.previewId !== preview.previewId)
+        throw new CatalogFailure("conflict");
+      await saveImport(tx, owner, asnId, preview, selection.lines);
+      await bumpRevision(tx, asnId);
+      // This revision can never confirm the previous snapshot, even after
+      // a reload. Retire the prompt without changing any route state.
+      await cancelPending(tx, asnId);
+      return { imported: selection.lines.length };
     });
   }
 

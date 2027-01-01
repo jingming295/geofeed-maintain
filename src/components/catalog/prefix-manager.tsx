@@ -19,6 +19,7 @@ import {
   loadingLine,
   noteText,
 } from "@/components/app/page-header";
+import { GeofeedImport } from "@/components/catalog/geofeed-import";
 import { retiredHint } from "@/components/app/record-hints";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -345,11 +346,13 @@ export function retiredMoved(value: unknown): RetiredMoveResult | null {
 // entries the page lacks: Replace… gave the moved ones new ids, here or in
 // another tab (ticket 4). A list that cannot be read answers with that call's
 // status and body, as a page of rows would.
-async function readOwnEntries(): Promise<OwnEntries | Unread> {
+async function readOwnEntries(
+  signal?: AbortSignal,
+): Promise<OwnEntries | Unread> {
   try {
     const [cityCall, zipcodeCall] = await Promise.all([
-      call("/api/manage/cities"),
-      call("/api/manage/zipcodes"),
+      call("/api/manage/cities", { signal }),
+      call("/api/manage/zipcodes", { signal }),
     ]);
     const cities = listed<CityView>(cityCall, "cities");
     if (!cities || !rowsWithIds(cities))
@@ -497,10 +500,12 @@ function readSortFromAddress(): PrefixSort {
 
 export function PrefixManager({
   asnId,
+  asNumber,
   retired,
   initialSort,
 }: {
   asnId: string;
+  asNumber: number | undefined;
   /** The order the address asked for, as the server read it. */
   initialSort: PrefixSort;
   /**
@@ -610,6 +615,7 @@ export function PrefixManager({
   // visible, and so an expired banner stops offering a confirmation the API would
   // refuse anyway.
   const [candidate, setCandidate] = useState<CandidateView | null>(null);
+  const initialCandidateRead = useRef<AbortController | null>(null);
   const [candidateBusy, setCandidateBusy] = useState(false);
   const [candidateMessage, setCandidateMessage] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -636,9 +642,15 @@ export function PrefixManager({
   }, []);
 
   const fetchPage = useCallback(
-    async (searchTerm: string, order: PrefixSort, after?: string) => {
+    async (
+      searchTerm: string,
+      order: PrefixSort,
+      after?: string,
+      signal?: AbortSignal,
+    ) => {
       const { status, result } = await call(
         `${api}?limit=${prefixLimitDefault}${searchTerm ? `&q=${encodeURIComponent(searchTerm)}` : ""}${order === defaultPrefixSort ? "" : `&sort=${order}`}${after ? `&after=${encodeURIComponent(after)}` : ""}`,
+        { signal },
       );
       const data =
         status === 200 && result?.code === 0
@@ -686,11 +698,12 @@ export function PrefixManager({
   const namesFor = useCallback(
     async (
       rows: readonly PrefixView[],
+      signal?: AbortSignal,
     ): Promise<{ known: true } | { fresh: OwnEntries } | Unread> => {
       const lists = named.current;
       if (!lists || (!namesStale.current && !entriesMissing(rows, lists)))
         return { known: true };
-      const fresh = await readOwnEntries();
+      const fresh = await readOwnEntries(signal);
       return "status" in fresh ? fresh : { fresh };
     },
     [],
@@ -707,7 +720,7 @@ export function PrefixManager({
   }, []);
 
   const readFirstPage = useCallback(
-    async (searchTerm: string): Promise<FirstPage> => {
+    async (searchTerm: string, signal?: AbortSignal): Promise<FirstPage> => {
       listRequest.current += 1;
       const request = listRequest.current;
       listPending.current = true;
@@ -719,7 +732,7 @@ export function PrefixManager({
       const order = wantedSort.current;
       let answer: Awaited<ReturnType<typeof fetchPage>>;
       try {
-        answer = await fetchPage(searchTerm, order);
+        answer = await fetchPage(searchTerm, order, undefined, signal);
       } catch {
         if (superseded()) return { outcome: "superseded" };
         listPending.current = false;
@@ -734,7 +747,7 @@ export function PrefixManager({
       }
       // The rows go on screen with the names of their cities and zipcodes,
       // or not at all.
-      const names = await namesFor(page.prefixes);
+      const names = await namesFor(page.prefixes, signal);
       if (superseded()) return { outcome: "superseded" };
       listPending.current = false;
       if ("status" in names) return { outcome: "failed", ...names };
@@ -830,10 +843,11 @@ export function PrefixManager({
   // still has to see what is waiting for a decision. A failed load leaves the page
   // usable and only means no banner is shown; a sync reports its own candidate.
   useEffect(() => {
-    let active = true;
-    void call(candidateApi)
+    const read = new AbortController();
+    initialCandidateRead.current = read;
+    void call(candidateApi, { signal: read.signal })
       .then(({ status, result }) => {
-        if (!active || status !== 200 || result?.code !== 0) return;
+        if (read.signal.aborted || status !== 200 || result?.code !== 0) return;
         const found = candidateView(
           (result.data as { candidate?: unknown } | undefined)?.candidate,
         );
@@ -842,7 +856,7 @@ export function PrefixManager({
       })
       .catch(() => {});
     return () => {
-      active = false;
+      read.abort();
     };
   }, [candidateApi]);
 
@@ -1576,6 +1590,34 @@ export function PrefixManager({
     }
   }
 
+  // The import dialog stays modal through the server answer and the list
+  // reload. A failed reload never turns a confirmed save into a failed one.
+  async function imported(count: number) {
+    if (!alive.current) return;
+    const done = `Imported ${count} ${count === 1 ? "location" : "locations"}. ${publishRequiredMessage}`;
+    initialCandidateRead.current?.abort();
+    setCandidate(null);
+    setCandidateMessage(candidate ? candidateStaleMessage : "");
+    setEditingId(null);
+    setReplaceOpen(false);
+    setReplaceMessage("");
+    setLocationMessage("");
+    setSyncFailed(false);
+    setSyncMessage(done);
+    namesStale.current = true;
+    try {
+      router.refresh();
+      const first = await readFirstPage(
+        wantedTerm.current,
+        AbortSignal.timeout(30_000),
+      );
+      if (alive.current && first.outcome === "failed")
+        setSyncMessage(`${done} ${listReloadFailedMessage}`);
+    } catch {
+      if (alive.current) setSyncMessage(`${done} ${listReloadFailedMessage}`);
+    }
+  }
+
   // An empty country list is "not ready": the editor could only clear a
   // location, never set one. An actor with no cities/zipcodes can still set a
   // country, so that case gets a pointer instead of a disabled button.
@@ -1621,7 +1663,7 @@ export function PrefixManager({
           zipcodes !== null &&
           cities.length === 0 &&
           zipcodes.length === 0
-        ? "Add cities or zipcodes on the locations page to use them here."
+        ? "Add cities or zipcodes on the locations page, or import them from a geofeed."
         : null;
 
   return (
@@ -1650,6 +1692,13 @@ export function PrefixManager({
               <span>{syncing ? "Refreshing…" : "Refresh from registry"}</span>
             </span>
           </Button>
+          <GeofeedImport
+            key={asnId}
+            api={api}
+            asNumber={asNumber}
+            disabled={replaceBlocked || !dictionariesReady}
+            onSaved={imported}
+          />
         </div>
         <div className="flex items-center gap-2">
           <Label htmlFor="prefix-search" className="sr-only">

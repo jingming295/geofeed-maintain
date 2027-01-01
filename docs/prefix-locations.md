@@ -8,9 +8,37 @@
 - 公开字典需先执行一次 `npm run locations:seed`；未播种时任何位置写入都会因国家不存在返回 400。
 - 需要 `PG_DATABASE_URL` 与 `IDENTITY_ORIGIN`，与[用户 Prefix 查看与搜索](user-prefixes.md)相同。
 - 请求必须携带 `full` 会话 Cookie `geofeed_pg_session`。受限、已撤销、`auth_version` 变化、停用或软删账号都无法写入。
-- 城市与邮编必须先通过[用户自建城市与邮编](user-locations.md)建立；本切片不创建、不修改、不删除字典条目，也不提供全局共享城市/邮编。
+- 逐行编辑时从[个人字典](user-locations.md)选择城市和邮编。导入 geofeed 时，确认保存才会补齐勾选行需要的条目。
+
+## 从文件或粘贴的 geofeed 导入
+
+在 My ASNs 打开自己的 AS，点 **Import geofeed**。选 UTF-8 文件会把内容填进文本框，也可以直接粘贴一行或多行。每次最多 1 MiB 和 10,000 条数据。点 **Preview** 看原文行号和新旧位置。每页 50 行，切换预览页保留勾选。初始全不选，可以用空格键逐行选择，也可以一次选择所有页的可用行。
+
+```csv
+# network,country,region,city,postal code
+192.0.2.0/24,US,US-CA,Oakland,94607
+2001:db8::/48,JP,,,
+```
+
+- 按[本站的五列格式](https://www.rfc-editor.org/rfc/rfc8805.html#section-2.1)留齐四个逗号。支持 CRLF、LF 和 CR。空行与 `#` 到行尾的注释不参与导入。国家或地区和行政区代码忽略大小写，`US-CA` 对应美国的 `CA`。邮编按文本保留开头的零。
+- 按网络地址和前缀长度精确匹配这条 AS 记录的全部前缀，包括失活的前缀。搜索和分页不影响匹配。单个 IP 对应 `/32` 或 `/128`。即使发布时把一个 `/23` 展开成两个 `/24`，拿这两行来导入也匹配不到原来的 `/23`。
+- 划线表示将替换的值，**Empty** 表示该项留空。上例第二行会把已选中的对应前缀改为只有日本。四个位置字段全空时跳过，保留原位置。若要移除整个位置，在原表点 Clear。
+- 无法识别、重复、未匹配、位置全空或已有相同位置的行都不能勾选，原因在该行下方。网络相同的行全部算重复，包括等价的 IPv6 写法。其他行可以先保存。
+- **Edit input** 回到原文重新预览。**Cancel** 放弃本次选择。**Import selected** 只保存勾选的变更，城市和邮编按[原有层级与去重规则](user-locations.md#规范化与层级规则)复用。已保存的拼写优先，同一批新条目在多行大小写不同时，预览统一显示第一条可用行的写法。不能新选作废代码，也不能在作废代码下新建条目。
+- 导入不添加前缀，不改路由状态和最后可见时间。保存为草稿后，仍要手动发布才会改变公开文件。另一个窗口已保存改动时，旧预览会被拒绝，请重新预览、勾选。
+- 原位置或保留的位置中有作废代码时，代码旁显示 `retired`。若上次注册表刷新正等你确认停用地址段，保存导入会使那次确认过期并撤下提示。要停用请重新刷新。
+- 支持用双引号包住字段，字段内的双引号写两次。本站发布器会原样写出地名和邮编中的引号，重新导入这条地址段当前会发布的同一行时按位置未变处理。
 
 ## 接口
+
+### `POST /api/manage/asns/[asnId]/prefixes/import`
+
+两次请求都检查精确 Origin、会话 Cookie、UTF-8 JSON 和本人未删除的记录，响应均带 `Cache-Control: no-store`。原文只在请求期间处理。JSON 请求体上限 3 MiB，给转义和行号留空间，其他接口的上限不变。
+
+1. 预览传 `{text}`，成功返回 `data: {previewId, rows}`。每行有 `line` 和 `cidr`，可选行有 `current`（未标注为 `null`）与 `next`，各含 `country, subdivision, city, zipcode`。跳过的行返回 `issue`。空列表表示没有数据行。预览没有写入。
+2. 确认传 `{text, previewId, lines}`，沿用同一份原文。行号从 1 开始，空白和注释也占行号。授权事务依次锁用户、共享字典和 AS 记录，重新解析整份原文，按记录 ID、修订、原文和预览结果核对 `previewId`。选中行必须非空、互不重复、全部可用。一次事务补建个人字典条目、更新前缀位置和时间，整条记录的 `revision` 与 `input_revision` 各增加一次，成功返回 `data: {imported}`。任何一步失败都回滚。
+
+无效请求或选择返回 400，超出请求体上限返回 413，登录失效返回 401，来源或权限不符返回 403，他人、已删除和未知记录均为 404，预览过期返回 409。读本地文件最多等 30 秒，预览和确认各等 60 秒。确认遇到 5xx、超时或连接中断，刷新核对结果。保存已确认后重读列表和字典共等 30 秒，重读失败仍会显示已保存的条数。
 
 ### `PUT /api/manage/asns/[asnId]/prefixes/[prefixId]/location`
 
@@ -112,6 +140,8 @@
 - 行政区列表加载中或加载失败时，行政区选择器禁用并保留已存代码（不误显示为「No subdivision」），失败提示以次要文字显示在下方；字典加载失败时编辑按钮禁用并提示重新加载，Prefix 列表本身仍可用。
 
 ## 验证
+
+导入的解析用例在 `tests/client/geofeed-import.test.ts`，归属、字典、事务回滚和真实发布流程在 `tests/postgres/geofeed-import.test.ts`。构建后运行 `npx tsx tests/browser/geofeed-import.ts`，用与 `tests/browser/focus-kept.ts` 相同的测试库和浏览器环境，检查两种输入、窄屏、键盘、刷新、取消和双窗口编辑。
 
 ```bash
 PG_TEST_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:55432/geofeed_test_local npm run test:pg
