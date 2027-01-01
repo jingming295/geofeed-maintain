@@ -12,16 +12,19 @@ import { noStoreHeaders } from "@/server/identity/http";
 // Exact headers of a served version. `no-cache` forces a revalidation on every
 // request, so the visibility gate runs again and a takedown is never outlived by
 // a cached copy; `must-revalidate` forbids serving a stale body when the origin
-// cannot be reached. The last three treat the body as what it is — data a user
-// wrote, served from the application's own origin: no sniffing (`nosniff`), no
-// scripts, styles or framing in it (an empty CSP with `sandbox`), and a download
-// rather than a document (`attachment`).
+// cannot be reached. The remaining headers treat the body as what it is — data
+// a user wrote, served from the application's own origin: no sniffing
+// (`nosniff`), no scripts, styles or framing in it (an empty CSP with
+// `sandbox`), a download rather than a document (`attachment`), and `noindex`
+// so web search engines do not list published CSV files discovered via WHOIS
+// (geofeed readers ignore this header).
 export const publicFeedHeaders = {
   "Content-Type": "application/geofeed+csv",
   "Cache-Control": "no-cache, must-revalidate",
   "Content-Disposition": 'attachment; filename="geofeed.csv"',
   "Content-Security-Policy": "default-src 'none'; sandbox",
   "X-Content-Type-Options": "nosniff",
+  "X-Robots-Tag": "noindex",
 };
 
 const invalidIdMessage = "The feed address is not valid.";

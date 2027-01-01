@@ -2,6 +2,8 @@
 
 用于维护 ASN 路由前缀的地理位置标注，并生成、发布符合 [RFC 8805](https://www.rfc-editor.org/rfc/rfc8805) 规范的 Geofeed CSV 的自托管 Web 应用。
 
+在线站点：[https://geofeed.mcyuans.com](https://geofeed.mcyuans.com)
+
 ## 核心能力
 
 - **多用户身份与安全**：邮箱注册验证、Argon2id 密码存储、数据库会话管理、TOTP 身份验证器、恢复码、WebAuthn Passkey，以及基于 PostgreSQL 的原子限流。

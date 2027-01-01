@@ -62,10 +62,13 @@ function describe(error: unknown): string {
 // already read on the SQLite-era file, and the migrated answer keeps them.
 // Red-team E1-F3: nosniff rides along — an additive hardening header changes no
 // device's parsing, while a text sniff must never reinterpret the CSV.
+// `X-Robots-Tag: noindex` likewise keeps web search engines from indexing CSVs
+// discovered via WHOIS without affecting geofeed consumers.
 const hitHeaders = {
   "Content-Type": "application/geofeed+csv",
   "Cache-Control": "public, max-age=0, must-revalidate",
   "X-Content-Type-Options": "nosniff",
+  "X-Robots-Tag": "noindex",
 };
 
 /**

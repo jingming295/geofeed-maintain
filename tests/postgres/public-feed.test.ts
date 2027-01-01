@@ -214,6 +214,7 @@ test("PostgreSQL public feed read", { timeout: 90_000 }, async (t) => {
           response.headers.get("content-disposition"),
           'attachment; filename="geofeed.csv"',
         );
+        assert.equal(response.headers.get("x-robots-tag"), "noindex");
         // Anonymous: no session is required, created or echoed.
         assert.equal(response.headers.get("set-cookie"), null);
         const body = Buffer.from(await response.arrayBuffer());

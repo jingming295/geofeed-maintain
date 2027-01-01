@@ -113,6 +113,7 @@ test("an aliased number serves its record's version, not the file", async () => 
       served.headers.get("cache-control"),
       "public, max-age=0, must-revalidate",
     );
+    assert.equal(served.headers.get("x-robots-tag"), "noindex");
     assert.equal(await served.text(), migrated);
 
     // An alias whose record is taken down, or that has nothing servable, is the
