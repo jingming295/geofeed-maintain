@@ -36,7 +36,8 @@ assert.match(new URL(database).pathname, /^\/geofeed_test_[a-z0-9_]+$/);
 const engine = process.env.SHARED_BROWSER ?? "chromium";
 assert.match(engine, /^(chromium|firefox|webkit)$/);
 const port = Number(process.env.SHARED_PORT) || 34651;
-const origin = `http://localhost:${port}`;
+// Use the HTTP listener directly. The localhost origin redirects to HTTPS.
+const origin = `http://127.0.0.1:${port}`;
 const only = new RegExp(process.env.ONLY ?? "");
 const atOnce = 4;
 

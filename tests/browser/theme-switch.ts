@@ -42,7 +42,8 @@ import { catalogRows } from "../postgres/catalog-fixture";
 const database = process.env.PG_TEST_DATABASE_URL ?? "";
 assert.match(new URL(database).pathname, /^\/geofeed_test_[a-z0-9_]+$/);
 const port = 34591;
-const origin = `http://localhost:${port}`;
+// Use the HTTP listener directly. The localhost origin redirects to HTTPS.
+const origin = `http://127.0.0.1:${port}`;
 const login = `${origin}/identity/login`;
 
 const soft = process.env.WALK_SOFT === "1";

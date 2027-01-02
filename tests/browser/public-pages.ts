@@ -1636,6 +1636,7 @@ async function main() {
             path,
             headers: {
               host: `localhost:${port}`,
+              "x-forwarded-proto": "https",
               "user-agent": browserAgent,
               ...headers,
             },
@@ -1691,7 +1692,7 @@ async function main() {
             port: port + 1,
             path: request.url,
             method: request.method,
-            headers: request.headers,
+            headers: { ...request.headers, "x-forwarded-proto": "https" },
           },
           (answer) => {
             response.writeHead(answer.statusCode ?? 502, answer.headers);
