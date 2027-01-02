@@ -40,8 +40,27 @@ test("file and paste keep physical line numbers, quotes, comments and the hierar
       subdivision: null,
       city: 'A"B',
       zipcode: null,
+      ignored: "future",
     },
   ]);
+});
+
+test("preview keeps the ignored columns and the original line before removing comments", () => {
+  const raw = new Map<number, string>();
+  const first = "192.0.2.0/24,US,US-NY,New,York,10001,other";
+  const second = "2001:db8::/48,US,,,AB#12";
+  const rows = parseGeofeed(`# header\r\n${first} # note\r${second}\n`, raw);
+  assert.deepEqual(rows[0], {
+    line: 2,
+    cidr: "192.0.2.0/24",
+    country: "US",
+    subdivision: "NY",
+    city: "New",
+    zipcode: "York",
+    ignored: "10001,other",
+  });
+  assert.equal(raw.get(3), second);
+  assert.ok("zipcode" in rows[1] && rows[1].zipcode === "AB");
 });
 
 const issues = (text: string) =>
@@ -61,6 +80,31 @@ test("equivalent networks are all duplicates even beside a bad or empty location
     issues("192.0.2.1,US,,,\n192.0.2.1/32,JP,,,\n192.0.2.0/24,JP,,,"),
     ["duplicate", "duplicate", "ok"],
   );
+});
+
+test("only a complete valid first column can make another row a duplicate", () => {
+  const ip = "192.0.2.0/24";
+  const bad = ip + " ".repeat(4100) + "junk,US,,,";
+  const good = ip + ",JP,,,";
+  assert.deepEqual(issues(bad + "\n" + good), ["network", "ok"]);
+  assert.deepEqual(issues(good + "\n" + bad), ["ok", "network"]);
+  assert.deepEqual(issues(bad.replace("junk", "") + "\n" + good), [
+    "duplicate",
+    "duplicate",
+  ]);
+});
+
+test("the data limit counts UTF-16 units after trimming and stripping comments", () => {
+  const sample = "192.0.2.0/24,US,US-NY,Albany,12207";
+  const atLimit = sample.replace(
+    "Albany",
+    " ".repeat(4096 - sample.length) + "Albany",
+  );
+  assert.deepEqual(issues("  " + atLimit + "  # comment"), ["ok"]);
+  assert.deepEqual(issues(atLimit.replace("Albany", " Albany")), [
+    "line_too_long",
+  ]);
+  assert.deepEqual(issues(atLimit.replace("A", "🗽")), ["line_too_long"]);
 });
 
 test("one malformed record does not prevent a different network from being selected", () => {

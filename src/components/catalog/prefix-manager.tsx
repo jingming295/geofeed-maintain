@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import type { Heirs } from "@/components/ui/held-focus";
 import {
+  cidrKey,
   cidrMaxLength,
   defaultPrefixSort,
   pageSort,
@@ -566,7 +567,10 @@ export function PrefixManager({
   // The table waits for these: its location column reads them, and a table drawn
   // first would re-flow every column when the names arrive.
   const [dictionariesRead, setDictionariesRead] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{
+    id: string;
+    network: string;
+  } | null>(null);
   const [draft, setDraft] = useState<LocationSelection>(emptyLocation);
   const [locationBusyId, setLocationBusyId] = useState<string | null>(null);
   const [locationMessage, setLocationMessage] = useState("");
@@ -1369,7 +1373,7 @@ export function PrefixManager({
     // One location form at a time: Replace… folds away and clears its status.
     setReplaceOpen(false);
     setReplaceMessage("");
-    setEditingId(prefix.id);
+    setEditing({ id: prefix.id, network: cidrKey(prefix.cidr) });
     setDraft({
       countryCode: prefix.countryCode ?? "",
       subdivisionCode: prefix.subdivisionCode ?? "",
@@ -1423,7 +1427,7 @@ export function PrefixManager({
               )
             : current,
         );
-        setEditingId(null);
+        setEditing(null);
         setLocationMessage(
           `${saved.cidr} location saved. ${publishRequiredMessage}`,
         );
@@ -1476,7 +1480,7 @@ export function PrefixManager({
       setReplaceOpen(false);
       return;
     }
-    setEditingId(null);
+    setEditing(null);
     setReplaceMessage("");
     setReplaceOpen(true);
   }
@@ -1592,29 +1596,39 @@ export function PrefixManager({
 
   // The import dialog stays modal through the server answer and the list
   // reload. A failed reload never turns a confirmed save into a failed one.
-  async function imported(count: number) {
+  async function imported(networks: string[]) {
     if (!alive.current) return;
+    const count = networks.length;
     const done = `Imported ${count} ${count === 1 ? "location" : "locations"}. ${publishRequiredMessage}`;
     initialCandidateRead.current?.abort();
     setCandidate(null);
     setCandidateMessage(candidate ? candidateStaleMessage : "");
-    setEditingId(null);
-    setReplaceOpen(false);
-    setReplaceMessage("");
-    setLocationMessage("");
+    // A search may have hidden the editor. Only close it when saving its
+    // draft would overwrite the import, even under another IPv6 spelling.
+    if (editing && networks.some((cidr) => cidrKey(cidr) === editing.network)) {
+      setEditing(null);
+      setLocationMessage("");
+    }
     setSyncFailed(false);
     setSyncMessage(done);
     namesStale.current = true;
+    const reloadFailed = () => {
+      if (!alive.current) return;
+      // Our read superseded even the first load. If it failed, no earlier
+      // answer will now clear the loading text or replace the spinner.
+      setPrefixes((current) => current ?? []);
+      setMessage("");
+      setSyncMessage(`${done} ${listReloadFailedMessage}`);
+    };
     try {
       router.refresh();
       const first = await readFirstPage(
         wantedTerm.current,
         AbortSignal.timeout(30_000),
       );
-      if (alive.current && first.outcome === "failed")
-        setSyncMessage(`${done} ${listReloadFailedMessage}`);
+      if (first.outcome === "failed") reloadFailed();
     } catch {
-      if (alive.current) setSyncMessage(`${done} ${listReloadFailedMessage}`);
+      reloadFailed();
     }
   }
 
@@ -2019,7 +2033,7 @@ export function PrefixManager({
                       </div>
                     </TableCell>
                   </TableRow>
-                  {editingId === prefix.id ? (
+                  {editing?.id === prefix.id ? (
                     <TableRow>
                       <TableCell colSpan={5} className="whitespace-normal">
                         <form
@@ -2059,7 +2073,7 @@ export function PrefixManager({
                               variant="outline"
                               disabled={replaceBlocked}
                               heir={() => editOf(prefix.id)}
-                              onClick={() => setEditingId(null)}
+                              onClick={() => setEditing(null)}
                             >
                               Cancel
                             </Button>

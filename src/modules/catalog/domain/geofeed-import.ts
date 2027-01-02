@@ -8,8 +8,14 @@ import { CatalogFailure } from "./user-asn";
 
 export const importMaxBytes = 1024 * 1024;
 export const importMaxRows = 10_000;
+export const importMaxLineLength = 4096;
+export const importLineLimitMessage = `Use up to ${importMaxLineLength.toLocaleString("en-US")} UTF-16 code units per data line, excluding comments and outer whitespace.`;
 export const importLimitMessage =
   "Use up to 1 MiB and 10,000 data lines per import.";
+export const importSizeMessage =
+  "The input exceeds 1 MiB. Import less text at a time.";
+export const importRowsMessage =
+  "The input exceeds 10,000 data lines. Import fewer lines at a time.";
 
 export type ImportLocation = {
   country: string;
@@ -20,12 +26,13 @@ export type ImportLocation = {
   subdivisionRetired?: boolean;
 };
 
-type SourceLine = { line: number; cidr: string };
+type SourceLine = { line: number; cidr: string; ignored?: string };
 type RejectedLine = SourceLine & {
   issue:
     | "network"
     | "duplicate"
     | "format"
+    | "line_too_long"
     | "country"
     | "subdivision"
     | "city"
@@ -44,6 +51,11 @@ export type ImportChange = SourceLine & {
 export type ImportRow = RejectedLine | ImportChange;
 export type ImportPreview = { previewId: string; rows: ImportRow[] };
 export type ImportSelection = { previewId: string; lines: number[] };
+export type ImportSource = {
+  text: string;
+  parsed: ParsedLine[];
+  originals: Map<number, string>;
+};
 
 export function parseImport(body: Record<string, unknown>): {
   text: string;
@@ -68,7 +80,7 @@ export function parseImport(body: Record<string, unknown>): {
 }
 
 // One record per physical line. A geofeed field may be quoted, but cannot
-// itself contain a comma or a line break. Ignore future fields after postal.
+// itself contain a comma or a line break.
 function field(raw: string): string | null {
   const value = raw.trim();
   if (!value.includes('"')) return value;
@@ -115,23 +127,22 @@ function location(source: SourceLine, fields: (string | null)[]): ParsedLine {
 // blank. Otherwise fixing or reordering one line could silently select another.
 export function parseGeofeed(
   text: string,
-  quotedLines?: Map<number, string>,
+  originals?: Map<number, string>,
 ): ParsedLine[] {
   if (new TextEncoder().encode(text).length > importMaxBytes)
-    throw new CatalogFailure("invalid_request", false, importLimitMessage);
+    throw new CatalogFailure("invalid_request", false, importSizeMessage);
   const rows: ParsedLine[] = [];
   const first = new Map<string, number>();
   let line = 0;
-  for (const [raw] of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+  for (const [, raw] of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
     line++;
     const data = raw.split("#", 1)[0].trim();
     if (!data) continue;
     if (rows.length === importMaxRows)
-      throw new CatalogFailure("invalid_request", false, importLimitMessage);
-    // Bound work on a single malformed line, even long runs of joiners in a
-    // name. Its network can still collide with a well-formed line.
-    const fields = data.slice(0, 4096).split(",", 5).map(field);
-    const address = fields[0] ?? "";
+      throw new CatalogFailure("invalid_request", false, importRowsMessage);
+    // Never form a duplicate key from a truncated first column. Bound the
+    // more expensive location normalization separately, below.
+    const address = field(data.split(",", 1)[0]) ?? "";
     // A single IP is a host route in RFC 8805. All other CIDR rules are
     // exactly the registry's, including the check on host bits.
     const cidr = address.includes("/")
@@ -161,12 +172,18 @@ export function parseGeofeed(
       continue;
     }
     first.set(key, rows.length);
-    if (data.includes('"')) quotedLines?.set(line, data);
-    rows.push(
-      data.length > 4096
-        ? { line, cidr, issue: "format" }
-        : location({ line, cidr }, fields),
-    );
+    if (data.length > importMaxLineLength) {
+      rows.push({ line, cidr, issue: "line_too_long" });
+      continue;
+    }
+    // Keep the entire line for comparison only. A # in a published city or
+    // postal code is literal, even when parsing it normally loses a column.
+    originals?.set(line, line === 1 ? raw.replace(/^\uFEFF/, "") : raw);
+    const fields = data.split(",", 5);
+    const end = fields.join(",").length;
+    const source: SourceLine = { line, cidr };
+    if (end < data.length) source.ignored = data.slice(end + 1);
+    rows.push(location(source, fields.map(field)));
   }
   return rows;
 }

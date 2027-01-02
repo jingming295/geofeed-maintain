@@ -16,7 +16,10 @@ import {
   type RetiredSubdivisionMove,
   type RetiredSubdivisionMoved,
 } from "../../modules/catalog/domain/location";
-import { parseImport } from "../../modules/catalog/domain/geofeed-import";
+import {
+  parseGeofeed,
+  parseImport,
+} from "../../modules/catalog/domain/geofeed-import";
 import { previewImport, saveImport } from "./geofeed-import";
 import { cancelPending } from "./prefix-sync";
 import { dictionaryLockShared } from "./dictionary-lock";
@@ -215,12 +218,16 @@ export class PostgresPrefixes {
 
   importGeofeed(token: string, asnId: string, body: Record<string, unknown>) {
     const { text, selection } = parseImport(body);
+    // The byte and data-line limits do not depend on the user, the dictionary
+    // or the record. Parse once before taking any of their locks.
+    const originals = new Map<number, string>();
+    const source = { text, originals, parsed: parseGeofeed(text, originals) };
     if (!selection) {
       return this.identity.authorizedRead(token, {}, async (tx, actor) => {
         const owner = actor.user.id;
         const record = (await resolveOwnAsn(tx, owner, asnId)).rows[0];
         if (!record) throw new CatalogFailure("not_found");
-        return previewImport(tx, owner, asnId, record.revision, text);
+        return previewImport(tx, owner, asnId, record.revision, source);
       });
     }
     return this.identity.authorizedWrite(token, {}, async (tx, actor) => {
@@ -233,7 +240,7 @@ export class PostgresPrefixes {
         owner,
         asnId,
         record.revision,
-        text,
+        source,
       );
       if (selection.previewId !== preview.previewId)
         throw new CatalogFailure("conflict");

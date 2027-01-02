@@ -23,7 +23,11 @@ import { call } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 import {
   importMaxBytes,
+  importMaxRows,
+  importLineLimitMessage,
   importLimitMessage,
+  importRowsMessage,
+  importSizeMessage,
   type ImportChange,
   type ImportLocation,
   type ImportPreview,
@@ -41,6 +45,7 @@ const reasons = {
     "Invalid IP address or network. Check the prefix length and host bits.",
   duplicate: "Duplicate network. All occurrences were skipped.",
   format: "Use five comma-separated fields, with no commas inside a field.",
+  line_too_long: importLineLimitMessage,
   country: "Enter a valid two-letter country or region code.",
   subdivision:
     "Use a subdivision of this country or region, such as US-CA for California.",
@@ -65,6 +70,11 @@ function readablePlace(value: unknown): value is ImportLocation {
   const place = value as Partial<ImportLocation>;
   return (
     typeof place.country === "string" &&
+    /^[A-Z]{2}$/.test(place.country) &&
+    (place.countryRetired === undefined ||
+      typeof place.countryRetired === "boolean") &&
+    (place.subdivisionRetired === undefined ||
+      typeof place.subdivisionRetired === "boolean") &&
     fields.every(
       ([key]) => place[key] === null || typeof place[key] === "string",
     )
@@ -78,19 +88,44 @@ function readablePreview(value: unknown): value is ImportPreview {
     typeof previewId === "string" &&
     /^[a-f0-9]{64}$/.test(previewId) &&
     Array.isArray(rows) &&
+    rows.length <= importMaxRows &&
     rows.every(
-      (row) =>
+      (row, index) =>
         row &&
         typeof row === "object" &&
         Number.isSafeInteger(row.line) &&
-        row.line > 0 &&
+        row.line > (index === 0 ? 0 : rows[index - 1].line) &&
         typeof row.cidr === "string" &&
+        (row.ignored === undefined || typeof row.ignored === "string") &&
         ("issue" in row
-          ? typeof row.issue === "string" && Object.hasOwn(reasons, row.issue)
+          ? !("current" in row || "next" in row) &&
+            typeof row.issue === "string" &&
+            Object.hasOwn(reasons, row.issue)
           : (row.current === null || readablePlace(row.current)) &&
             readablePlace(row.next)),
     )
   );
+}
+
+function fieldValue(
+  place: ImportLocation | null,
+  key: (typeof fields)[number][0],
+) {
+  const value = place?.[key] ?? null;
+  return key === "subdivision" && value ? `${place?.country}-${value}` : value;
+}
+
+function displayValue(value: string | null, retired: boolean) {
+  if (value === "Empty" || (value?.startsWith("“") && value.endsWith("”")))
+    return (
+      <Words>
+        <span className="sr-only">
+          {value === "Empty" ? "Text " : "Quoted text "}
+        </span>
+        {`“${value}”`}
+      </Words>
+    );
+  return <MarkedCode text={value ?? "Empty"} retired={retired} />;
 }
 
 function retired(place: ImportLocation | null, key: string) {
@@ -106,8 +141,8 @@ function Comparison({ current, next }: ImportChange) {
   return (
     <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
       {fields.map(([key, label]) => {
-        const old = current?.[key] ?? null;
-        const value = next[key];
+        const old = fieldValue(current, key);
+        const value = fieldValue(next, key);
         return (
           <div key={key} className="min-w-0">
             <dt className="text-[11.5px] text-muted-foreground">{label}</dt>
@@ -115,12 +150,7 @@ function Comparison({ current, next }: ImportChange) {
               {current && old !== value ? (
                 <span className="block text-muted-foreground">
                   <span className="sr-only">Current </span>
-                  <s>
-                    <MarkedCode
-                      text={old ?? "Empty"}
-                      retired={retired(current, key)}
-                    />
-                  </s>
+                  <s>{displayValue(old, retired(current, key))}</s>
                 </span>
               ) : null}
               <span
@@ -130,10 +160,7 @@ function Comparison({ current, next }: ImportChange) {
                 )}
               >
                 <span className="sr-only">After import </span>
-                <MarkedCode
-                  text={value ?? "Empty"}
-                  retired={retired(next, key)}
-                />
+                {displayValue(value, retired(next, key))}
               </span>
             </Words>
           </div>
@@ -144,6 +171,7 @@ function Comparison({ current, next }: ImportChange) {
 }
 
 const pageSize = 50;
+const reading = "Reading file…";
 const noData = "No data lines found. Blank lines and comments are ignored.";
 const uncertain =
   "Could not tell whether the import finished. Reload the page to check.";
@@ -151,13 +179,21 @@ const uncertain =
 function readBytes(file: File): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    const timer = window.setTimeout(() => reader.abort(), 30_000);
+    const timer = window.setTimeout(() => {
+      reject(new DOMException("Read timed out", "TimeoutError"));
+      reader.abort();
+    }, 30_000);
     reader.onloadend = () => {
       window.clearTimeout(timer);
       if (reader.result instanceof ArrayBuffer) resolve(reader.result);
       else reject(reader.error);
     };
-    reader.readAsArrayBuffer(file);
+    try {
+      reader.readAsArrayBuffer(file);
+    } catch (error) {
+      window.clearTimeout(timer);
+      reject(error);
+    }
   });
 }
 
@@ -173,6 +209,13 @@ function ReviewLine({
   toggle: () => void;
 }) {
   const id = useId();
+  const warning =
+    row.ignored === undefined ? null : (
+      <Words as="p" className={cn(noteText, "mt-2 wrap-anywhere")}>
+        Columns after the fifth are ignored.{" "}
+        <code className="whitespace-pre-wrap">{row.ignored}</code>
+      </Words>
+    );
   const name = (
     <>
       <span className="text-[12px] text-muted-foreground">{`Line ${row.line}`}</span>
@@ -192,6 +235,7 @@ function ReviewLine({
         <>
           <div className="flex flex-wrap items-center gap-x-2">{name}</div>
           <p className={noteText}>{reasons[row.issue]}</p>
+          {warning}
         </>
       ) : (
         <>
@@ -215,6 +259,7 @@ function ReviewLine({
           </div>
           <div id={`${id}-change`}>
             <Comparison {...row} />
+            {warning}
           </div>
         </>
       )}
@@ -231,10 +276,11 @@ export function GeofeedImport({
   api: string;
   asNumber: number | undefined;
   disabled: boolean;
-  onSaved: (count: number) => Promise<void>;
+  onSaved: (networks: string[]) => Promise<void>;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const fileRequest = useRef(0);
   const textBox = useRef<HTMLTextAreaElement>(null);
   const summary = useRef<HTMLParagraphElement>(null);
   const fileId = useId();
@@ -259,6 +305,7 @@ export function GeofeedImport({
 
   function close() {
     setOpen(false);
+    fileRequest.current++;
     if (fileInput.current) fileInput.current.value = "";
     edit();
     setText("");
@@ -267,29 +314,47 @@ export function GeofeedImport({
   // A file populates the very same editable text the paste path uses.
   // Refuse invalid UTF-8 rather than saving replacement characters.
   async function read(file: File) {
+    const request = ++fileRequest.current;
     setMessage("");
-    setText("");
+    function failed(reason: string) {
+      if (request !== fileRequest.current) return;
+      // Keep the last editable text. Clearing the failed selection also
+      // allows the same file to fire another change after it is repaired.
+      if (fileInput.current) fileInput.current.value = "";
+      setMessage(reason);
+      setBusy("");
+    }
     if (file.size > importMaxBytes) {
-      setMessage(importLimitMessage);
+      failed(importSizeMessage);
       return;
     }
-    setBusy("Reading file…");
+    setBusy(reading);
+    let data: ArrayBuffer;
     try {
-      const data = await readBytes(file);
+      data = await readBytes(file);
+    } catch (error) {
+      failed(
+        error instanceof DOMException && error.name === "TimeoutError"
+          ? "Reading the file took more than 30 seconds. Choose it again."
+          : "Could not read this file. Check the file and try again.",
+      );
+      return;
+    }
+    if (request !== fileRequest.current) return;
+    try {
       const source = new TextDecoder("utf-8", { fatal: true }).decode(data);
       setText(source);
       if (!source.trim()) setMessage(noData);
-    } catch {
-      setMessage("Could not read this file. Choose a UTF-8 text file.");
-    } finally {
       setBusy("");
+    } catch {
+      failed("Could not read this file as UTF-8. Choose a UTF-8 text file.");
     }
   }
 
   async function submit() {
     if (waiting || (preview && !selected.size)) return;
     if (new TextEncoder().encode(text).length > importMaxBytes) {
-      setMessage(importLimitMessage);
+      setMessage(importSizeMessage);
       return;
     }
     setBusy(preview ? "Importing locations…" : "Checking networks…");
@@ -310,18 +375,28 @@ export function GeofeedImport({
         return;
       }
       if (status !== 200) {
-        const failure =
-          status === 409
-            ? "This record or its locations changed. Nothing was imported. Preview again."
-            : status === 413 || result?.message === importLimitMessage
-              ? importLimitMessage
-              : statusMessage(
-                  status,
-                  errorCode(result?.code),
-                  "add",
-                  "Check the input and preview again.",
-                );
-        edit(failure);
+        if (status === 409)
+          edit(
+            "This record or its locations changed. Nothing was imported. Preview again.",
+          );
+        else if (status === 413)
+          edit(
+            "The request exceeds 3 MiB after encoding. Remove comments or import in smaller batches.",
+          );
+        else if (
+          result?.message === importSizeMessage ||
+          result?.message === importRowsMessage
+        )
+          edit(result.message);
+        else
+          edit(
+            statusMessage(
+              status,
+              errorCode(result?.code),
+              "add",
+              "Check the input and preview again.",
+            ),
+          );
         return;
       }
       if (result?.code !== 0) throw new Error();
@@ -332,11 +407,18 @@ export function GeofeedImport({
         )
           throw new Error();
         setBusy("Locations saved. Reloading the list…");
-        await onSaved(selected.size);
+        await onSaved(
+          changes
+            .filter((row) => selected.has(row.line))
+            .map((row) => row.cidr),
+        );
         close();
       } else {
         const data = result.data;
-        if (!readablePreview(data)) throw new Error();
+        if (!readablePreview(data)) {
+          edit("Could not read this preview. Preview again.");
+          return;
+        }
         if (!data.rows.length) setMessage(noData);
         else setPreview(data);
       }
@@ -376,7 +458,9 @@ export function GeofeedImport({
               {preview
                 ? "Select the changes to save. Crossed-out values will be replaced. Missing cities and zipcodes will be added to your list. Publishing is separate."
                 : "Choose a UTF-8 file or paste the text below. Only exact matches in this AS can be updated. " +
-                  importLimitMessage}
+                  importLimitMessage +
+                  " " +
+                  importLineLimitMessage}
             </DialogDescription>
           </DialogHeader>
           {preview ? (
@@ -468,10 +552,10 @@ export function GeofeedImport({
                 id={fileId}
                 type="file"
                 className="cursor-pointer p-0 file:mr-3 file:h-full file:cursor-pointer file:border-r file:border-border file:bg-hover-wash file:px-3"
-                disabled={waiting}
+                disabled={waiting && busy !== reading}
                 onChange={(event) => {
                   const file = event.target.files?.[0];
-                  if (file) void read(file);
+                  if (file && (!waiting || busy === reading)) void read(file);
                 }}
               />
               <Label htmlFor={textId}>Geofeed text</Label>

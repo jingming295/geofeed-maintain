@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type { IdentityTransaction } from "../../modules/identity/ports/store";
-import {
-  parseGeofeed,
-  type ImportChange,
-  type ImportLocation,
-  type ImportPreview,
-  type ImportRow,
+import type {
+  ImportChange,
+  ImportLocation,
+  ImportPreview,
+  ImportRow,
+  ImportSource,
 } from "../../modules/catalog/domain/geofeed-import";
 import { CatalogFailure } from "../../modules/catalog/domain/user-asn";
 import { printedLocation } from "../../modules/publication/domain/feed";
@@ -37,7 +37,8 @@ const withEntries = `${withCity}
 
 type Match = {
   line: number;
-  matched: boolean;
+  network: string | null;
+  emits_network: boolean | null;
   country_known: boolean;
   country_retired: boolean;
   subdivision_known: boolean;
@@ -70,16 +71,14 @@ export async function previewImport(
   owner: string,
   asnId: string,
   revision: number,
-  text: string,
+  { text, parsed, originals }: ImportSource,
 ): Promise<ImportPreview> {
-  const quoted = new Map<number, string>();
-  const parsed = parseGeofeed(text, quoted);
   const candidates = parsed.filter(
-    (row) =>
-      !("issue" in row) || (row.issue === "format" && quoted.has(row.line)),
+    (row) => !("issue" in row) || row.issue === "format",
   );
   const result = await tx.query<Match>(
-    `SELECT i.line, p.id IS NOT NULL AS matched,
+    `SELECT i.line, p.canonical_cidr::text AS network,
+            p.route_active AND (family(p.canonical_cidr) = 6 OR masklen(p.canonical_cidr) >= 24) AS emits_network,
             co.code IS NOT NULL AS country_known, co.retired_at IS NOT NULL AS country_retired,
             sd.code IS NOT NULL AS subdivision_known, sd.retired_at IS NOT NULL AS subdivision_retired,
             old_co.retired_at IS NOT NULL AS old_country_retired,
@@ -96,17 +95,35 @@ export async function previewImport(
        LEFT JOIN subdivisions old_sd ON old_sd.country_code = p.country_code AND old_sd.code = p.subdivision_code
        LEFT JOIN cities old_c ON old_c.user_id = $1 AND old_c.id = p.city_id
        LEFT JOIN zipcodes old_z ON old_z.user_id = $1 AND old_z.id = p.zipcode_id`,
-    [owner, JSON.stringify(candidates), asnId],
+    // Ignored fields are for display only. Even a NUL there must not reach
+    // PostgreSQL's jsonb parser and spoil another row's preview.
+    [
+      owner,
+      JSON.stringify(candidates, [
+        "line",
+        "cidr",
+        "country",
+        "subdivision",
+        "city",
+        "zipcode",
+      ]),
+      asnId,
+    ],
   );
   const matches = new Map(result.rows.map((m) => [m.line, m]));
   const names = new Map<string, string>();
   const rows = parsed.map((row): ImportRow => {
     const { line, cidr } = row;
+    const source =
+      row.ignored === undefined
+        ? { line, cidr }
+        : { line, cidr, ignored: row.ignored };
     const m = matches.get(line);
-    // Our existing publisher prints literal quotes. Never offer to replace
-    // the exact line this prefix already prints by interpreting those quotes
-    // as CSV delimiters. No malformed line becomes eligible for a write.
-    if (m?.country && quoted.has(line)) {
+    // Compare the exact published projection before interpreting comments or
+    // quotes, or clearing values lost through cleaning and retired codes.
+    // Inactive prefixes and IPv4 networks split into /24s cannot have
+    // produced this line, so an explicit edit on them still applies.
+    if (m?.country && m.emits_network) {
       const printed = printedLocation({
         countryCode: m.country,
         subdivisionCode: m.subdivision,
@@ -116,24 +133,24 @@ export async function previewImport(
         subdivisionRetired: m.old_subdivision_retired,
       });
       if (
-        quoted.get(line) ===
+        originals.get(line) ===
         [
-          cidr,
+          m.network,
           printed.countryCode,
           printed.region,
           printed.city,
           printed.postal,
         ].join(",")
       )
-        return { line, cidr, issue: "unchanged" };
+        return { ...source, issue: "unchanged" };
     }
     if ("issue" in row) return row;
     const { country, subdivision } = row;
     if (!m) throw new Error("Missing geofeed input row");
-    if (!m.country_known) return { line, cidr, issue: "country" };
+    if (!m.country_known) return { ...source, issue: "country" };
     if (subdivision && !m.subdivision_known)
-      return { line, cidr, issue: "subdivision" };
-    if (!m.matched) return { line, cidr, issue: "unmatched" };
+      return { ...source, issue: "subdivision" };
+    if (!m.network) return { ...source, issue: "unmatched" };
 
     // As in resolveLocation: a prefix may keep a retired code. A new city
     // or zipcode has no stored code to keep, even on that same prefix.
@@ -146,7 +163,7 @@ export async function previewImport(
           subdivision !== m.subdivision ||
           createsEntry))
     )
-      return { line, cidr, issue: "retired" };
+      return { ...source, issue: "retired" };
 
     const key = [country, subdivision, m.folded_city];
     const city =
@@ -160,7 +177,7 @@ export async function previewImport(
       city === m.city &&
       zipcode === m.zipcode
     )
-      return { line, cidr, issue: "unchanged" };
+      return { ...source, issue: "unchanged" };
     const current: ImportLocation | null = m.country
       ? {
           country: m.country,
@@ -172,8 +189,7 @@ export async function previewImport(
         }
       : null;
     return {
-      line,
-      cidr,
+      ...source,
       current,
       next: {
         country,

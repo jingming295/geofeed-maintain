@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createPostgresPool } from "../../src/infra/db/client";
 import { readPostgresConfig } from "../../src/infra/db/config";
+import { dictionaryLockExclusive } from "../../src/infra/db/dictionary-lock";
 import { PostgresDraftMark } from "../../src/infra/db/draft-mark";
 import { PostgresFeedHistory } from "../../src/infra/db/feed-history";
 import {
@@ -162,6 +163,255 @@ test("geofeed import on an owned record", { timeout: 120_000 }, async (t) => {
       dictionary,
     };
   }
+  await t.test(
+    "limits are enforced before any lock, including on confirmation",
+    async (t) => {
+      const a = await setup();
+      const before = await a.places();
+      const { previewId } = await a.preview(boston);
+      const data = Array.from(
+        { length: 10_000 },
+        (_, i) => `2001:db8:${i.toString(16)}::/48,JP,,,\n`,
+      ).join("");
+      const limit = (data + "#").padEnd(1024 * 1024, "x");
+      for (const [lock, sql, params] of [
+        ["user", "SELECT id FROM users WHERE id=$1 FOR UPDATE", [a.owner]],
+        ["dictionary", dictionaryLockExclusive, []],
+        ["record", "SELECT id FROM user_asns WHERE id=$1 FOR UPDATE", [a.id]],
+      ] as const) {
+        for (const [kind, text] of [
+          ["1 MiB + 1", limit + "x"],
+          ["10,001 rows", data + boston],
+        ]) {
+          for (const confirm of [false, true]) {
+            await t.test(
+              `${lock}, ${kind}, ${confirm ? "confirm" : "preview"}`,
+              async () => {
+                const body = confirm
+                  ? { text, previewId, lines: [1] }
+                  : { text };
+                assert.ok(
+                  Buffer.byteLength(JSON.stringify(body)) <= 3 * 1024 * 1024,
+                );
+                await db.query("BEGIN");
+                let pending;
+                let replied = false;
+                try {
+                  await db.query(sql, [...params]);
+                  pending = a.post(body, 400).finally(() => {
+                    replied = true;
+                  });
+                  // A lock wait is a failure even if the handler would return
+                  // 400 once we unlock. Observe it without relying on a timer.
+                  pending.catch(() => {});
+                  while (!replied) {
+                    const blocked = await db.query(
+                      "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1",
+                    );
+                    assert.equal(
+                      blocked.rowCount,
+                      0,
+                      "import queued behind our lock",
+                    );
+                    if (!replied)
+                      await new Promise((resolve) => setTimeout(resolve, 10));
+                  }
+                } finally {
+                  await db.query("ROLLBACK");
+                  await pending;
+                }
+              },
+            );
+          }
+        }
+      }
+      const view = await a.preview(limit);
+      assert.equal(view.rows.length, 10_000);
+      assert.ok("next" in view.rows[0]);
+      assert.deepEqual(await a.places(), before);
+      assert.deepEqual(await a.revision(), { revision: 1, input_revision: 1 });
+      assert.deepEqual(await a.dictionary(), { cities: 0, zipcodes: 0 });
+    },
+  );
+
+  await t.test(
+    "extra columns are reported, only the selected first five fields are saved",
+    async () => {
+      const a = await setup();
+      for (const [body, subdivision, city, zipcode, ignored] of [
+        [",US,US-NY,New,York,10001", "NY", "New", "York", "10001"],
+        [",US,US-CA,Oakland,94607,extra", "CA", "Oakland", "94607", "extra"],
+      ]) {
+        const text = "# header\n" + first + body;
+        const view = await a.preview(text);
+        assert.deepEqual(view.rows, [
+          {
+            line: 2,
+            cidr: first,
+            current: null,
+            next: { country: "US", subdivision, city, zipcode },
+            ignored,
+          },
+        ]);
+        assert.deepEqual(await a.dictionary(), { cities: 0, zipcodes: 0 });
+        if (city === "Oakland")
+          await a.post({ text, previewId: view.previewId, lines: [2] });
+      }
+      assert.deepEqual((await a.places())[0], {
+        cidr: first,
+        country: "US",
+        subdivision: "CA",
+        city: "Oakland",
+        zipcode: "94607",
+      });
+      assert.deepEqual(await a.dictionary(), { cities: 1, zipcodes: 1 });
+      assert.deepEqual(
+        (await a.preview(first + ",US,US-CA,Oakland,94607,extra\0")).rows,
+        [{ line: 1, cidr: first, issue: "unchanged", ignored: "extra\0" }],
+      );
+    },
+  );
+
+  for (const reverse of [false, true]) {
+    await t.test(
+      `a long invalid address cannot block a real edit (${reverse ? "last" : "first"})`,
+      async () => {
+        const a = await setup();
+        const bad = first + " ".repeat(4100) + "junk,US,,,";
+        const good = first + ",JP,,,";
+        const text = (reverse ? [good, bad] : [bad, good]).join("\n");
+        const { rows, previewId } = await a.preview(text);
+        const invalid = rows[Number(reverse)];
+        assert.ok("issue" in invalid && invalid.issue === "network");
+        await a.post({ text, previewId, lines: [reverse ? 1 : 2] });
+        assert.equal((await a.places())[0].country, "JP");
+      },
+    );
+  }
+  await t.test(
+    "the two spellings of an IPv6 network stay inseparable",
+    async () => {
+      const a = await setup();
+      for (const location of [",US,JP-13,,", ",,,,"]) {
+        const text = second + ",JP,,,\n2001:0DB8:0::/48" + location;
+        const { rows, previewId } = await a.preview(text);
+        assert.ok(rows.every((r) => "issue" in r && r.issue === "duplicate"));
+        for (const line of [1, 2])
+          await a.post({ text, previewId, lines: [line] }, 400);
+      }
+      assert.deepEqual(await a.revision(), { revision: 1, input_revision: 1 });
+    },
+  );
+
+  await t.test(
+    "a preview is bound to one of two identical AS records (V1)",
+    async () => {
+      const a = await setup();
+      const other = await rows.record(a.owner, 64501);
+      await db.query(
+        "INSERT INTO prefixes(user_id,user_asn_id,canonical_cidr) SELECT user_id,$2,canonical_cidr FROM prefixes WHERE user_asn_id=$1",
+        [a.id, other.id],
+      );
+      const firstView = await a.preview(boston);
+      const secondView = (
+        await a.post({ text: boston }, 200, a.token, other.id)
+      ).data;
+      assert.deepEqual(firstView.rows, secondView.rows);
+      const state = async () =>
+        (
+          await db.query(
+            "SELECT p.*, a.revision, a.input_revision FROM prefixes p JOIN user_asns a ON a.id=p.user_asn_id WHERE p.user_id=$1 ORDER BY p.id",
+            [a.owner],
+          )
+        ).rows;
+      const before = await state();
+      assert.ok(
+        before.every((p) => p.revision === 1 && p.input_revision === 1),
+      );
+      await a.post(
+        { text: boston, previewId: firstView.previewId, lines: [1] },
+        409,
+        a.token,
+        other.id,
+      );
+      assert.deepEqual(await state(), before);
+      assert.deepEqual(await a.dictionary(), { cities: 0, zipcodes: 0 });
+    },
+  );
+  await t.test(
+    "an edit outside the input invalidates the original preview (V2)",
+    async () => {
+      const a = await setup();
+      const { previewId } = await a.preview(boston);
+      const other = (
+        await db.query(
+          "SELECT id FROM prefixes WHERE user_asn_id=$1 AND canonical_cidr=$2",
+          [a.id, second],
+        )
+      ).rows[0];
+      await prefixes.setLocation(a.token, a.id, other.id, {
+        countryCode: "JP",
+      });
+      await a.post({ text: boston, previewId, lines: [1] }, 409);
+      assert.deepEqual(
+        (await a.places()).map((p) => p.country),
+        [null, "JP"],
+      );
+      assert.deepEqual(await a.revision(), { revision: 2, input_revision: 2 });
+      assert.deepEqual(await a.dictionary(), { cities: 0, zipcodes: 0 });
+    },
+  );
+  await t.test(
+    "unknown country rejects the entire selection but Japan alone is valid (V3)",
+    async () => {
+      const a = await setup();
+      const before = await a.places();
+      const text = first + ",ZZ,,,\n" + second + ",JP,,,";
+      const { rows, previewId } = await a.preview(text);
+      assert.deepEqual(rows[0], { line: 1, cidr: first, issue: "country" });
+      assert.ok("next" in rows[1]);
+      await a.post({ text, previewId, lines: [1, 2] }, 400);
+      assert.deepEqual(await a.places(), before);
+      assert.deepEqual(await a.revision(), { revision: 1, input_revision: 1 });
+      assert.deepEqual(await a.dictionary(), { cities: 0, zipcodes: 0 });
+      await a.post({ text, previewId, lines: [2] });
+      assert.deepEqual(
+        (await a.places()).map((p) => p.country),
+        [null, "JP"],
+      );
+      assert.deepEqual(await a.revision(), { revision: 2, input_revision: 2 });
+    },
+  );
+  await t.test(
+    "an existing city cannot receive a new zipcode under a retired subdivision (V4)",
+    async () => {
+      const a = await setup();
+      await a.save(boston, [1]);
+      const before = await a.places();
+      await db.query(
+        "UPDATE subdivisions SET retired_at=now() WHERE country_code='US' AND code='MA'",
+      );
+      try {
+        const text =
+          boston.replace("02108", "02109") + "\n" + second + ",JP,,Tokyo,123";
+        const { rows, previewId } = await a.preview(text);
+        assert.deepEqual(rows[0], { line: 1, cidr: first, issue: "retired" });
+        assert.ok("next" in rows[1]);
+        await a.post({ text, previewId, lines: [1, 2] }, 400);
+        assert.deepEqual(await a.places(), before);
+        assert.deepEqual(await a.revision(), {
+          revision: 2,
+          input_revision: 2,
+        });
+        assert.deepEqual(await a.dictionary(), { cities: 1, zipcodes: 1 });
+      } finally {
+        await db.query(
+          "UPDATE subdivisions SET retired_at=NULL WHERE country_code='US' AND code='MA'",
+        );
+      }
+    },
+  );
+
   await t.test(
     "only lines 3 and 9 are selectable in a mixed feed, only the selected line writes",
     async () => {
@@ -437,6 +687,154 @@ test("geofeed import on an owned record", { timeout: 120_000 }, async (t) => {
       assert.deepEqual(await a.revision(), { revision: 2, input_revision: 2 });
     },
   );
+
+  for (const [network, active] of [
+    [first, false],
+    ["198.18.0.0/23", true],
+  ] as const) {
+    await t.test(
+      `a cleaned city is a real edit on ${active ? "a split /23" : "an inactive /24"}`,
+      async () => {
+        const a = await setup([network]);
+        await a.save(network + ",US,,Boston,", [1]);
+        await db.query("UPDATE cities SET name='Old, Town' WHERE user_id=$1", [
+          a.owner,
+        ]);
+        await db.query(
+          "UPDATE prefixes SET route_active=$2 WHERE user_asn_id=$1",
+          [a.id, active],
+        );
+        const text = network + ",US,,Old Town,";
+        const { rows, previewId } = await a.preview(text);
+        assert.ok("next" in rows[0]);
+        assert.equal(rows[0].current?.city, "Old, Town");
+        assert.equal(rows[0].next.city, "Old Town");
+        await a.post({ text, previewId, lines: [1] });
+        assert.equal((await a.places())[0].city, "Old Town");
+      },
+    );
+  }
+
+  for (const [city, postal, printedCity, printedPostal, retire] of [
+    ["Old, Town", "02108", "Old Town", "02108", false],
+    ["Boston", "AB#12", "Boston", "AB#12", false],
+    ['"Boston"', '"012"', '"Boston"', '"012"', false],
+    ["Boston", "02108", "Boston", "02108", true],
+    ["A#B", "02108", "A#B", "02108", false],
+  ] as const) {
+    await t.test(
+      `current output preserves ${city}, ${postal}, ${retire ? "retired" : "active"} MA`,
+      async (t) => {
+        const a = await setup();
+        await a.save(boston, [1]);
+        await db.query("UPDATE cities SET name=$1 WHERE user_id=$2", [
+          city,
+          a.owner,
+        ]);
+        await db.query("UPDATE zipcodes SET code=$1 WHERE user_id=$2", [
+          postal,
+          a.owner,
+        ]);
+        if (retire) {
+          await db.query(
+            "UPDATE subdivisions SET retired_at=now() WHERE country_code='US' AND code='MA'",
+          );
+          t.after(async () => {
+            await db.query(
+              "UPDATE subdivisions SET retired_at=NULL WHERE country_code='US' AND code='MA'",
+            );
+          });
+        }
+        const storage = await mkdtemp(join(tmpdir(), "geofeed-import-"));
+        t.after(() => rm(storage, { recursive: true, force: true }));
+        const files = new FileFeedStore(storage);
+        const jobs = new PostgresFeedJobs(store);
+        const source = new PostgresFeedSource(pool);
+        const generator = new LegacyFeedGenerator();
+        const lookup = {
+          overview: async () => ({ relatedPrefixes: [], originAsn: null }),
+        };
+        await jobs.enqueue(a.token, a.id, randomUUID());
+        assert.equal(
+          (
+            await runOneFeedJob({
+              queue: new PostgresFeedQueue(pool),
+              files,
+              source,
+              generator,
+              lookup,
+            })
+          ).state,
+          "succeeded",
+        );
+        const api = publicationHandlers(() => ({
+          feeds: new PostgresPublication(pool),
+          files,
+        }));
+        const original = await (await api.read(a.publicId)).text();
+        assert.equal(
+          original,
+          `${first},US,${retire ? "" : "US-MA"},${printedCity},${printedPostal}\r\n`,
+        );
+        const before = await a.places();
+        const revision = await a.revision();
+        const view = await a.preview(original);
+        assert.deepEqual(view.rows, [
+          { line: 1, cidr: first, issue: "unchanged" },
+        ]);
+        await a.post(
+          { text: original, previewId: view.previewId, lines: [1] },
+          400,
+        );
+        assert.deepEqual(await a.places(), before);
+        assert.deepEqual(await a.dictionary(), { cities: 1, zipcodes: 1 });
+        assert.deepEqual(await a.revision(), revision);
+        const overview = new PostgresOverview(store);
+        assert.equal((await overview.list(a.token)).asns[0].pending, false);
+        const text = original + second + ",JP,,,";
+        const mixed = await a.preview(text);
+        assert.deepEqual(mixed.rows[0], view.rows[0]);
+        assert.ok("next" in mixed.rows[1]);
+        await a.post({ text, previewId: mixed.previewId, lines: [1, 2] }, 400);
+        await a.post({ text, previewId: mixed.previewId, lines: [2] });
+        assert.deepEqual(await a.places(), [
+          before[0],
+          { ...before[1], country: "JP" },
+        ]);
+        assert.deepEqual(await a.dictionary(), { cities: 1, zipcodes: 1 });
+        assert.deepEqual(await a.revision(), {
+          revision: revision.revision + 1,
+          input_revision: revision.input_revision + 1,
+        });
+        assert.equal(await (await api.read(a.publicId)).text(), original);
+        if (retire) {
+          await db.query(
+            "UPDATE subdivisions SET retired_at=NULL WHERE country_code='US' AND code='MA'",
+          );
+          const restored = await generator.build(
+            await source.load(a.id),
+            lookup,
+            new AbortController().signal,
+          );
+          assert.ok(
+            new TextDecoder()
+              .decode(restored.bytes)
+              .startsWith(boston + "\r\n"),
+          );
+        }
+        // Only the exact printed line has this exception. A changed comment
+        // still ends at # and an omitted subdivision still clears the code.
+        await a.save(first + ",US,,Boston,AB# ordinary comment", [1]);
+        assert.deepEqual((await a.places())[0], {
+          cidr: first,
+          country: "US",
+          subdivision: null,
+          city: "Boston",
+          zipcode: "AB",
+        });
+      },
+    );
+  }
 
   await t.test(
     "only a successful import retires the unconfirmable route snapshot",
