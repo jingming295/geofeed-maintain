@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { createPostgresPool } from "../../src/infra/db/client";
 import { readPostgresConfig } from "../../src/infra/db/config";
 import { PostgresDraftMark } from "../../src/infra/db/draft-mark";
@@ -19,6 +19,7 @@ import { quoteSchema } from "../../src/infra/db/migrate";
 import { PostgresOverview } from "../../src/infra/db/overview";
 import { PostgresPendingDiff } from "../../src/infra/db/pending-diff";
 import {
+  OverviewFailureTracker,
   PostgresPrefixOverviews,
   RecordingPrefixLookup,
   refreshPrefixOverviews,
@@ -26,6 +27,7 @@ import {
 import { PostgresPrefixSync } from "../../src/infra/db/prefix-sync";
 import { PostgresPrefixes } from "../../src/infra/db/prefixes";
 import { PostgresPublication } from "../../src/infra/db/publication";
+import { PostgresTaskLimiter } from "../../src/infra/db/rate-limit";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
 import { parseListQuery } from "../../src/modules/catalog/domain/prefix";
 import { parseAnnouncedPrefixes } from "../../src/modules/catalog/domain/prefix-sync";
@@ -147,7 +149,8 @@ test("PostgreSQL draft mark after a sync", { timeout: 600_000 }, async (t) => {
     const registry = new FakeRegistry();
     const files = new FileFeedStore(storage);
     const source = new PostgresFeedSource(pool);
-    const overviews = new PostgresPrefixOverviews(pool);
+    const overviewFailures = new OverviewFailureTracker();
+    const overviews = new PostgresPrefixOverviews(pool, overviewFailures);
     const lookup = new RecordingPrefixLookup(registry, overviews);
     const jobs = new PostgresFeedJobs(store);
     const queue = new PostgresFeedQueue(pool);
@@ -282,6 +285,7 @@ test("PostgreSQL draft mark after a sync", { timeout: 600_000 }, async (t) => {
       locations: Record<string, Country | null>,
     ): Promise<Owned> => {
       registry.reset();
+      overviewFailures.clear();
       beforeWrite = null;
       await admin.query("DELETE FROM prefix_overviews");
       const r = await newRecord();
@@ -664,10 +668,12 @@ test("PostgreSQL draft mark after a sync", { timeout: 600_000 }, async (t) => {
     await t.test(
       "a record too big for one sync's questions is asked about in full by a few",
       async () => {
-        // Published prefixes first to last, so the /23 has the newest answer.
+        // Published wide prefixes first to last, so the last /23 has the newest
+        // answer. Own /24s are skipped under ticket 28 (A3), so this uses wide
+        // /23 prefixes to exercise multi-round pagination across budgets.
         const cidrs = Array.from(
           { length: 200 },
-          (_, index) => `198.18.${index}.0/24`,
+          (_, index) => `10.${index >> 7}.${(index & 127) * 2}.0/23`,
         );
         const last = "198.19.0.0/23";
         const r = await recordWith({ [last]: "HK" });
@@ -683,8 +689,8 @@ test("PostgreSQL draft mark after a sync", { timeout: 600_000 }, async (t) => {
         registry.elsewhere.set("198.19.1.0/24", last);
         const marks: Array<boolean | undefined> = [];
         const asked = new Set<string>();
-        // Time for about eighty of the 201 questions each. Those still waiting for
-        // an answer when it runs out get none.
+        // Time for about eighty of the 201 wide questions each. Those still waiting
+        // for an answer when it runs out get none.
         for (let round = 0; round < 3; round++) {
           const time = new AbortController();
           budget = () => time.signal;
@@ -850,30 +856,33 @@ test("PostgreSQL draft mark after a sync", { timeout: 600_000 }, async (t) => {
     await t.test(
       "what another tab does while a sync is at work is not lost",
       async () => {
-        const hk = line("192.0.2.0/24", "HK");
-        const sg = line("192.0.2.0/24", "SG");
+        // Wide /23 so `when === "asks the registry"` triggers an overview lookup
+        // (own /24s skip overview lookups under ticket 28 A3).
+        const cidr = "192.0.2.0/23";
+        const hk = [line("192.0.2.0/24", "HK"), line("192.0.3.0/24", "HK")];
+        const sg = [line("192.0.2.0/24", "SG"), line("192.0.3.0/24", "SG")];
         for (const when of ["asks the registry", "has compared"])
           for (const restores of [false, true]) {
             const label = `${restores ? "a restore" : "an edit"} while it ${when}`;
             // Serves HK, and has an earlier version with SG to go back to.
-            const r = await publishedWith({ "192.0.2.0/24": "SG" });
+            const r = await publishedWith({ [cidr]: "SG" });
             const [earlier] = await history.list(r.token, r.asnId);
-            await locate(r, "192.0.2.0/24", "HK");
+            await locate(r, cidr, "HK");
             await published(r);
             let acted = 0;
             const act = async () => {
               if (++acted > 1) return;
               if (restores) await history.restore(r.token, r.asnId, earlier.id);
-              else await locate(r, "192.0.2.0/24", "SG");
+              else await locate(r, cidr, "SG");
             };
             if (when === "has compared") beforeWrite = act;
             else registry.before = act;
-            registry.announces("192.0.2.0/24");
+            registry.announces(cidr);
             assert.equal((await request(r)).draft, true, label);
             // The comparison it had made was of the record as it was before.
             assert.equal(acted, when === "has compared" ? 2 : 1, label);
-            if (restores) await waits(r, [hk], [sg]);
-            else await waits(r, [sg], [hk]);
+            if (restores) await waits(r, hk, sg);
+            else await waits(r, sg, hk);
           }
       },
     );
@@ -959,23 +968,35 @@ test("PostgreSQL draft mark after a sync", { timeout: 600_000 }, async (t) => {
     );
 
     await t.test(
-      "a record that moves again at every comparison counts as changed",
+      "a record published anew at every comparison logs retries_exhausted and is not reverted to a fake draft",
       async () => {
         const r = await publishedWith({ "192.0.2.0/24": "HK" });
         // Each time, another tab gives it a new location and publishes that, so
-        // there is never a draft and never the version that was compared.
+        // the latest served version always matches the current annotations.
         let compared = 0;
         beforeWrite = async () => {
           compared += 1;
           await locate(r, "192.0.2.0/24", compared % 2 === 1 ? "SG" : "HK");
           await published(r);
         };
-        assert.equal(await mark.settle(r.asnId), true);
-        assert.equal(compared, 3);
-        beforeWrite = null;
-        assert.equal((await onOverview(r)).pending, true);
-        // One quiet sync later it is not one any more.
-        assert.equal((await press(r)).draft, false);
+        const logged: string[] = [];
+        const spy = t.mock.method(console, "error", (text: string) => {
+          logged.push(text);
+        });
+        try {
+          assert.equal(await mark.settle(r.asnId), false);
+          assert.equal(compared, 3);
+        } finally {
+          spy.mock.restore();
+          beforeWrite = null;
+        }
+        assert.ok(
+          logged.some((entry) =>
+            /draft-mark.*compare_failed.*retries_exhausted/.test(entry),
+          ),
+          logged.join("\n"),
+        );
+        assert.equal((await onOverview(r)).pending, false);
         await waits(r);
       },
     );
@@ -1206,6 +1227,1080 @@ test("PostgreSQL draft mark after a sync", { timeout: 600_000 }, async (t) => {
         assert.equal(await mark.settle(r.asnId), true);
         beforeWrite = null;
         assert.equal(await mark.settle(r.asnId), true);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A1/E2/E9): concurrent sync during overview refresh or draft settlement gets 409 without charging sync quota",
+      async () => {
+        const r = await publishedWith({ "198.51.100.0/22": "HK" });
+        const ownerId = (
+          await admin.query("SELECT user_id FROM user_asns WHERE id = $1", [
+            r.asnId,
+          ])
+        ).rows[0].user_id as string;
+        const syncBucket = `sync:account:${createHash("sha256").update(ownerId).digest("hex")}`;
+        const limiter = new PostgresTaskLimiter(pool!);
+        const lockPool = createPostgresPool(
+          readPostgresConfig(process.env, "test", { searchPath: name }),
+          { max: 8 },
+        );
+        const countedSync = new PostgresPrefixSync(
+          store,
+          registry,
+          pool!,
+          lockPool,
+        );
+        const route = prefixSyncHandlers(() => ({
+          sync: countedSync,
+          origin,
+          limiter,
+          settleDraft: async (asnId: string) => {
+            await refreshPrefixOverviews(
+              source,
+              lookup,
+              overviews,
+              asnId,
+              budget(),
+            );
+            return mark.settle(asnId);
+          },
+        }));
+        const post = () =>
+          route.create(
+            new Request(`${origin}/api/manage/asns/${r.asnId}/prefix-sync`, {
+              method: "POST",
+              headers: {
+                origin,
+                "content-type": "application/json",
+                cookie: `geofeed_pg_session=${r.token}`,
+              },
+              body: "{}",
+            }),
+            r.asnId,
+          );
+        try {
+          for (const stage of ["refresh", "settle"] as const) {
+            await admin.query("DELETE FROM identity_rate_counters");
+            let entered!: () => void;
+            const paused = new Promise<void>((resolve) => {
+              entered = resolve;
+            });
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            registry.before = () => {};
+            beforeWrite = null;
+            let pausedFirst = false;
+            if (stage === "refresh") {
+              registry.before = async () => {
+                if (pausedFirst) return;
+                pausedFirst = true;
+                entered();
+                await gate;
+              };
+            } else {
+              beforeWrite = async () => {
+                if (pausedFirst) return;
+                pausedFirst = true;
+                entered();
+                await gate;
+              };
+            }
+            const first = post();
+            await paused;
+            try {
+              const second = await post();
+              assert.equal(second.status, 409, stage);
+              assert.equal(
+                (await second.json()).code,
+                "sync_in_progress",
+                stage,
+              );
+              const charges = Number(
+                (
+                  await admin.query(
+                    "SELECT attempts FROM identity_rate_counters WHERE bucket = $1",
+                    [syncBucket],
+                  )
+                ).rows[0]?.attempts ?? 0,
+              );
+              assert.equal(charges, 1, stage);
+            } finally {
+              release();
+            }
+            assert.equal((await first).status, 200, stage);
+          }
+        } finally {
+          registry.before = () => {};
+          beforeWrite = null;
+          await lockPool.end();
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A2/E1/E8/V7): prefix_overviews changes during comparison are detected and preserve real drafts",
+      async () => {
+        for (const startAsDraft of [true, false])
+          for (const kind of ["new_child", "origin_flip"] as const) {
+            const label = `${startAsDraft ? "draft" : "clean"}, ${kind}`;
+            const r = await publishedWith({ "198.51.100.0/22": "HK" });
+            if (kind === "origin_flip") {
+              // Parent already lists the /24 with our own AS before the write.
+              await overviews.save("198.51.100.0/22", {
+                relatedPrefixes: ["198.51.101.0/24"],
+                originAsn: String(ourAs),
+              });
+              await overviews.save("198.51.101.0/24", {
+                relatedPrefixes: [],
+                originAsn: String(ourAs),
+              });
+            }
+            if (startAsDraft) {
+              // Move location and move it back so old cache matches served bytes
+              // while the record is currently marked as a draft.
+              await locate(r, "198.51.100.0/22", "SG");
+              await locate(r, "198.51.100.0/22", "HK");
+              assert.equal((await onOverview(r)).pending, true, label);
+            } else {
+              assert.equal((await onOverview(r)).pending, false, label);
+            }
+            const versionRevBefore = (
+              await admin.query(
+                "SELECT input_revision FROM feed_versions WHERE user_asn_id = $1 ORDER BY version DESC LIMIT 1",
+                [r.asnId],
+              )
+            ).rows[0].input_revision as number;
+            // Sync's own overview refresh fails so it compares on the old cache,
+            // and before write() locks the record another sync/publish writes
+            // the new foreign /24 answer to prefix_overviews.
+            registry.before = () => {
+              throw new UpstreamUnavailable();
+            };
+            let injected = false;
+            beforeWrite = async () => {
+              if (injected) return;
+              injected = true;
+              if (kind === "new_child") {
+                await overviews.save("198.51.100.0/22", {
+                  relatedPrefixes: ["198.51.101.0/24"],
+                  originAsn: String(ourAs),
+                });
+              }
+              await overviews.save("198.51.101.0/24", {
+                relatedPrefixes: [],
+                originAsn: otherAs,
+              });
+            };
+            try {
+              const answer = await press(r);
+              assert.equal(answer.draft, true, label);
+              assert.equal((await onOverview(r)).pending, true, label);
+              const versionRevAfter = (
+                await admin.query(
+                  "SELECT input_revision FROM feed_versions WHERE user_asn_id = $1 ORDER BY version DESC LIMIT 1",
+                  [r.asnId],
+                )
+              ).rows[0].input_revision as number;
+              assert.equal(versionRevAfter, versionRevBefore, label);
+              await waits(r, [], [line("198.51.101.0/24", "HK")]);
+            } finally {
+              beforeWrite = null;
+              registry.before = () => {};
+            }
+          }
+
+        // Continuous overview cache churn through all 3 retries logs
+        // retries_exhausted and conservatively marks as draft.
+        const churn = await publishedWith({ "198.51.100.0/22": "HK" });
+        let flips = 0;
+        beforeWrite = async () => {
+          flips += 1;
+          await overviews.save("198.51.100.0/22", {
+            relatedPrefixes: flips % 2 === 1 ? ["198.51.101.0/24"] : [],
+            originAsn: String(ourAs),
+          });
+          await overviews.save("198.51.101.0/24", {
+            relatedPrefixes: [],
+            originAsn: flips % 2 === 1 ? otherAs : String(ourAs),
+          });
+        };
+        const logged: string[] = [];
+        const spy = t.mock.method(console, "error", (text: string) => {
+          logged.push(text);
+        });
+        try {
+          assert.equal(await mark.settle(churn.asnId), true);
+          assert.equal(flips, 3);
+          assert.equal((await onOverview(churn)).pending, true);
+          assert.ok(
+            logged.some((entry) =>
+              /draft-mark.*compare_failed.*retries_exhausted/.test(entry),
+            ),
+            logged.join("\n"),
+          );
+          for (const entry of logged)
+            assert.doesNotMatch(entry, /\d+\.\d+\.\d+\.\d+/);
+        } finally {
+          spy.mock.restore();
+          beforeWrite = null;
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A3): many own /24s never starve a wide prefix's foreign /24 detection",
+      async () => {
+        const own24s = Array.from(
+          { length: 80 },
+          (_, index) => `198.18.${index}.0/24`,
+        );
+        const wide = "198.19.0.0/22";
+        const ownChild = "198.19.2.0/24";
+        const foreign = "198.19.1.0/24";
+        const r = await recordWith({ [wide]: "HK", [ownChild]: "SG" });
+        registry.announces(...own24s, wide, ownChild);
+        await press(r);
+        await admin.query(
+          "UPDATE prefixes SET country_code = 'HK' WHERE user_asn_id = $1 AND country_code IS NULL",
+          [r.asnId],
+        );
+        await admin.query("DELETE FROM prefix_overviews");
+        await published(r);
+
+        registry.elsewhere.set(foreign, wide);
+        registry.asked = [];
+        const time = new AbortController();
+        budget = () => time.signal;
+        registry.before = () => {
+          if (registry.asked.length >= 5) time.abort();
+        };
+        try {
+          const answer = await press(r);
+          assert.equal(answer.draft, true);
+          assert.deepEqual(registry.asked.sort(), [wide, foreign].sort());
+          await waits(r, [], [line(foreign, "HK")]);
+        } finally {
+          budget = () => AbortSignal.timeout(20_000);
+          registry.before = () => {};
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A4): persistently timing-out wide prefixes do not starve healthy wide prefixes across syncs",
+      async () => {
+        const stuck = [
+          "198.20.0.0/22",
+          "198.20.4.0/22",
+          "198.20.8.0/22",
+          "198.20.12.0/22",
+        ];
+        const healthy = ["198.20.16.0/22", "198.20.20.0/22"];
+        const r = await publishedWith(
+          Object.fromEntries([...stuck, ...healthy].map((c) => [c, "HK"])),
+        );
+        // Simulate the 4 stuck prefixes never having succeeded while healthy
+        // prefixes have cached answers from the earlier publish.
+        await admin.query(
+          "DELETE FROM prefix_overviews WHERE prefix = ANY($1::text[])",
+          [stuck],
+        );
+        await admin.query(
+          "UPDATE prefix_overviews SET fetched_at = now() - interval '5 minutes' WHERE prefix = ANY($1::text[])",
+          [healthy],
+        );
+        registry.elsewhere.set("198.20.21.0/24", healthy[1]);
+        const marks: Array<boolean | undefined> = [];
+        try {
+          for (let round = 0; round < 3; round += 1) {
+            const time = new AbortController();
+            budget = () => time.signal;
+            let stuckInRound = 0;
+            registry.before = (prefix) => {
+              if (!stuck.includes(prefix)) return;
+              stuckInRound += 1;
+              if (stuckInRound >= 4) time.abort();
+              throw new UpstreamUnavailable();
+            };
+            marks.push((await press(r)).draft);
+          }
+          assert.ok(
+            marks.includes(true),
+            `never discovered foreign /24 across 3 syncs: ${JSON.stringify(marks)}`,
+          );
+          await waits(r, [], [line("198.20.21.0/24", "HK")]);
+        } finally {
+          budget = () => AbortSignal.timeout(20_000);
+          registry.before = () => {};
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A5): an unresolved related sub-prefix keeps or marks draft until its origin is fetched",
+      async () => {
+        for (const startAsDraft of [true, false]) {
+          const label = startAsDraft ? "already draft" : "clean record";
+          const r = await publishedWith({ "198.51.100.0/22": "HK" });
+          if (startAsDraft) {
+            await locate(r, "198.51.100.0/22", "SG");
+            await locate(r, "198.51.100.0/22", "HK");
+            assert.equal((await onOverview(r)).pending, true, label);
+          }
+          // Parent reports a related /24, but looking up that /24 fails so no
+          // row exists for it in prefix_overviews.
+          registry.elsewhere.set("198.51.101.0/24", "198.51.100.0/22");
+          registry.before = (prefix) => {
+            if (prefix === "198.51.101.0/24") throw new UpstreamUnavailable();
+          };
+          const logged: string[] = [];
+          const spy = t.mock.method(console, "error", (text: string) => {
+            logged.push(text);
+          });
+          try {
+            const first = await press(r);
+            assert.equal(first.draft, true, label);
+            assert.equal((await onOverview(r)).pending, true, label);
+            assert.ok(
+              logged.some((entry) =>
+                /draft-mark.*compare_failed.*unresolved_related_prefix/.test(
+                  entry,
+                ),
+              ),
+              `${label}: ${logged.join("\n")}`,
+            );
+            for (const entry of logged)
+              assert.doesNotMatch(entry, /\d+\.\d+\.\d+\.\d+/);
+
+            // Carry-over: on the next round the parent isn't even refreshed (or
+            // fails), and the child still has no row -> still conservatively draft.
+            registry.before = () => {
+              throw new UpstreamUnavailable();
+            };
+            assert.equal((await press(r)).draft, true, `${label} carry-over`);
+            assert.equal((await onOverview(r)).pending, true, `${label} carry-over`);
+
+            // Once the child's origin is resolved as our own AS (no diff), the
+            // draft clears cleanly.
+            registry.before = () => {};
+            await overviews.save("198.51.101.0/24", {
+              relatedPrefixes: [],
+              originAsn: String(ourAs),
+            });
+            registry.elsewhere.clear();
+            assert.equal((await press(r)).draft, false, `${label} resolved`);
+            await waits(r);
+          } finally {
+            spy.mock.restore();
+            registry.before = () => {};
+          }
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A6): retries exhausted logs compare_failed, spares freshly published clean records, and marks concurrent edits as draft",
+      async () => {
+        // Case 1: another tab continuously edits and publishes a new clean version.
+        const fresh = await publishedWith({ "192.0.2.0/24": "HK" });
+        let compared = 0;
+        let revAfterLastPublish = 0;
+        beforeWrite = async () => {
+          compared += 1;
+          await locate(fresh, "192.0.2.0/24", compared % 2 === 1 ? "SG" : "HK");
+          await published(fresh);
+          if (compared === 3) {
+            revAfterLastPublish = Number(
+              (
+                await admin.query(
+                  "SELECT revision FROM user_asns WHERE id = $1",
+                  [fresh.asnId],
+                )
+              ).rows[0].revision,
+            );
+            // Enqueue a job against this latest clean revision to ensure
+            // draft-mark does not bump revision and invalidate it.
+            await jobs.enqueue(fresh.token, fresh.asnId, randomUUID());
+          }
+        };
+        const loggedFresh: string[] = [];
+        const spy1 = t.mock.method(console, "error", (text: string) => {
+          loggedFresh.push(text);
+        });
+        try {
+          assert.equal(await mark.settle(fresh.asnId), false);
+          assert.equal(compared, 3);
+          assert.equal((await onOverview(fresh)).pending, false);
+          const revAfterSettle = Number(
+            (
+              await admin.query(
+                "SELECT revision FROM user_asns WHERE id = $1",
+                [fresh.asnId],
+              )
+            ).rows[0].revision,
+          );
+          assert.equal(revAfterSettle, revAfterLastPublish);
+          assert.ok(
+            loggedFresh.some((entry) =>
+              /draft-mark.*compare_failed.*retries_exhausted/.test(entry),
+            ),
+            loggedFresh.join("\n"),
+          );
+          for (const entry of loggedFresh)
+            assert.doesNotMatch(entry, /\d+\.\d+\.\d+\.\d+/);
+          // The job queued against the freshly published revision still succeeds.
+          const jobOutcome = await runOneFeedJob({
+            queue,
+            source,
+            generator: new LegacyFeedGenerator(),
+            lookup,
+            files,
+          });
+          assert.equal(jobOutcome.state, "succeeded");
+        } finally {
+          spy1.mock.restore();
+          beforeWrite = null;
+        }
+
+        // Case 2: another tab continuously edits without publishing -> stays draft.
+        const editing = await publishedWith({ "192.0.2.0/24": "HK" });
+        let edits = 0;
+        beforeWrite = async () => {
+          edits += 1;
+          await locate(editing, "192.0.2.0/24", edits % 2 === 1 ? "SG" : "HK");
+        };
+        const loggedEdit: string[] = [];
+        const spy2 = t.mock.method(console, "error", (text: string) => {
+          loggedEdit.push(text);
+        });
+        try {
+          assert.equal(await mark.settle(editing.asnId), true);
+          assert.equal(edits, 3);
+          assert.equal((await onOverview(editing)).pending, true);
+          assert.ok(
+            loggedEdit.some((entry) =>
+              /draft-mark.*compare_failed.*retries_exhausted/.test(entry),
+            ),
+            loggedEdit.join("\n"),
+          );
+        } finally {
+          spy2.mock.restore();
+          beforeWrite = null;
+        }
+
+        // Case 3: draft record churns twice then completes via completeUnchanged
+        // on the 3rd comparison without overview churn -> spares clean state.
+        const unchanged = await publishedWith({ "192.0.2.0/24": "HK" });
+        await locate(unchanged, "192.0.2.0/24", "SG");
+        let step3 = 0;
+        let revAfterUnchanged = 0;
+        beforeWrite = async () => {
+          step3 += 1;
+          if (step3 < 3) {
+            await locate(
+              unchanged,
+              "192.0.2.0/24",
+              step3 === 1 ? "HK" : "SG",
+            );
+          } else {
+            await locate(unchanged, "192.0.2.0/24", "HK");
+            await published(unchanged); // completeUnchanged on v1
+            revAfterUnchanged = Number(
+              (
+                await admin.query(
+                  "SELECT revision FROM user_asns WHERE id = $1",
+                  [unchanged.asnId],
+                )
+              ).rows[0].revision,
+            );
+          }
+        };
+        const loggedUnchanged: string[] = [];
+        const spy3 = t.mock.method(console, "error", (text: string) => {
+          loggedUnchanged.push(text);
+        });
+        try {
+          assert.equal(await mark.settle(unchanged.asnId), false);
+          assert.equal(step3, 3);
+          assert.equal((await onOverview(unchanged)).pending, false);
+          assert.equal((await onOverview(unchanged)).version, 1);
+          assert.equal(
+            Number(
+              (
+                await admin.query(
+                  "SELECT revision FROM user_asns WHERE id = $1",
+                  [unchanged.asnId],
+                )
+              ).rows[0].revision,
+            ),
+            revAfterUnchanged,
+          );
+          assert.ok(
+            loggedUnchanged.some((entry) =>
+              /draft-mark.*compare_failed.*retries_exhausted/.test(entry),
+            ),
+            loggedUnchanged.join("\n"),
+          );
+        } finally {
+          spy3.mock.restore();
+          beforeWrite = null;
+        }
+
+        // Case 4: restoring an older version (version < latest_version) that
+        // shares the same input_revision on comparison #3 is NOT a fresh publish.
+        const restored = await publishedWith({ "198.51.100.0/22": "HK" });
+        const [v1] = await history.list(restored.token, restored.asnId);
+        registry.elsewhere.set("198.51.101.0/24", "198.51.100.0/22");
+        await published(restored); // v2 with same input_revision as v1
+        const [v2] = await history.list(restored.token, restored.asnId);
+        assert.equal(v2.version, 2);
+        let toggles = 0;
+        beforeWrite = async () => {
+          toggles += 1;
+          // Restore v1 -> v2 -> v1 on each comparison; v1 shares input_revision
+          // with user_asns yet is not the latest version.
+          await history.restore(
+            restored.token,
+            restored.asnId,
+            toggles % 2 === 1 ? v1.id : v2.id,
+          );
+        };
+        const spy4 = t.mock.method(console, "error", () => {});
+        try {
+          assert.equal(await mark.settle(restored.asnId), true);
+          assert.equal(toggles, 3);
+          assert.equal((await onOverview(restored)).pending, true);
+        } finally {
+          spy4.mock.restore();
+          beforeWrite = null;
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A7): moderated record or disabled/soft-deleted owner is skipped safely without writing",
+      async () => {
+        for (const kind of [
+          "moderation_block",
+          "owner_disabled",
+          "owner_deleted",
+        ] as const) {
+          for (const when of ["before_refresh", "before_write"] as const) {
+            const label = `${kind} (${when})`;
+            const r = await publishedWith({ "198.51.100.0/22": "HK" });
+            const ownerId = (
+              await admin.query("SELECT user_id FROM user_asns WHERE id = $1", [
+                r.asnId,
+              ])
+            ).rows[0].user_id as string;
+            // Make a real change that would normally force draft-mark to write.
+            registry.elsewhere.set("198.51.101.0/24", "198.51.100.0/22");
+            let expected:
+              | { revision: number; input_revision: number; version_rev: number | null }
+              | undefined;
+            const snapshotCounters = async () =>
+              (
+                await admin.query(
+                  `SELECT a.revision, a.input_revision,
+                          v.input_revision AS version_rev
+                     FROM user_asns a
+                     JOIN feed_pointers fp ON fp.user_asn_id = a.id
+                     JOIN feed_versions v ON v.id = fp.version_id
+                    WHERE a.id = $1`,
+                  [r.asnId],
+                )
+              ).rows[0] as {
+                revision: number;
+                input_revision: number;
+                version_rev: number | null;
+              };
+            const applyAdminChange = async () => {
+              if (expected) return;
+              if (kind === "moderation_block") {
+                await admin.query(
+                  "UPDATE user_asns SET moderation_block = true, revision = revision + 1 WHERE id = $1",
+                  [r.asnId],
+                );
+              } else if (kind === "owner_disabled") {
+                await admin.query(
+                  "UPDATE users SET status = 'disabled' WHERE id = $1",
+                  [ownerId],
+                );
+              } else {
+                await admin.query(
+                  "UPDATE users SET deleted_at = now() WHERE id = $1",
+                  [ownerId],
+                );
+              }
+              expected = await snapshotCounters();
+            };
+            if (when === "before_refresh") registry.before = applyAdminChange;
+            else beforeWrite = applyAdminChange;
+            try {
+              const response = await handlers.create(
+                new Request(
+                  `${origin}/api/manage/asns/${r.asnId}/prefix-sync`,
+                  {
+                    method: "POST",
+                    headers: {
+                      origin,
+                      "content-type": "application/json",
+                      cookie: `geofeed_pg_session=${r.token}`,
+                    },
+                    body: "{}",
+                  },
+                ),
+                r.asnId,
+              );
+              assert.equal(response.status, 200, label);
+              assert.ok(expected, label);
+              assert.deepEqual(await snapshotCounters(), expected, label);
+            } finally {
+              registry.before = () => {};
+              beforeWrite = null;
+            }
+          }
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A8): draft-mark gives up quickly on long row locks without starving the main pool",
+      async () => {
+        // 4 concurrent draft settlements against 4 row-locked records on a
+        // 4-connection main pool must time out quickly (~500ms) so normal
+        // queries on the same pool never time out at 5s.
+        const records: Owned[] = [];
+        for (let i = 0; i < 4; i += 1)
+          records.push(await publishedWith({ "192.0.2.0/24": "HK" }));
+        const mainPool = createPostgresPool(
+          readPostgresConfig(process.env, "test", { searchPath: name }),
+          { max: 4 },
+        );
+        const blocker = await root.connect();
+        await blocker.query(`SET search_path TO ${quoteSchema(name!)}`);
+        const logged: string[] = [];
+        const spy = t.mock.method(console, "error", (text: string) => {
+          logged.push(text);
+        });
+        try {
+          await blocker.query("BEGIN");
+          await blocker.query(
+            "SELECT id FROM user_asns WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+            [records.map((item) => item.asnId)],
+          );
+          const boundedMark = new PostgresDraftMark(mainPool, files);
+          const started = performance.now();
+          const settles = Promise.all(
+            records.map((item) => boundedMark.settle(item.asnId)),
+          );
+          // Normal page/session query runs concurrently on the same 4-conn pool.
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const queryStarted = performance.now();
+          const normal = await mainPool.query("SELECT 1 AS ok");
+          const queryMs = performance.now() - queryStarted;
+          const results = await settles;
+          const totalMs = performance.now() - started;
+
+          assert.equal(normal.rows[0].ok, 1);
+          assert.deepEqual(results, [true, true, true, true]);
+          assert.ok(
+            totalMs < 2_500,
+            `4 locked settles took ${Math.round(totalMs)} ms (expected < 2500 ms)`,
+          );
+          assert.ok(
+            queryMs < 2_500,
+            `normal query waited ${Math.round(queryMs)} ms (expected < 2500 ms)`,
+          );
+          assert.ok(
+            logged.some((entry) => /draft-mark.*settle_failed.*55P03/.test(entry)),
+            logged.join("\n"),
+          );
+          for (const entry of logged)
+            assert.doesNotMatch(entry, /\d+\.\d+\.\d+\.\d+/);
+        } finally {
+          spy.mock.restore();
+          await blocker.query("ROLLBACK").catch(() => undefined);
+          blocker.release();
+          await mainPool.end();
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (E3): a connection whose write and rollback both fail is destroyed rather than returned to the pool",
+      async () => {
+        const target = await publishedWith({ "192.0.2.0/24": "HK" });
+        await locate(target, "192.0.2.0/24", "SG");
+        await locate(target, "192.0.2.0/24", "HK");
+        const releaseArgs: Array<boolean | Error | undefined> = [];
+        const flakyPool = {
+          query: pool!.query.bind(pool),
+          connect: async () => {
+            const client = (await pool!.connect()) as PoolClient;
+            const originalQuery = client.query.bind(client);
+            const originalRelease = client.release.bind(client);
+            return Object.assign(Object.create(client), {
+              query: (...args: unknown[]) => {
+                const sql = typeof args[0] === "string" ? args[0] : "";
+                if (sql.includes("UPDATE "))
+                  return Promise.reject(new Error("write transport error"));
+                if (sql === "ROLLBACK")
+                  return Promise.reject(new Error("rollback transport error"));
+                return (originalQuery as (...a: unknown[]) => unknown)(...args);
+              },
+              release: (err?: boolean | Error) => {
+                releaseArgs.push(err);
+                return originalRelease(err);
+              },
+            });
+          },
+        } as unknown as Pool;
+        const spy = t.mock.method(console, "error", () => {});
+        try {
+          const flakyMark = new PostgresDraftMark(flakyPool, files);
+          assert.equal(await flakyMark.settle(target.asnId), true);
+          assert.equal(releaseArgs.length, 1);
+          assert.equal(releaseArgs[0], true);
+          // Subsequent real queries on the pool succeed normally.
+          assert.equal(
+            (await pool!.query("SELECT 1 AS ok")).rows[0].ok,
+            1,
+          );
+        } finally {
+          spy.mock.restore();
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A9): clearing a draft on sync allocates a unique input_revision without bumping revision",
+      async () => {
+        // v1 without foreign /24 (4 lines)
+        const r = await publishedWith({ "198.51.100.0/22": "HK" });
+        const [v1] = await history.list(r.token, r.asnId);
+        // Foreign /24 appears -> sync marks draft -> publish v2 (3 lines)
+        registry.elsewhere.set("198.51.101.0/24", "198.51.100.0/22");
+        assert.equal((await press(r)).draft, true);
+        await published(r);
+        const [v2] = await history.list(r.token, r.asnId);
+        assert.equal(v2.version, 2);
+
+        // Restore v1 (now a draft against v1)
+        await history.restore(r.token, r.asnId, v1.id);
+        assert.equal((await onOverview(r)).pending, true);
+
+        // Foreign /24 disappears -> enqueue an in-flight publish before sync
+        // clears the draft so we also verify sync clearing does not bump revision.
+        registry.elsewhere.clear();
+        const revBeforeClear = Number(
+          (
+            await admin.query("SELECT revision FROM user_asns WHERE id = $1", [
+              r.asnId,
+            ])
+          ).rows[0].revision,
+        );
+        await jobs.enqueue(r.token, r.asnId, randomUUID());
+        assert.equal((await press(r)).draft, false);
+        await waits(r);
+        const revAfterClear = Number(
+          (
+            await admin.query("SELECT revision FROM user_asns WHERE id = $1", [
+              r.asnId,
+            ])
+          ).rows[0].revision,
+        );
+        assert.equal(revAfterClear, revBeforeClear);
+        // The job enqueued before sync cleared the draft still succeeds!
+        assert.equal(
+          (
+            await runOneFeedJob({
+              queue,
+              source,
+              generator: new LegacyFeedGenerator(),
+              lookup,
+              files,
+            })
+          ).state,
+          "succeeded",
+        );
+
+        // Now restore v2 (3 lines): because clearing v1 gave v1 a unique
+        // input_revision, v2 must show as a draft with the missing /24 listed.
+        await history.restore(r.token, r.asnId, v2.id);
+        assert.equal((await onOverview(r)).pending, true);
+        await waits(r, [line("198.51.101.0/24", "HK")], []);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A13): calculation and missing-record failures log stable business error codes without prefixes or accounts",
+      async () => {
+        // 1. max_lines_exceeded (> 200,000 lines)
+        const wide = ["20.0.0.0/8", "21.0.0.0/8", "22.0.0.0/8", "23.0.0.0/8"];
+        const r1 = await publishedWith({ "192.0.2.0/24": "HK" });
+        registry.announces("192.0.2.0/24", ...wide);
+        await press(r1);
+        for (const cidr of wide) await locate(r1, cidr, "SG");
+        const logged1: string[] = [];
+        const spy1 = t.mock.method(console, "error", (text: string) => {
+          logged1.push(text);
+        });
+        try {
+          assert.equal(await mark.settle(r1.asnId), true);
+          assert.ok(
+            logged1.some((entry) =>
+              /draft-mark.*compare_failed.*"error":"max_lines_exceeded"/.test(
+                entry,
+              ),
+            ),
+            logged1.join("\n"),
+          );
+          for (const entry of logged1)
+            assert.doesNotMatch(entry, /\d+\.\d+\.\d+\.\d+/);
+        } finally {
+          spy1.mock.restore();
+        }
+
+        // 2. prefix_too_broad (/7)
+        const r2 = await publishedWith({ "192.0.2.0/24": "HK" });
+        await admin.query(
+          `INSERT INTO prefixes (user_id, user_asn_id, canonical_cidr, route_active, country_code)
+           SELECT user_id, id, '20.0.0.0/7'::cidr, true, 'HK' FROM user_asns WHERE id = $1`,
+          [r2.asnId],
+        );
+        const logged2: string[] = [];
+        const spy2 = t.mock.method(console, "error", (text: string) => {
+          logged2.push(text);
+        });
+        try {
+          assert.equal(await mark.settle(r2.asnId), true);
+          assert.ok(
+            logged2.some((entry) =>
+              /draft-mark.*compare_failed.*"error":"prefix_too_broad"/.test(
+                entry,
+              ),
+            ),
+            logged2.join("\n"),
+          );
+          for (const entry of logged2)
+            assert.doesNotMatch(entry, /\d+\.\d+\.\d+\.\d+/);
+        } finally {
+          spy2.mock.restore();
+        }
+
+        // 3. record_not_found (soft-deleted right after readState, before nextFeedLines)
+        const r3 = await publishedWith({ "192.0.2.0/24": "HK" });
+        const deletingFiles = {
+          readFeedVersion: async (versionId: string) => {
+            await admin.query(
+              "UPDATE user_asns SET deleted_at = now() WHERE id = $1",
+              [r3.asnId],
+            );
+            return files.readFeedVersion(versionId);
+          },
+        };
+        const logged3: string[] = [];
+        const spy3 = t.mock.method(console, "error", (text: string) => {
+          logged3.push(text);
+        });
+        try {
+          assert.equal(
+            await new PostgresDraftMark(pool!, deletingFiles).settle(r3.asnId),
+            true,
+          );
+          assert.ok(
+            logged3.some((entry) =>
+              /draft-mark.*compare_failed.*"error":"record_not_found"/.test(
+                entry,
+              ),
+            ),
+            logged3.join("\n"),
+          );
+          for (const entry of logged3)
+            assert.doesNotMatch(entry, /\d+\.\d+\.\d+\.\d+/);
+        } finally {
+          spy3.mock.restore();
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (V1): unlocated prefix deactivation and revival leave revision/input_revision unchanged and let an in-flight publish succeed",
+      async () => {
+        const r = await publishedWith({
+          "192.0.2.0/24": "HK",
+          "198.51.100.0/24": null,
+        });
+        for (const phase of ["deactivate", "revive"] as const) {
+          await locate(r, "192.0.2.0/24", phase === "deactivate" ? "SG" : "HK");
+          const countersBefore = (
+            await admin.query(
+              "SELECT revision, input_revision FROM user_asns WHERE id = $1",
+              [r.asnId],
+            )
+          ).rows[0];
+          registry.before = async () => {
+            registry.before = () => {};
+            if (phase === "deactivate") registry.announces("192.0.2.0/24");
+            else registry.announces("192.0.2.0/24", "198.51.100.0/24");
+            const answer = await press(r);
+            assert.equal(
+              phase === "deactivate" ? answer.deactivated : answer.refreshed,
+              phase === "deactivate" ? 1 : 2,
+              phase,
+            );
+            assert.deepEqual(
+              (
+                await admin.query(
+                  "SELECT revision, input_revision FROM user_asns WHERE id = $1",
+                  [r.asnId],
+                )
+              ).rows[0],
+              countersBefore,
+              phase,
+            );
+          };
+          await published(r);
+          await waits(r);
+        }
+      },
+    );
+
+    await t.test(
+      "ticket 28 (V2): a clean record marked as draft by another network's /24 makes an in-flight publish end stale and keeps the draft",
+      async () => {
+        const r = await publishedWith({ "198.51.100.0/22": "HK" });
+        assert.equal((await onOverview(r)).pending, false);
+        const before = await publicSide(r);
+        const wasServed = await served(r);
+        let synced = false;
+        // Enqueue a publish while clean; once it reads rows and asks the
+        // registry, another network announces a /24 and a sync marks draft.
+        registry.before = async () => {
+          if (synced) return;
+          synced = true;
+          registry.elsewhere.set("198.51.101.0/24", "198.51.100.0/22");
+          registry.before = () => {};
+          assert.equal((await press(r)).draft, true);
+        };
+        assert.deepEqual(await publish(r), {
+          state: "failed",
+          failureCode: "stale",
+        });
+        assert.deepEqual(await publicSide(r), before);
+        assert.deepEqual(await served(r), wasServed);
+        assert.equal((await onOverview(r)).pending, true);
+        await waits(r, [], [line("198.51.101.0/24", "HK")]);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (V3): an unpublished record whose located prefixes all go inactive is not a draft",
+      async () => {
+        const r = await recordWith({
+          "192.0.2.0/24": "HK",
+          "198.51.100.0/24": null,
+        });
+        assert.equal((await onOverview(r)).pending, true);
+        registry.announces("198.51.100.0/24");
+        const answer = await press(r);
+        assert.equal(answer.deactivated, 1);
+        assert.equal(answer.draft, false);
+        assert.equal((await onOverview(r)).pending, false);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (V6): zero-active sync through draft-settling handler skips refresh and draft mark, keeps revision, and confirms cleanly",
+      async () => {
+        const r = await publishedWith({ "198.51.100.0/22": "HK" });
+        const countersBefore = (
+          await admin.query(
+            "SELECT revision, input_revision FROM user_asns WHERE id = $1",
+            [r.asnId],
+          )
+        ).rows[0];
+        registry.asked = [];
+        let settledCalled = false;
+        beforeWrite = async () => {
+          settledCalled = true;
+        };
+        registry.announced.clear();
+        try {
+          const response = await handlers.create(
+            new Request(`${origin}/api/manage/asns/${r.asnId}/prefix-sync`, {
+              method: "POST",
+              headers: {
+                origin,
+                "content-type": "application/json",
+                cookie: `geofeed_pg_session=${r.token}`,
+              },
+              body: "{}",
+            }),
+            r.asnId,
+          );
+          assert.equal(response.status, 200);
+          const body = (await response.json()) as {
+            data: {
+              sync: {
+                candidate?: {
+                  id: string;
+                  affected: number;
+                  recordRevision: number;
+                  inputDigest: string;
+                };
+                draft?: boolean;
+              };
+            };
+          };
+          assert.ok(body.data.sync.candidate);
+          assert.equal(body.data.sync.draft, undefined);
+          assert.deepEqual(registry.asked, []);
+          assert.equal(settledCalled, false);
+          assert.deepEqual(
+            (
+              await admin.query(
+                "SELECT revision, input_revision FROM user_asns WHERE id = $1",
+                [r.asnId],
+              )
+            ).rows[0],
+            countersBefore,
+          );
+
+          // Confirm immediately: single-flight lock was already released.
+          const candidate = body.data.sync.candidate!;
+          const confirmed = await handlers.confirm(
+            new Request(
+              `${origin}/api/manage/asns/${r.asnId}/prefix-sync/candidates/${candidate.id}/confirm`,
+              {
+                method: "POST",
+                headers: {
+                  origin,
+                  "content-type": "application/json",
+                  cookie: `geofeed_pg_session=${r.token}`,
+                },
+                body: JSON.stringify({
+                  recordRevision: candidate.recordRevision,
+                  inputDigest: candidate.inputDigest,
+                }),
+              },
+            ),
+            r.asnId,
+            candidate.id,
+          );
+          assert.equal(confirmed.status, 200);
+          assert.equal(
+            ((await confirmed.json()) as { data: { confirmed: { deactivated: number } } })
+              .data.confirmed.deactivated,
+            1,
+          );
+        } finally {
+          beforeWrite = null;
+        }
       },
     );
   } finally {

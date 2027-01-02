@@ -169,16 +169,14 @@ export function prefixSyncHandlers(
         parsePrefixSyncRequest(body);
         const asnId = parseAsnId(asnIdParam);
         // The window is measured from the click, not from whatever instant the
-        // last retry happens to end at.
+        // last retry happens to end at. `settleDraft` runs inside the store's
+        // single-flight lock for non-empty syncs so the page's immediate refresh
+        // reads the settled mark and concurrent requests on this record get 409.
         const result = await sync.sync(token, asnId, new Date(), {
           beforeUpstream: (userId, tx) =>
             limiter.charge("sync", userId, tx, wait),
+          settleDraft,
         });
-        // A successful sync proved the token owns the record. Waiting here means
-        // the page's refresh right after this answer already reads the settled
-        // mark and previews with the new registry answers.
-        const draft =
-          result.kind === "synced" ? await settleDraft?.(asnId) : undefined;
         // Either the 4.2 counts and whether the record is a draft now, or the
         // candidate a zero-active answer produced; the page tells "nothing
         // announced — confirm to deactivate" from an upstream failure by which one
@@ -188,7 +186,7 @@ export function prefixSyncHandlers(
             ? {
                 code: 0,
                 message: "Prefixes refreshed.",
-                data: { sync: { ...result.counts, draft } },
+                data: { sync: { ...result.counts, draft: result.draft } },
               }
             : {
                 code: 0,

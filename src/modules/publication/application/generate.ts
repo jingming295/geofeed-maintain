@@ -18,6 +18,27 @@ import { UpstreamUnavailable, type FeedJobFailureCode } from "../domain/job";
 export const maxFeedLines = 200_000;
 export const minIpv4Mask = 8;
 
+export type FeedBuildFailureCode =
+  | "max_lines_exceeded"
+  | "prefix_too_broad"
+  | "invalid_prefix";
+
+/**
+ * A deterministic feed-calculation error with a stable, prefix-free business
+ * code so callers such as `draft-mark.ts` can log what failed without leaking
+ * any prefix text. Remains a plain `Error` (not `UpstreamUnavailable`), so the
+ * publish worker keeps recording it as `generation_failed`.
+ */
+export class FeedBuildFailure extends Error {
+  constructor(
+    readonly code: FeedBuildFailureCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "FeedBuildFailure";
+  }
+}
+
 /** How much of the budget is kept for the finish transaction and the file. */
 export const feedCommitMarginMs = 2_000;
 
@@ -27,10 +48,10 @@ function ipv4ToNumber(ip: string): number {
     raw.length !== 4 ||
     raw.some((part) => !/^(?:0|[1-9][0-9]{0,2})$/.test(part))
   )
-    throw new Error("Invalid IPv4 address.");
+    throw new FeedBuildFailure("invalid_prefix", "Invalid IPv4 address.");
   const parts = raw.map(Number);
   if (parts.some((part) => part > 255))
-    throw new Error("Invalid IPv4 address.");
+    throw new FeedBuildFailure("invalid_prefix", "Invalid IPv4 address.");
   return (
     ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0
   );
@@ -39,17 +60,22 @@ function ipv4ToNumber(ip: string): number {
 /** An IPv6 address as its 128 bits; `::` fills the missing groups with zeros. */
 function ipv6ToNumber(ip: string): bigint {
   const halves = ip.split("::");
-  if (halves.length > 2) throw new Error(`Invalid IPv6 address: ${ip}`);
+  if (halves.length > 2)
+    throw new FeedBuildFailure("invalid_prefix", `Invalid IPv6 address: ${ip}`);
   const head = halves[0] ? halves[0].split(":") : [];
   const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
   const groups = [...head];
   if (halves.length === 2)
     groups.push(...Array(8 - head.length - tail.length).fill("0"), ...tail);
-  if (groups.length !== 8) throw new Error(`Invalid IPv6 address: ${ip}`);
+  if (groups.length !== 8)
+    throw new FeedBuildFailure("invalid_prefix", `Invalid IPv6 address: ${ip}`);
   let value = 0n;
   for (const group of groups) {
     if (!/^[0-9a-fA-F]{1,4}$/.test(group))
-      throw new Error(`Invalid IPv6 address: ${ip}`);
+      throw new FeedBuildFailure(
+        "invalid_prefix",
+        `Invalid IPv6 address: ${ip}`,
+      );
     value = (value << 16n) | BigInt(Number.parseInt(group, 16));
   }
   return value;
@@ -137,7 +163,9 @@ export function foreignRelatedCandidates(
   relatedPrefixes: readonly string[],
   annotatedCidrs: readonly string[] = [],
 ): string[] {
-  if (prefix.includes(":")) return [];
+  if (relatedPrefixes.length === 0 || prefix.includes(":")) return [];
+  const parsed = parsedCidr(prefix);
+  if (!parsed || parsed.ipv6 || parsed.mask >= 24) return [];
   const children = annotatedCidrs.filter(
     (candidate) => candidate !== prefix && isSubnet(candidate, prefix),
   );
@@ -160,10 +188,16 @@ function split24(prefix: string): string[] {
   const [ip, maskText] = prefix.split("/");
   const mask = Number(maskText);
   if (!Number.isInteger(mask) || mask < 0 || mask > 32)
-    throw new Error(`Invalid IPv4 prefix: ${prefix}`);
+    throw new FeedBuildFailure(
+      "invalid_prefix",
+      `Invalid IPv4 prefix: ${prefix}`,
+    );
   if (mask >= 24) return [prefix];
   if (mask < minIpv4Mask)
-    throw new Error(`Prefix too broad to expand: ${prefix}`);
+    throw new FeedBuildFailure(
+      "prefix_too_broad",
+      `Prefix too broad to expand: ${prefix}`,
+    );
   const start = ipv4ToNumber(ip);
   const count = 2 ** (24 - mask);
   const result: string[] = [];
@@ -347,7 +381,8 @@ export async function buildFeedLines(
         ].join(","),
       );
       if (lines.length > maxFeedLines)
-        throw new Error(
+        throw new FeedBuildFailure(
+          "max_lines_exceeded",
           `Feed exceeds ${maxFeedLines} lines; check for overly broad prefixes.`,
         );
     }

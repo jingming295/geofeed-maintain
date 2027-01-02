@@ -110,17 +110,32 @@ type Resolved = {
 export async function nextFeedLines(
   pool: Pool,
   asnId: string,
-): Promise<{ lines: string[]; blockCidrs: string[] }> {
+): Promise<{
+  lines: string[];
+  blockCidrs: string[];
+  ownIpv4: string[];
+  wideCidrs: string[];
+  unresolvedRelated: boolean;
+  overviewFingerprint: string;
+}> {
   const record = await new PostgresFeedSource(pool).load(asnId);
   // The source rows and the strip's blocks share one filter, so these are the
   // cidrs the strip draws.
   const blockCidrs = record.rows.map((row) => row.cidr);
+  const snapshot = await new PostgresPrefixOverviews(pool).snapshot(blockCidrs);
   const lines = await buildFeedLines(
     record,
-    await new PostgresPrefixOverviews(pool).storedLookup(blockCidrs),
+    snapshot.lookup,
     new AbortController().signal,
   );
-  return { lines, blockCidrs };
+  return {
+    lines,
+    blockCidrs,
+    ownIpv4: snapshot.ownIpv4,
+    wideCidrs: snapshot.wideCidrs,
+    unresolvedRelated: snapshot.unresolvedRelated,
+    overviewFingerprint: snapshot.fingerprint,
+  };
 }
 
 /**

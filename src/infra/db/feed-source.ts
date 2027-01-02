@@ -63,7 +63,10 @@ export class PostgresFeedSource implements FeedSource {
     const number = asn.rows[0]?.as_number;
     // The job's foreign key guarantees the record existed; a soft-deleted record
     // must not keep producing versions, so this is treated like a missing one.
-    if (!number) throw new Error("The ASN record no longer exists.");
+    if (!number)
+      throw Object.assign(new Error("The ASN record no longer exists."), {
+        code: "record_not_found" as const,
+      });
     const result = await this.pool.query<PrefixRow>(prefixRows, [userAsnId]);
     const rows: FeedSourceRow[] = result.rows.map((row) => ({
       cidr: row.cidr,

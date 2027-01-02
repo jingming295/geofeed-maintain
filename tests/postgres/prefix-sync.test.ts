@@ -17,6 +17,7 @@ import { PostgresFeedSource } from "../../src/infra/db/feed-source";
 import { PostgresIdentityStore } from "../../src/infra/db/identity-store";
 import { PostgresPrefixes } from "../../src/infra/db/prefixes";
 import { PostgresPrefixSync } from "../../src/infra/db/prefix-sync";
+import { PostgresTaskLimiter } from "../../src/infra/db/rate-limit";
 import { PostgresPublication } from "../../src/infra/db/publication";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
 import {
@@ -1004,20 +1005,27 @@ test(
           });
           await jobs.enqueue(token, asnId, randomUUID());
           // The job reads the record once, without a lock, and only then asks the
-          // registry: the sync that flips one row comes in between.
-          let refreshed: Awaited<ReturnType<typeof refresh>> | undefined;
+          // registry: the sync that flips one row comes in between. Storing the
+          // promise before awaiting ensures concurrent prefetch lookups trigger
+          // exactly one refresh instead of racing two against the single-flight lock.
+          let refreshing:
+            | Promise<Awaited<ReturnType<typeof refresh>>>
+            | undefined;
           const outcome = await runOneFeedJob({
             queue,
             source: feedSource,
             generator,
             lookup: {
               async overview() {
-                refreshed ??= await refresh(asnId, token);
+                refreshing ??= refresh(asnId, token);
+                await refreshing;
                 return lookup.overview();
               },
             },
             files,
           });
+          const refreshed = await refreshing;
+          assert.equal(announced.calls.length, 1);
           assert.equal(refreshed?.status, 200);
           assert.deepEqual(refreshed?.body.data?.sync, {
             added: 0,
@@ -2845,6 +2853,250 @@ test(
           assert.ok(!text.includes("secret"));
           assert.ok(!text.includes("postgres://"));
           assert.equal(JSON.parse(text).code, "unavailable");
+        },
+      );
+
+      await t.test(
+        "ticket 28 (A1/E2/E9): single-flight lock covers settleDraft for concurrent sync, confirm and cancel without charging sync quota",
+        async () => {
+          resetRegistry();
+          const owner = await user();
+          const other = await user();
+          const token = await full(owner);
+          const otherToken = await full(other);
+          const { id: asnId } = await record(owner, 64680);
+          const { id: otherAsn } = await record(other, 64681);
+          announced.body = registryBody({
+            prefix: "198.51.100.0/22",
+            endtime: hoursAgo(1),
+          });
+          let enteredSettle!: () => void;
+          const inSettle = new Promise<void>((resolve) => {
+            enteredSettle = resolve;
+          });
+          let releaseSettle!: () => void;
+          const settleGate = new Promise<void>((resolve) => {
+            releaseSettle = resolve;
+          });
+          const taskLimiter = new PostgresTaskLimiter(pool!);
+          const syncBucket = `sync:account:${sha256(Buffer.from(owner))}`;
+          const lockPool = createPostgresPool(
+            readPostgresConfig(process.env, "test", { searchPath: name }),
+            { max: 8 },
+          );
+          try {
+            const lockedSync = new PostgresPrefixSync(
+              store,
+              announced,
+              pool!,
+              lockPool,
+            );
+            let pausedFirst = false;
+            const fullHandlers = prefixSyncHandlers(() => ({
+              sync: lockedSync,
+              origin,
+              limiter: taskLimiter,
+              settleDraft: async (id) => {
+                if (id === asnId && !pausedFirst) {
+                  pausedFirst = true;
+                  enteredSettle();
+                  await settleGate;
+                }
+                return false;
+              },
+            }));
+
+            const first = fullHandlers.create(
+              request(asnId, { token }),
+              asnId,
+            );
+            await within(10_000, "first sync never reached settleDraft", inSettle);
+
+            // A second sync on the same record while settleDraft runs must
+            // immediately get 409 without spending the 60/15m sync quota or
+            // calling the registry again.
+            const second = await fullHandlers.create(
+              request(asnId, { token }),
+              asnId,
+            );
+            assert.equal(second.status, 409);
+            assert.equal((await second.json()).code, "sync_in_progress");
+            assert.equal(announced.calls.length, 1);
+            const syncAttempts = Number(
+              (
+                await admin.query(
+                  "SELECT attempts FROM identity_rate_counters WHERE bucket = $1",
+                  [syncBucket],
+                )
+              ).rows[0]?.attempts ?? 0,
+            );
+            assert.equal(syncAttempts, 1);
+
+            // Confirm and cancel on the same record are also blocked with 409.
+            const fakeCandidateId = randomUUID();
+            const confirmDuring = await fullHandlers.confirm(
+              candidateRequest(asnId, fakeCandidateId, "confirm", {
+                token,
+                body: JSON.stringify({
+                  recordRevision: 1,
+                  inputDigest: sha256(Buffer.from("")),
+                }),
+              }),
+              asnId,
+              fakeCandidateId,
+            );
+            assert.equal(confirmDuring.status, 409);
+            assert.equal((await confirmDuring.json()).code, "sync_in_progress");
+
+            const cancelDuring = await fullHandlers.cancel(
+              candidateRequest(asnId, fakeCandidateId, "cancel", { token }),
+              asnId,
+              fakeCandidateId,
+            );
+            assert.equal(cancelDuring.status, 409);
+            assert.equal((await cancelDuring.json()).code, "sync_in_progress");
+
+            // A different record refreshes concurrently without blocking.
+            const parallel = await within(
+              5_000,
+              "other record blocked on first record's settleDraft",
+              fullHandlers.create(
+                request(otherAsn, { token: otherToken }),
+                otherAsn,
+              ),
+            );
+            assert.equal(parallel.status, 200);
+
+            releaseSettle();
+            const done = await first;
+            assert.equal(done.status, 200);
+            const body = (await done.json()) as {
+              data: { sync: Counts & { draft?: boolean } };
+            };
+            assert.equal(body.data.sync.draft, false);
+
+            // Once finished, the lock is released and a subsequent sync passes.
+            const after = await fullHandlers.create(
+              request(asnId, { token }),
+              asnId,
+            );
+            assert.equal(after.status, 200);
+          } finally {
+            releaseSettle();
+            await lockPool.end();
+          }
+        },
+      );
+
+      await t.test(
+        "ticket 28 (A1/E9): settleDraft error releases lock without 409 misclassification, and unlock failure destroys lock connection",
+        async () => {
+          resetRegistry();
+          const owner = await user();
+          const token = await full(owner);
+          const { id: asnId } = await record(owner, 64682);
+          announced.body = registryBody({
+            prefix: "198.51.100.0/22",
+            endtime: hoursAgo(1),
+          });
+          let failSettle = true;
+          const throwingHandlers = prefixSyncHandlers(() => ({
+            sync,
+            origin,
+            limiter,
+            settleDraft: async () => {
+              if (failSettle)
+                throw Object.assign(new Error("draft settlement boom"), {
+                  code: "55P03",
+                });
+              return true;
+            },
+          }));
+          // A 55P03 thrown by settleDraft must NOT be misreported as 409
+          // sync_in_progress, and the advisory lock must be unlocked so the
+          // record is not permanently stuck.
+          const failed = await throwingHandlers.create(
+            request(asnId, { token }),
+            asnId,
+          );
+          assert.equal(failed.status, 503);
+          assert.equal((await failed.json()).code, "unavailable");
+
+          failSettle = false;
+          const recovered = await throwingHandlers.create(
+            request(asnId, { token }),
+            asnId,
+          );
+          assert.equal(recovered.status, 200);
+          assert.equal(
+            ((await recovered.json()) as { data: { sync: { draft?: boolean } } })
+              .data.sync.draft,
+            true,
+          );
+
+          // If unlocking the advisory lock fails, the lock connection must be
+          // destroyed via release(true) so PostgreSQL releases the session lock.
+          const lockPool = createPostgresPool(
+            readPostgresConfig(process.env, "test", { searchPath: name }),
+            { max: 2 },
+          );
+          const releaseArgs: Array<boolean | Error | undefined> = [];
+          let failUnlockOnce = true;
+          const wrappedLockPool = {
+            connect: async () => {
+              const client = await lockPool.connect();
+              const originalQuery = client.query.bind(client);
+              const originalRelease = client.release.bind(client);
+              return Object.assign(Object.create(client), {
+                query: (...args: unknown[]) => {
+                  const text = typeof args[0] === "string" ? args[0] : "";
+                  if (
+                    failUnlockOnce &&
+                    text.includes("pg_advisory_unlock")
+                  ) {
+                    failUnlockOnce = false;
+                    return Promise.reject(new Error("unlock transport error"));
+                  }
+                  return (originalQuery as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                },
+                release: (err?: boolean | Error) => {
+                  releaseArgs.push(err);
+                  return originalRelease(err);
+                },
+              });
+            },
+          } as unknown as Pool;
+          try {
+            const flakyLockSync = new PostgresPrefixSync(
+              store,
+              announced,
+              pool!,
+              wrappedLockPool,
+            );
+            const flakyHandlers = prefixSyncHandlers(() => ({
+              sync: flakyLockSync,
+              origin,
+              limiter,
+              settleDraft: async () => false,
+            }));
+            const first = await flakyHandlers.create(
+              request(asnId, { token }),
+              asnId,
+            );
+            assert.equal(first.status, 200);
+            assert.equal(releaseArgs[0], true);
+            // Because the broken connection was destroyed, the advisory lock is
+            // gone and the next sync acquires it cleanly.
+            const next = await flakyHandlers.create(
+              request(asnId, { token }),
+              asnId,
+            );
+            assert.equal(next.status, 200);
+          } finally {
+            await lockPool.end();
+          }
         },
       );
     } finally {

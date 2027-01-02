@@ -18,8 +18,11 @@ import { PostgresFeedSource } from "../../src/infra/db/feed-source";
 import { PostgresOverview } from "../../src/infra/db/overview";
 import { PostgresPrefixes } from "../../src/infra/db/prefixes";
 import {
+  OverviewFailureTracker,
   PostgresPrefixOverviews,
   RecordingPrefixLookup,
+  maxTrackedOverviewFailures,
+  overviewFailureTtlMs,
   refreshPrefixOverviews,
 } from "../../src/infra/db/prefix-overviews";
 import { FileFeedStore } from "../../src/infra/feed-store/file-store";
@@ -122,6 +125,34 @@ test("more prefixes than the generator remembers still compare right", () => {
   assert.deepEqual(inside(related), expected);
   // And again, now that some of them are remembered.
   assert.deepEqual(inside(related.toReversed()), expected.toReversed());
+});
+
+test("OverviewFailureTracker deprioritizes past clock skew, expires after TTL, and bounds memory", () => {
+  let clock = 1_000_000;
+  const tracker = new OverviewFailureTracker(() => clock);
+
+  // Clock skew: DB fetched_at is ahead of local Date.now(); failedAt must still
+  // sort strictly after the newest observed fetched_at.
+  tracker.observeFetchedAt(clock + 30_000);
+  tracker.markFailed("198.51.100.0/22");
+  assert.equal(tracker.failedAt("198.51.100.0/22"), clock + 30_001);
+
+  // Success clears the failure immediately.
+  tracker.markAnswered("198.51.100.0/22", clock + 30_005);
+  assert.equal(tracker.failedAt("198.51.100.0/22"), 0);
+
+  // TTL expiry (15 minutes): entry drops once expiresAt is reached.
+  tracker.markFailed("198.51.104.0/22");
+  assert.ok(tracker.failedAt("198.51.104.0/22") > 0);
+  clock += overviewFailureTtlMs;
+  assert.equal(tracker.failedAt("198.51.104.0/22"), 0);
+
+  // Bounded memory: inserting past maxTrackedOverviewFailures clears instead of
+  // growing unboundedly.
+  for (let i = 0; i < maxTrackedOverviewFailures + 5; i += 1)
+    tracker.markFailed(`10.${i >> 8}.${i & 255}.0/22`);
+  assert.ok(tracker.size <= maxTrackedOverviewFailures);
+  assert.equal(tracker.size, 5);
 });
 
 test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
@@ -484,23 +515,18 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
           asn.id,
           AbortSignal.timeout(5_000),
         );
+        // Own /24s (198.54.14.0/24 and 198.55.100.0/24) are never queried or
+        // stored — only the wide /22 and its foreign /24 child.
         assert.deepEqual(asked.sort(), [
           "198.54.12.0/22",
           "198.54.13.0/24",
-          "198.54.14.0/24",
-          "198.55.100.0/24",
         ]);
         const stored = await admin.query(
           "SELECT prefix FROM prefix_overviews WHERE prefix LIKE '198.54.%' OR prefix LIKE '198.55.%' ORDER BY prefix",
         );
         assert.deepEqual(
           stored.rows.map((row) => row.prefix),
-          [
-            "198.54.12.0/22",
-            "198.54.13.0/24",
-            "198.54.14.0/24",
-            "198.55.100.0/24",
-          ],
+          ["198.54.12.0/22", "198.54.13.0/24"],
         );
 
         // Preview from refreshed cache matches real generation line for line.
@@ -596,13 +622,14 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
           asn.id,
           AbortSignal.timeout(5_000),
         );
-        assert.deepEqual(asked.sort(), Object.keys(answers));
+        // Own /24 (198.57.8.0/24) and related /25+ are never queried or stored.
+        assert.deepEqual(asked.sort(), ["198.57.0.0/22"]);
         const stored = await admin.query(
           "SELECT prefix FROM prefix_overviews WHERE prefix LIKE '198.57.%' ORDER BY prefix",
         );
         assert.deepEqual(
           stored.rows.map((row) => row.prefix),
-          Object.keys(answers),
+          ["198.57.0.0/22"],
         );
       },
     );
@@ -1349,6 +1376,614 @@ test("PostgreSQL pending diff", { timeout: 120_000 }, async (t) => {
         assert.deepEqual(elsewhere.additions, [
           "198.18.40.0/24,HK,HK-KI,Ha Kwai Chung,999077",
         ]);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A3): refreshPrefixOverviews skips own /24+ while preserving owned child exclusion",
+      async () => {
+        const u = await user();
+        const token = await full(u);
+        const asn = await record(u, 64560);
+        // 30 own /24s, 1 own /25, and 2 wide /22s (one containing an own /24
+        // child and a foreign /24).
+        for (let i = 0; i < 30; i += 1)
+          await addPrefix(u, asn.id, `198.70.${i}.0/24`, "HK");
+        await addPrefix(u, asn.id, "198.70.40.0/25", "HK");
+        await addPrefix(u, asn.id, "198.71.0.0/22", "SG");
+        await addPrefix(u, asn.id, "198.71.2.0/24", "HK"); // owned child
+        await addPrefix(u, asn.id, "198.71.4.0/22", "SG");
+
+        const asked: string[] = [];
+        const answers: Record<string, PrefixOverview> = {
+          "198.71.0.0/22": {
+            relatedPrefixes: ["198.71.1.0/24", "198.71.2.0/24"],
+            originAsn: "64560",
+          },
+          "198.71.1.0/24": { relatedPrefixes: [], originAsn: "64999" },
+          "198.71.4.0/22": { relatedPrefixes: [], originAsn: "64560" },
+        };
+        const overviews = new PostgresPrefixOverviews(pool!);
+        const budget = new AbortController();
+        const feedSource = new PostgresFeedSource(pool!);
+        await refreshPrefixOverviews(
+          feedSource,
+          new RecordingPrefixLookup(
+            {
+              async overview(resource) {
+                asked.push(resource);
+                if (asked.length >= 5) budget.abort();
+                return (
+                  answers[resource] ?? { relatedPrefixes: [], originAsn: null }
+                );
+              },
+            },
+            overviews,
+          ),
+          overviews,
+          asn.id,
+          budget.signal,
+        );
+        // Only wide prefixes and the foreign /24 were queried — zero own /24+.
+        assert.deepEqual(asked.sort(), [
+          "198.71.0.0/22",
+          "198.71.1.0/24",
+          "198.71.4.0/22",
+        ]);
+        const stored = await admin.query(
+          "SELECT prefix FROM prefix_overviews WHERE prefix LIKE '198.70.%' OR prefix LIKE '198.71.%' ORDER BY prefix",
+        );
+        assert.deepEqual(
+          stored.rows.map((row) => row.prefix),
+          ["198.71.0.0/22", "198.71.1.0/24", "198.71.4.0/22"],
+        );
+        // Preview matches live publish line for line, including own /24 child.
+        const preview = await diff.get(token, asn.id);
+        const live = await buildFeedLines(
+          await feedSource.load(asn.id),
+          {
+            async overview(resource) {
+              return (
+                answers[resource] ?? { relatedPrefixes: [], originAsn: null }
+              );
+            },
+          },
+          new AbortController().signal,
+        );
+        assert.equal(preview.totalAdded, live.length);
+        assert.ok(live.includes("198.71.2.0/24,HK,,,"));
+        assert.ok(!live.includes("198.71.1.0/24,SG,,,"));
+        assert.ok(live.includes("198.71.0.0/24,SG,,,"));
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A4): persistently failing wide prefixes do not starve healthy ones, and transient failures recover",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64561);
+        // 3 persistent failures + 1 transient failure occupy all 4 concurrency
+        // slots in round 1 so `transient` is genuinely queried and failed.
+        const failing = [
+          "198.72.0.0/22",
+          "198.72.4.0/22",
+          "198.72.8.0/22",
+        ];
+        const transient = "198.72.12.0/22";
+        const healthy = [
+          "198.72.16.0/22",
+          "198.72.20.0/22",
+          "198.72.24.0/22",
+          "198.72.28.0/22",
+        ];
+        const foreign = "198.72.17.0/24";
+        for (const cidr of [...failing, transient, ...healthy])
+          await addPrefix(u, asn.id, cidr, "HK");
+
+        const tracker = new OverviewFailureTracker();
+        const overviews = new PostgresPrefixOverviews(pool!, tracker);
+        // Healthy prefixes have prior cached answers (e.g. from last publish);
+        // the 3 failing prefixes and transient prefix have never been answered.
+        for (const cidr of healthy)
+          await overviews.save(cidr, {
+            relatedPrefixes: [],
+            originAsn: "64561",
+          });
+        await admin.query(
+          "UPDATE prefix_overviews SET fetched_at = now() - interval '5 minutes' WHERE prefix = ANY($1::text[])",
+          [healthy],
+        );
+
+        let transientDown = true;
+        const runRound = async (stopAfterHealthyAndForeign = false) => {
+          const asked: string[] = [];
+          const budget = new AbortController();
+          let stuckCount = 0;
+          let healthyAnswered = 0;
+          let foreignAnswered = false;
+          let transientAnswered = false;
+          await refreshPrefixOverviews(
+            new PostgresFeedSource(pool!),
+            new RecordingPrefixLookup(
+              {
+                async overview(resource, signal) {
+                  asked.push(resource);
+                  if (
+                    failing.includes(resource) ||
+                    (transientDown && resource === transient)
+                  ) {
+                    stuckCount += 1;
+                    // Abort once all stuck prefixes fill the round (4 in round 1;
+                    // 3 persistent failures after transient recovered in round 3).
+                    if (
+                      (transientDown && stuckCount >= 4) ||
+                      (!transientDown &&
+                        !stopAfterHealthyAndForeign &&
+                        transientAnswered &&
+                        stuckCount >= 3)
+                    )
+                      budget.abort();
+                    await new Promise<void>((resolve) => {
+                      if (signal.aborted) resolve();
+                      else
+                        signal.addEventListener("abort", () => resolve(), {
+                          once: true,
+                        });
+                    });
+                    throw new Error("timeout");
+                  }
+                  if (resource === healthy[0]) {
+                    healthyAnswered += 1;
+                    return {
+                      relatedPrefixes: [foreign],
+                      originAsn: "64561",
+                    };
+                  }
+                  if (resource === foreign) {
+                    foreignAnswered = true;
+                    if (stopAfterHealthyAndForeign && healthyAnswered >= 4)
+                      budget.abort();
+                    return { relatedPrefixes: [], originAsn: "64999" };
+                  }
+                  if (healthy.includes(resource)) {
+                    // Let healthy[0] return first so `foreign` claims the next
+                    // urgent slot before other healthy slots open.
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                    healthyAnswered += 1;
+                    if (
+                      stopAfterHealthyAndForeign &&
+                      foreignAnswered &&
+                      healthyAnswered >= 4
+                    )
+                      budget.abort();
+                    return { relatedPrefixes: [], originAsn: "64561" };
+                  }
+                  if (resource === transient) {
+                    transientAnswered = true;
+                    if (stuckCount >= 3) budget.abort();
+                    return { relatedPrefixes: [], originAsn: "64561" };
+                  }
+                  return { relatedPrefixes: [], originAsn: "64561" };
+                },
+              },
+              overviews,
+            ),
+            overviews,
+            asn.id,
+            budget.signal,
+          );
+          return asked;
+        };
+
+        // Round 1: the 3 persistent failures + transient failure eat the entire
+        // budget (0 answers); all 4 are queried and demoted in the tracker.
+        const round1 = await runRound();
+        assert.equal(round1.length, 4);
+        assert.ok(
+          round1.includes(transient),
+          `round 1 never queried transient prefix: ${round1.join(", ")}`,
+        );
+        assert.ok(tracker.failedAt(transient) > 0);
+        for (const cidr of failing) assert.ok(tracker.failedAt(cidr) > 0);
+
+        // Ensure round 2's DB `fetched_at` is strictly later than round 1's
+        // `failedAt`, matching separate sync requests in production.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        // Round 2: transient has recovered, and the budget cuts off right after
+        // the 4 healthy prefixes and the discovered foreign /24 complete.
+        transientDown = false;
+        const round2 = await runRound(true);
+        assert.deepEqual(round2.slice(0, 4).sort(), [...healthy].sort());
+        assert.ok(
+          round2.includes(foreign),
+          `round 2 missed foreign /24: ${round2.join(", ")}`,
+        );
+        assert.ok(
+          !round2.includes(transient),
+          `round 2 unexpectedly reached transient before cutoff: ${round2.join(", ")}`,
+        );
+
+        // Round 3: the demoted failing + recovered transient prefixes now sort
+        // ahead of the freshly-refreshed healthy prefixes; transient is
+        // re-queried, succeeds, clears its failure mark, and is saved.
+        const round3 = await runRound(false);
+        assert.ok(
+          round3.includes(transient),
+          `round 3 missed recovered transient prefix: ${round3.join(", ")}`,
+        );
+        assert.equal(tracker.failedAt(transient), 0);
+
+        const stored = await admin.query(
+          "SELECT prefix, origin_asn FROM prefix_overviews WHERE prefix IN ($1, $2) ORDER BY prefix",
+          [transient, foreign],
+        );
+        assert.deepEqual(stored.rows, [
+          { prefix: transient, origin_asn: "64561" },
+          { prefix: foreign, origin_asn: "64999" },
+        ]);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A4): budget cutoff after healthy progress does not demote in-flight healthy prefixes or urgent /24s",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64568);
+        const fast1 = "198.78.0.0/22";
+        const fast2 = "198.78.4.0/22";
+        const inFlightHealthy = "198.78.8.0/22";
+        const fast3 = "198.78.12.0/22";
+        const urgentSub = "198.78.1.0/24";
+        for (const cidr of [fast1, fast2, inFlightHealthy, fast3])
+          await addPrefix(u, asn.id, cidr, "HK");
+
+        const tracker = new OverviewFailureTracker();
+        const overviews = new PostgresPrefixOverviews(pool!, tracker);
+
+        // Round 1: fast1 (discovering urgentSub), fast2, and fast3 succeed
+        // (answered > 0), while inFlightHealthy and urgentSub are both in
+        // flight when the outer refresh budget aborts.
+        const budget1 = new AbortController();
+        let inFlightCount = 0;
+        let fastDone = 0;
+        const maybeAbort = () => {
+          if (fastDone >= 3 && inFlightCount >= 2) budget1.abort();
+        };
+        await refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          new RecordingPrefixLookup(
+            {
+              async overview(resource, signal) {
+                if (resource === inFlightHealthy || resource === urgentSub) {
+                  inFlightCount += 1;
+                  maybeAbort();
+                  await new Promise<void>((resolve) => {
+                    if (signal.aborted) resolve();
+                    else
+                      signal.addEventListener("abort", () => resolve(), {
+                        once: true,
+                      });
+                  });
+                  throw new Error("budget aborted");
+                }
+                if (resource === fast1) {
+                  fastDone += 1;
+                  maybeAbort();
+                  return {
+                    relatedPrefixes: [urgentSub],
+                    originAsn: "64568",
+                  };
+                }
+                fastDone += 1;
+                maybeAbort();
+                return { relatedPrefixes: [], originAsn: "64568" };
+              },
+            },
+            overviews,
+          ),
+          overviews,
+          asn.id,
+          budget1.signal,
+        );
+
+        // Neither the aborted in-flight healthy prefix nor the newly discovered
+        // urgent /24 was demoted behind already-refreshed prefixes.
+        assert.equal(tracker.failedAt(inFlightHealthy), 0);
+        assert.equal(tracker.failedAt(urgentSub), 0);
+        const nextOrder = await overviews.oldestFirst([
+          fast1,
+          fast2,
+          inFlightHealthy,
+          fast3,
+        ]);
+        assert.deepEqual(nextOrder.slice(0, 2), [urgentSub, inFlightHealthy]);
+
+        // Round 2 queries urgentSub and inFlightHealthy first, before the
+        // already-refreshed prefixes, and saves both answers.
+        const asked2: string[] = [];
+        await refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          new RecordingPrefixLookup(
+            {
+              async overview(resource) {
+                asked2.push(resource);
+                return resource === fast1
+                  ? { relatedPrefixes: [urgentSub], originAsn: "64568" }
+                  : {
+                      relatedPrefixes: [],
+                      originAsn: resource === urgentSub ? "64999" : "64568",
+                    };
+              },
+            },
+            overviews,
+          ),
+          overviews,
+          asn.id,
+          AbortSignal.timeout(5_000),
+        );
+        assert.deepEqual(asked2.slice(0, 2), [urgentSub, inFlightHealthy]);
+        const stored = await admin.query(
+          "SELECT prefix, origin_asn FROM prefix_overviews WHERE prefix IN ($1, $2) ORDER BY prefix",
+          [urgentSub, inFlightHealthy],
+        );
+        assert.deepEqual(stored.rows, [
+          { prefix: urgentSub, origin_asn: "64999" },
+          { prefix: inFlightHealthy, origin_asn: "64568" },
+        ]);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (E4): refreshPrefixOverviews stops starting lookups when a callback aborts synchronously",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64562);
+        for (let i = 0; i < 6; i += 1)
+          await addPrefix(u, asn.id, `198.73.${i * 4}.0/22`, "HK");
+        const controller = new AbortController();
+        const asked: string[] = [];
+        await refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          {
+            overview(resource) {
+              asked.push(resource);
+              controller.abort();
+              return Promise.reject(new Error("aborted"));
+            },
+          },
+          new PostgresPrefixOverviews(pool!),
+          asn.id,
+          controller.signal,
+        );
+        assert.equal(asked.length, 1);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (E5): refreshPrefixOverviews settles in-flight lookups safely on synchronous throw",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64563);
+        for (let i = 0; i < 6; i += 1)
+          await addPrefix(u, asn.id, `198.74.${i * 4}.0/22`, "HK");
+        const asked: string[] = [];
+        let slowSettled = false;
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => {
+          unhandled.push(reason);
+        };
+        process.on("unhandledRejection", onUnhandled);
+        try {
+          await refreshPrefixOverviews(
+            new PostgresFeedSource(pool!),
+            {
+              overview(resource) {
+                asked.push(resource);
+                if (asked.length === 1)
+                  return new Promise<PrefixOverview>((_, reject) =>
+                    setTimeout(() => {
+                      slowSettled = true;
+                      reject(new Error("late failure"));
+                    }, 30),
+                  );
+                if (asked.length === 2) throw new Error("synchronous throw");
+                return Promise.resolve({
+                  relatedPrefixes: [],
+                  originAsn: "64563",
+                });
+              },
+            },
+            new PostgresPrefixOverviews(pool!),
+            asn.id,
+            AbortSignal.timeout(5_000),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        } finally {
+          process.off("unhandledRejection", onUnhandled);
+        }
+        assert.equal(slowSettled, true);
+        assert.deepEqual(unhandled, []);
+        assert.equal(asked.length, 6);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (E6): duplicate IPv4 inputs are deduplicated and queried only once",
+      async () => {
+        const overviews = new PostgresPrefixOverviews(pool!);
+        const ordered = await overviews.oldestFirst([
+          "198.75.0.0/22",
+          "198.75.0.0/22",
+          "198.75.4.0/22",
+        ]);
+        assert.deepEqual(ordered.sort(), ["198.75.0.0/22", "198.75.4.0/22"]);
+
+        const asked: string[] = [];
+        await refreshPrefixOverviews(
+          {
+            load: async () => ({
+              asNumber: "64564",
+              rows: [
+                {
+                  cidr: "198.75.0.0/22",
+                  countryCode: "HK",
+                  region: "",
+                  city: "",
+                  postal: "",
+                },
+                {
+                  cidr: "198.75.0.0/22",
+                  countryCode: "HK",
+                  region: "",
+                  city: "",
+                  postal: "",
+                },
+                {
+                  cidr: "198.75.4.0/22",
+                  countryCode: "HK",
+                  region: "",
+                  city: "",
+                  postal: "",
+                },
+              ],
+            }),
+          },
+          {
+            async overview(resource) {
+              asked.push(resource);
+              return { relatedPrefixes: [], originAsn: "64564" };
+            },
+          },
+          overviews,
+          randomUUID(),
+          AbortSignal.timeout(5_000),
+        );
+        assert.deepEqual(asked.sort(), ["198.75.0.0/22", "198.75.4.0/22"]);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (A12): 5,000 wide prefixes with no new related sub-prefixes schedule linearly in well under a second",
+      async () => {
+        const wide = Array.from(
+          { length: 5_000 },
+          (_, index) => `10.${index >> 6}.${(index & 63) * 4}.0/22`,
+        );
+        const rows = wide.map((cidr) => ({
+          cidr,
+          countryCode: "HK",
+          region: "",
+          city: "",
+          postal: "",
+        }));
+        let asked = 0;
+        const started = performance.now();
+        await refreshPrefixOverviews(
+          { load: async () => ({ asNumber: "64565", rows }) },
+          {
+            async overview() {
+              asked += 1;
+              return { relatedPrefixes: [], originAsn: "64565" };
+            },
+          },
+          { oldestFirst: async (cidrs) => [...cidrs] },
+          randomUUID(),
+          AbortSignal.timeout(15_000),
+        );
+        const elapsedMs = performance.now() - started;
+        assert.equal(asked, 5_000);
+        assert.ok(
+          elapsedMs < 1_000,
+          `5,000 wide prefixes took ${Math.round(elapsedMs)} ms (expected < 1000 ms)`,
+        );
+      },
+    );
+
+    await t.test(
+      "ticket 28 (V4): a historical related sub-prefix already queued is queried once even if named again",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64566);
+        await addPrefix(u, asn.id, "198.76.0.0/22", "HK");
+        const overviews = new PostgresPrefixOverviews(pool!);
+        await overviews.save("198.76.0.0/22", {
+          relatedPrefixes: ["198.76.1.0/24"],
+          originAsn: "64566",
+        });
+        await overviews.save("198.76.1.0/24", {
+          relatedPrefixes: [],
+          originAsn: "64999",
+        });
+        await admin.query(
+          "UPDATE prefix_overviews SET fetched_at = now() - interval '2 hours' WHERE prefix = '198.76.0.0/22'",
+        );
+        await admin.query(
+          "UPDATE prefix_overviews SET fetched_at = now() - interval '1 hour' WHERE prefix = '198.76.1.0/24'",
+        );
+        const asked: string[] = [];
+        await refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          new RecordingPrefixLookup(
+            {
+              async overview(resource) {
+                asked.push(resource);
+                return resource === "198.76.0.0/22"
+                  ? { relatedPrefixes: ["198.76.1.0/24"], originAsn: "64566" }
+                  : { relatedPrefixes: [], originAsn: "64999" };
+              },
+            },
+            overviews,
+          ),
+          overviews,
+          asn.id,
+          AbortSignal.timeout(5_000),
+        );
+        assert.deepEqual(asked.sort(), ["198.76.0.0/22", "198.76.1.0/24"]);
+      },
+    );
+
+    await t.test(
+      "ticket 28 (V5): an external wider related sub-prefix does not trigger a second-hop lookup or cache row",
+      async () => {
+        const u = await user();
+        const asn = await record(u, 64567);
+        await addPrefix(u, asn.id, "198.77.0.0/22", "HK");
+        const overviews = new PostgresPrefixOverviews(pool!);
+        const asked: string[] = [];
+        await refreshPrefixOverviews(
+          new PostgresFeedSource(pool!),
+          new RecordingPrefixLookup(
+            {
+              async overview(resource) {
+                asked.push(resource);
+                if (resource === "198.77.0.0/22")
+                  return {
+                    relatedPrefixes: ["198.77.2.0/23"],
+                    originAsn: "64567",
+                  };
+                if (resource === "198.77.2.0/23")
+                  return {
+                    relatedPrefixes: ["198.77.3.0/24"],
+                    originAsn: "64999",
+                  };
+                throw new Error(`unexpected second hop: ${resource}`);
+              },
+            },
+            overviews,
+          ),
+          overviews,
+          asn.id,
+          AbortSignal.timeout(5_000),
+        );
+        assert.deepEqual(asked.sort(), ["198.77.0.0/22", "198.77.2.0/23"]);
+        const stored = await admin.query(
+          "SELECT prefix FROM prefix_overviews WHERE prefix LIKE '198.77.%' ORDER BY prefix",
+        );
+        assert.deepEqual(
+          stored.rows.map((row) => row.prefix),
+          ["198.77.0.0/22", "198.77.2.0/23"],
+        );
       },
     );
   } finally {

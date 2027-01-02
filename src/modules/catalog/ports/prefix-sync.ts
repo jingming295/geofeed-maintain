@@ -55,7 +55,7 @@ export type PrefixSyncCandidate = {
  * zero-active answer changes nothing until its owner confirms it (FR12).
  */
 export type PrefixSyncResult =
-  | { kind: "synced"; counts: PrefixSyncCounts }
+  | { kind: "synced"; counts: PrefixSyncCounts; draft?: boolean }
   | { kind: "candidate"; candidate: PrefixSyncCandidate };
 
 /** What a confirmation did: the rows that were still in the snapshot. */
@@ -96,6 +96,11 @@ export interface PrefixSyncStore {
    * raised before the registry call spends nothing; once the call is made the
    * refresh counts, whatever its outcome (a registry failure, or a 404/409
    * from the write after it).
+   * `settleDraft`, when given, runs inside the same single-flight lock right
+   * after the write transaction commits, and only for a non-empty (`synced`)
+   * answer — never for a zero-active candidate, which releases the lock
+   * immediately so confirmation or cancel can proceed. Its return value is
+   * carried on `result.draft`.
    */
   sync(
     token: string,
@@ -106,6 +111,7 @@ export interface PrefixSyncStore {
         userId: string,
         tx: IdentityTransaction,
       ) => Promise<void>;
+      settleDraft?: (asnId: string) => Promise<boolean>;
     },
   ): Promise<PrefixSyncResult>;
 

@@ -161,6 +161,7 @@ export class PostgresPrefixSync implements PrefixSyncStore {
         userId: string,
         tx: IdentityTransaction,
       ) => Promise<void>;
+      settleDraft?: (asnId: string) => Promise<boolean>;
     } = {},
   ): Promise<PrefixSyncResult> {
     // Ownership is resolved before the single-flight lock, so a foreign, unknown,
@@ -177,11 +178,12 @@ export class PostgresPrefixSync implements PrefixSyncStore {
       // hook gets a transaction of its own on the single-flight connection (the
       // session lock outlives it), so the charge needs no second connection from
       // a small pool; it commits before the call and a throw rolls it back.
-      const { beforeUpstream } = options;
+      const { beforeUpstream, settleDraft } = options;
       if (beforeUpstream)
         await ownTransaction(client, (tx) =>
           beforeUpstream(owner.userId, tx),
         );
+      let result: PrefixSyncResult;
       try {
         // Outside every transaction: the registry answers at its own speed and no
         // row lock is held while it does. The budget covers the whole conversation.
@@ -190,12 +192,21 @@ export class PostgresPrefixSync implements PrefixSyncStore {
           now,
           AbortSignal.timeout(upstreamBudgetMs),
         );
-        return await this.apply(token, asnId, announced);
+        result = await this.apply(token, asnId, announced);
       } catch (error) {
         if (lockNotAvailable(error))
           throw new PrefixSyncFailure("sync_in_progress");
         throw error;
       }
+      // Overview refresh and draft settlement run under the same single-flight
+      // advisory lock so a second sync, confirm or cancel of this record gets
+      // 409 immediately without spending sync quota or racing stale answers.
+      // Kept outside `apply`'s lockNotAvailable catch so a settlement error is
+      // never misreported as 409 sync_in_progress. Zero-active candidates skip
+      // settlement and release the lock immediately.
+      if (result.kind !== "synced" || !settleDraft) return result;
+      const draft = await settleDraft(asnId);
+      return { ...result, draft };
     });
   }
 
@@ -592,10 +603,15 @@ export class PostgresPrefixSync implements PrefixSyncStore {
     let broken = false;
     try {
       const key = advisoryKey(asnId);
-      const acquired = await client.query<{ acquired: boolean }>(
-        "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired",
-        [key],
-      );
+      const acquired = await client
+        .query<{ acquired: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired",
+          [key],
+        )
+        .catch((error) => {
+          broken = true;
+          throw error;
+        });
       if (!acquired.rows[0]?.acquired)
         throw new PrefixSyncFailure("sync_in_progress");
       try {

@@ -34,6 +34,7 @@ import { PostgresDraftMark } from "@/infra/db/draft-mark";
 import { PostgresPrefixSync } from "@/infra/db/prefix-sync";
 import { PostgresFeedSource } from "@/infra/db/feed-source";
 import {
+  OverviewFailureTracker,
   PostgresPrefixOverviews,
   RecordingPrefixLookup,
   prefixOverviewRefreshBudgetMs,
@@ -61,6 +62,10 @@ let pool: ReturnType<typeof createPostgresPool> | undefined;
 // never use up the one every page reads through.
 let syncLocks: ReturnType<typeof createPostgresPool> | undefined;
 const syncLockConnections = 8;
+// Process-wide bounded memory of wide prefixes whose overview lookups recently
+// failed or timed out, shared across sync requests so persistent timeouts do
+// not starve healthy wide prefixes on subsequent syncs.
+let overviewFailures: OverviewFailureTracker | undefined;
 
 export function getIdentityStore(): PostgresIdentityStore {
   if (runtime) return runtime;
@@ -316,7 +321,8 @@ export function prefixSyncDependencies() {
   syncLocks ??= createPostgresPool(config.postgres, {
     max: syncLockConnections,
   });
-  const overviews = new PostgresPrefixOverviews(pool!);
+  overviewFailures ??= new OverviewFailureTracker();
+  const overviews = new PostgresPrefixOverviews(pool!, overviewFailures);
   // The versions the public link serves. The root comes from the shared rule and
   // not from `getConfig()`: a sync needs no `SESSION_SECRET`.
   const mark = new PostgresDraftMark(
@@ -360,5 +366,6 @@ export async function closeIdentityRuntime(): Promise<void> {
   await Promise.all([pool?.end(), syncLocks?.end()]);
   pool = undefined;
   syncLocks = undefined;
+  overviewFailures = undefined;
   runtime = undefined;
 }
